@@ -14,7 +14,8 @@ die() {
 if [[ $EUID -ne 0 ]]; then
   die 'Run with sudo, for example: curl -fsSL https://raw.githubusercontent.com/amilokane/OrbisHub/main/deploy/install-agent-docker.sh | sudo bash -s -- https://hub.example.com'
 fi
-if [[ ! $hub_url =~ ^https?://([A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?)(:[0-9]{1,5})?(/[A-Za-z0-9._~%/-]*)?$ ]]; then
+hub_url_pattern='^https?://(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?)(:[0-9]{1,5})?(/[A-Za-z0-9._~%/-]*)?$'
+if [[ ! $hub_url =~ $hub_url_pattern ]]; then
   die 'Hub URL must be a public HTTP(S) base URL without credentials, query, or fragment.'
 fi
 if [[ -z $token && -r /dev/tty ]]; then

@@ -643,7 +643,7 @@
     "name": "Enter a node name.",
     "host": "Enter a host address.",
     "limit": "Enter a traffic limit of zero or greater.",
-    "multiplier": "Enter a multiplier greater than zero.",
+    "multiplier": "Enter a multiplier of zero or greater.",
     "reset_day": "Enter a whole number from 0 to 31."
   },
   "logout": "Sign out",
@@ -702,7 +702,8 @@
     "onlyOutdated": "Only upgrade outdated Agents (skip nodes already up to date)",
     "probeVia": "Probe egress path",
     "execute": "Execute batch",
-    "completed": "Fleet batch operation completed"
+    "completed": "Fleet batch operation completed",
+    "blueprintCreated": "{{count}} inbound(s) created"
   },
   "manage": "Manage hosts",
   "cpu": "CPU",
@@ -815,8 +816,11 @@
     "portHoppingTitle": "Hysteria2 port hopping",
     "portHoppingDesc": "Host-managed UDP DNAT rules applied atomically via nftables or iptables.",
     "syncPortHopping": "Sync rules now",
+    "portHopSynced": "Port hopping rules synchronized",
     "portHopBackend": "Firewall backend",
-    "noPortHopRules": "No active Hysteria2 port hopping rules on this host."
+    "noPortHopRules": "No active Hysteria2 port hopping rules on this host.",
+    "helperOutdatedTitle": "Tuning helper update recommended",
+    "helperOutdatedDesc": "The root tuning helper ({{helper}}) lags behind the Agent ({{agent}}). Re-run the install script on this host to update it."
   },
   "kernelOverview": {
     "search": "Search hosts, tags or architecture",
@@ -937,6 +941,8 @@
   "domain": "Primary domain",
   "san": "SAN domains (comma-separated)",
   "acmeEmail": "ACME email",
+  "clearAcmeEmail": "Clear stored ACME email",
+  "retainAcmeEmail": "Leave blank to keep the stored email.",
   "challenge": "Validation method",
   "retainSecret": "Leave blank to keep the stored credentials.",
   "autoRenew": "Automatic renewal",
@@ -1866,6 +1872,24 @@
     "customSni": "Manual Reality SNI",
     "hy2Obfs": "Enable Hysteria2 Salamander obfuscation",
     "deploy": "Deploy blueprint",
-    "applied": "Created {{count}} inbound(s) (SNI: {{sni}})"
+    "applied": "Created {{count}} inbound(s) (SNI: {{sni}})",
+    "presets": {
+      "reality_hy2": {
+        "name": "VLESS Reality + Hysteria2",
+        "desc": "Balanced TCP anti-censorship + high-throughput UDP stack (sing-box)."
+      },
+      "reality_only": {
+        "name": "VLESS Reality Vision",
+        "desc": "Zero-certificate VLESS + Reality + Vision setup, ready in one click."
+      },
+      "full_stack": {
+        "name": "Full Stack (Reality + Hy2 + AnyTLS + SS2022)",
+        "desc": "Complete multi-protocol bundle covering desktop, mobile, and router clients."
+      },
+      "residential_exit": {
+        "name": "Residential Exit (SS2022 + Reality)",
+        "desc": "Certificate-free landing stack tailored for residential / relay exits."
+      }
+    }
   }
 }

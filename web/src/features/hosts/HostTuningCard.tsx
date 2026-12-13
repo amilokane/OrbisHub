@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import {
   type Node,
   type Settings,
@@ -59,6 +60,7 @@ type PortHopRule = {
 type Status = {
   supported: boolean;
   writable: boolean;
+  helper_version?: string;
   reason?: string;
   can_rollback: boolean;
   port_hop_backend?: string;
@@ -260,9 +262,10 @@ export function HostTuningCard({ node }: { node: Node }) {
   const base =
     settings.data?.hub_public_url?.trim().replace(/\/+$/, "") ||
     `${location.origin}${appPath("")}`;
-  const installCommand = `curl -fsSL ${base}/install/tuning.sh | sudo bash`;
+  const installCommand = `curl -fsSLg '${base.replace(/'/g, "'\\''")}/install/tuning.sh' | sudo bash`;
   const { t } = useTranslation();
   const [showHistory, setShowHistory] = useState(false);
+  const [syncingPortHops, setSyncingPortHops] = useState(false);
   const path = `nodes/${node.id}/tuning`;
   const historyPath = `${path}/history`;
   const connected = node.online && node.enabled && !node.pending_action;
@@ -299,6 +302,12 @@ export function HostTuningCard({ node }: { node: Node }) {
   const snapshot = current?.snapshot;
   const writable = current?.supported && current.writable;
   const needsHelper = current?.reason === "Host tuning helper is not connected";
+  const agentVersion = node.agent_version?.replace(/^v/, "").trim();
+  const helperVersion = current?.helper_version?.replace(/^v/, "").trim();
+  const helperOutdated =
+    !!writable &&
+    !!agentVersion &&
+    (!helperVersion || helperVersion !== agentVersion);
   return (
     <div className="hostTuning">
       <Card className="tuningPanel">
@@ -372,6 +381,25 @@ export function HostTuningCard({ node }: { node: Node }) {
                 </p>
               </div>
             ) : null}
+            {helperOutdated && (
+              <section className="tuningSetup">
+                <h3>
+                  <Terminal size={16} aria-hidden="true" />
+                  {t("tuning.helperOutdatedTitle")}
+                </h3>
+                <p>
+                  {t("tuning.helperOutdatedDesc", {
+                    helper: helperVersion || "—",
+                    agent: agentVersion,
+                  })}
+                </p>
+                <div className="tuningCommand">
+                  <span aria-hidden="true">$</span>
+                  <code>{installCommand}</code>
+                  <CopyButton value={installCommand} />
+                </div>
+              </section>
+            )}
             {snapshot && <TuningSpecs snapshot={snapshot} />}
           </>
         )}
@@ -395,16 +423,21 @@ export function HostTuningCard({ node }: { node: Node }) {
           {connected && current?.writable && (
             <Button
               className="sm subtle"
+              disabled={syncingPortHops}
               onClick={async () => {
+                setSyncingPortHops(true);
                 try {
                   const next = await api<Status>(
                     `nodes/${node.id}/tuning/sync-port-hopping`,
                     "POST",
                   );
                   client.setQueryData([`nodes/${node.id}/tuning`], next);
-                } catch {
-                  // Refetch will show latest status.
+                  toast.success(t("tuning.portHopSynced"));
+                } catch (e) {
+                  toast.error((e as Error).message);
                   void status.refetch();
+                } finally {
+                  setSyncingPortHops(false);
                 }
               }}
             >

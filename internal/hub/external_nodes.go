@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -277,6 +278,9 @@ func (s *Server) validateSubscriptionURL(rawURL string) error {
 	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
 	if host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
 		return errors.New("subscription URL must target a public host")
+	}
+	if addr, err := netip.ParseAddr(host); err == nil && model.IsBlockedPublicAddr(addr) {
+		return errors.New("subscription URL must target a public address")
 	}
 	return nil
 }

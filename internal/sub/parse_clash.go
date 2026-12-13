@@ -53,11 +53,23 @@ func IsAirportInfoNode(name string) bool {
 	return false
 }
 
-// ApplyForceInsecure enables skip-cert-verify / insecure on every node config.
+func supportsTLSInsecure(protocol, security string) bool {
+	switch protocol {
+	case "trojan", "hysteria2", "tuic", "anytls":
+		return security == "" || security == "tls"
+	default:
+		return security == "tls"
+	}
+}
+
+// ApplyForceInsecure enables skip-cert-verify / insecure on TLS-backed node configs.
 func ApplyForceInsecure(nodes []model.ExternalNode) {
 	for i := range nodes {
 		var cfg model.ExternalNodeConfig
 		if json.Unmarshal([]byte(nodes[i].ConfigJSON), &cfg) != nil {
+			continue
+		}
+		if !supportsTLSInsecure(nodes[i].Protocol, cfg.Security) {
 			continue
 		}
 		cfg.Insecure = true
@@ -152,7 +164,7 @@ func parseClashProxy(m map[string]any) (model.ExternalNode, error) {
 	default:
 		return n, fmt.Errorf("unsupported transport %q", netType)
 	}
-	if wsOpts, ok := yamlMap(m["ws-opts"]); ok {
+	if wsOpts, ok := yamlMap(m["ws-opts"]); ok && (netType == "ws" || (netType == "" && len(wsOpts) > 0)) {
 		c.Transport = "ws"
 		c.WSPath = yamlString(wsOpts["path"])
 		if headers, ok := yamlMap(wsOpts["headers"]); ok {
@@ -162,11 +174,11 @@ func parseClashProxy(m map[string]any) (model.ExternalNode, error) {
 			}
 		}
 	}
-	if grpcOpts, ok := yamlMap(m["grpc-opts"]); ok {
+	if grpcOpts, ok := yamlMap(m["grpc-opts"]); ok && (netType == "grpc" || (netType == "" && len(grpcOpts) > 0)) {
 		c.Transport = "grpc"
 		c.GRPCServiceName = yamlString(grpcOpts["grpc-service-name"])
 	}
-	if xhttpOpts, ok := yamlMap(m["xhttp-opts"]); ok {
+	if xhttpOpts, ok := yamlMap(m["xhttp-opts"]); ok && (netType == "xhttp" || (netType == "" && len(xhttpOpts) > 0)) {
 		c.Transport = "xhttp"
 		c.XHTTPPath = yamlString(xhttpOpts["path"])
 		c.XHTTPHost = yamlString(xhttpOpts["host"])
@@ -184,7 +196,7 @@ func parseClashProxy(m map[string]any) (model.ExternalNode, error) {
 		n.Protocol = "vless"
 		c.UUID = yamlString(m["uuid"])
 		c.Flow = yamlString(m["flow"])
-		if ropts, ok := yamlMap(m["reality-opts"]); ok {
+		if ropts, ok := yamlMap(m["reality-opts"]); ok && len(ropts) > 0 {
 			c.Security = "reality"
 			c.RealityPublicKey = yamlString(ropts["public-key"])
 			c.RealityShortID = yamlString(ropts["short-id"])

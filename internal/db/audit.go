@@ -117,6 +117,28 @@ func (s *Store) UpdateAdminRecoveryHashes(id int64, hashes []string) error {
 	))
 }
 
+// ConsumeAdminRecoveryHashes atomically updates recovery hashes only if the
+// stored JSON still matches expectedRaw, preventing concurrent replay of a
+// single-use recovery code.
+func (s *Store) ConsumeAdminRecoveryHashes(id int64, expectedRaw string, hashes []string) (bool, error) {
+	if hashes == nil {
+		hashes = []string{}
+	}
+	raw, err := json.Marshal(hashes)
+	if err != nil {
+		return false, err
+	}
+	r, err := s.DB.Exec(
+		`UPDATE admins SET totp_recovery_hashes=? WHERE id=? AND totp_recovery_hashes=?`,
+		string(raw), id, expectedRaw,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, err := r.RowsAffected()
+	return n > 0, err
+}
+
 func (s *Store) AddAuditLog(entry model.AuditLog) error {
 	if entry.CreatedAt == 0 {
 		entry.CreatedAt = time.Now().Unix()

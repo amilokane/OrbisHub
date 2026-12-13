@@ -56,7 +56,7 @@ func resetMonthlyAccount(tx *sql.Tx, node bool, id int64, cutoff time.Time) (quo
 		_, err = tx.Exec(`UPDATE users SET last_reset_at=?,upload_used=?,download_used=?,traffic_used=? WHERE id=?`,
 			cutoff, used.up, used.down, used.up+used.down, id)
 		if err == nil && username != "" {
-			detail := fmt.Sprintf("月度流量周期重置（周期起点 %s，重置前已用 %s）", cutoff.UTC().Format("2006-01-02"), formatBytesShort(prevUsed))
+			detail := fmt.Sprintf("monthly traffic reset (cycle %s, prev %s)", cutoff.UTC().Format("2006-01-02"), formatBytesShort(prevUsed))
 			_, _ = tx.Exec(
 				`INSERT INTO user_activity_logs(user_id, username, category, action, actor, client_ip, detail, created_at)
 				 VALUES(?,?,?,?,?,?,?,?)`,

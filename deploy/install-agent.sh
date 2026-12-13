@@ -40,7 +40,8 @@ if [[ -n $url || -n $token || -n $data || ! -f $conf ]]; then
   [[ $data =~ ^/[a-zA-Z0-9_./-]+$ && $(realpath -m -- "$data") == "$data" ]] || die 'Expected canonical absolute data directory'
 fi
 if [[ -n $gh_proxy ]]; then
-  [[ $gh_proxy =~ ^https://[a-zA-Z0-9.:-]+(/[a-zA-Z0-9._~%/-]*)?$ ]] || die 'Invalid --github-proxy URL (must be https:// without credentials or query)'
+  gh_proxy_pattern='^https://[][a-zA-Z0-9.:-]+(/[a-zA-Z0-9._~%/-]*)?$'
+  [[ $gh_proxy =~ $gh_proxy_pattern ]] || die 'Invalid --github-proxy URL (must be https:// without credentials or query)'
   gh_proxy="${gh_proxy%/}/"
 fi
 dl_dir=
@@ -52,8 +53,11 @@ cleanup() {
 }
 trap cleanup EXIT
 if [[ -z $bin ]]; then
-  local_bin="$(dirname "$0")/orbishub-linux-$arch"
-  if [[ -f $local_bin ]]; then
+  local_bin=""
+  if [[ -f $0 ]]; then
+    local_bin="$(dirname "$0")/orbishub-linux-$arch"
+  fi
+  if [[ -n $local_bin && -f $local_bin ]]; then
     bin=$local_bin
   else
     for tool in curl sha256sum; do
@@ -70,9 +74,9 @@ if [[ -z $bin ]]; then
     fi
     dl_dir=$(mktemp -d /tmp/orbishub-agent-dl.XXXXXX)
     echo "Downloading $asset ($version)..."
-    curl -fsSL --retry 3 "${gh_proxy}${base}/${asset}" -o "$dl_dir/$asset" ||
+    curl -fsSLg --retry 3 "${gh_proxy}${base}/${asset}" -o "$dl_dir/$asset" ||
       die "Failed to download $asset from ${gh_proxy}${base}. Publish a GitHub Release or pass --bin."
-    curl -fsSL --retry 3 "${gh_proxy}${base}/SHA256SUMS.txt" -o "$dl_dir/SHA256SUMS.txt" ||
+    curl -fsSLg --retry 3 "${gh_proxy}${base}/SHA256SUMS.txt" -o "$dl_dir/SHA256SUMS.txt" ||
       die "Failed to download SHA256SUMS.txt."
     expected=$(awk -v f="$asset" '$2 == f || $2 == ("*" f) { print $1; exit }' "$dl_dir/SHA256SUMS.txt")
     [[ $expected =~ ^[0-9a-fA-F]{64}$ ]] || die "No valid SHA256 entry found for $asset in SHA256SUMS.txt"

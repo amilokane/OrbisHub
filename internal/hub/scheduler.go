@@ -39,11 +39,17 @@ func (s *Server) StartScheduler(parent context.Context) func() {
 	}
 	users := map[int64]bool{}
 	nodes := map[int64]bool{}
+	lastEpoch := s.restoreEpoch.Load()
 	start(5*time.Second, func(now time.Time) error {
 		s.WS.RecordRates(now.Unix())
 		return nil
 	})
 	start(time.Minute, func(now time.Time) error {
+		if curEpoch := s.restoreEpoch.Load(); curEpoch != lastEpoch {
+			users = map[int64]bool{}
+			nodes = map[int64]bool{}
+			lastEpoch = curEpoch
+		}
 		next := map[int64]bool{}
 		var crossed db.Crossing
 		r, e := s.store.DB.Query(`SELECT id,username FROM users WHERE enabled AND ((expire_at>0 AND expire_at<=?) OR (traffic_limit>0 AND traffic_used>=traffic_limit))`, now.Unix())

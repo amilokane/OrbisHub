@@ -139,7 +139,7 @@ func (a Adapter) RenderServerConfig(ctx spec.RenderContext) ([]byte, error) {
 	}
 	cfg := obj{"log": obj{"level": "info"}, "dns": dnsCfg, "inbounds": ins}
 	out := []obj{{"type": "direct", "tag": "direct"}}
-	route := obj{}
+	route := obj{"default_domain_resolver": defaultDNSTag}
 	if routing.IPStrategy != "" {
 		route["default_domain_resolver"] = obj{"server": defaultDNSTag, "strategy": routing.IPStrategy}
 	}

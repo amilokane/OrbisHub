@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -263,24 +264,34 @@ func upsertAliDNSRecord(ctx context.Context, client *http.Client, baseURL, keyID
 	}
 
 	var zone string
-	var domResp struct {
-		Domains struct {
-			Domain []struct {
-				DomainName string `json:"DomainName"`
-			} `json:"Domain"`
-		} `json:"Domains"`
-	}
-	if err := callAli("DescribeDomains", map[string]string{"PageSize": "100"}, &domResp); err != nil {
-		return err
-	}
-	for _, cand := range candidateParentZones(fqdn) {
-		for _, d := range domResp.Domains.Domain {
-			if strings.EqualFold(d.DomainName, cand) {
-				zone = strings.ToLower(d.DomainName)
+	const aliPageSize = 500
+	candidates := candidateParentZones(fqdn)
+	for page := 1; page <= 20 && zone == ""; page++ {
+		var domResp struct {
+			Domains struct {
+				Domain []struct {
+					DomainName string `json:"DomainName"`
+				} `json:"Domain"`
+			} `json:"Domains"`
+		}
+		if err := callAli("DescribeDomains", map[string]string{
+			"PageSize":   strconv.Itoa(aliPageSize),
+			"PageNumber": strconv.Itoa(page),
+		}, &domResp); err != nil {
+			return err
+		}
+		for _, cand := range candidates {
+			for _, d := range domResp.Domains.Domain {
+				if strings.EqualFold(d.DomainName, cand) {
+					zone = strings.ToLower(d.DomainName)
+					break
+				}
+			}
+			if zone != "" {
 				break
 			}
 		}
-		if zone != "" {
+		if len(domResp.Domains.Domain) < aliPageSize {
 			break
 		}
 	}
@@ -289,34 +300,41 @@ func upsertAliDNSRecord(ctx context.Context, client *http.Client, baseURL, keyID
 	}
 	rr := splitRootAndRR(fqdn, zone)
 
-	var recResp struct {
-		DomainRecords struct {
-			Record []struct {
-				RecordId string `json:"RecordId"`
-				RR       string `json:"RR"`
-				Type     string `json:"Type"`
-				Value    string `json:"Value"`
-			} `json:"Record"`
-		} `json:"DomainRecords"`
-	}
-	if err := callAli("DescribeDomainRecords", map[string]string{
-		"DomainName": zone,
-		"RRKeyWord":  rr,
-		"Type":       recordType,
-	}, &recResp); err != nil {
-		return err
-	}
-	for _, rec := range recResp.DomainRecords.Record {
-		if strings.EqualFold(rec.RR, rr) && strings.EqualFold(rec.Type, recordType) {
-			if rec.Value == ip {
-				return nil
+	for page := 1; page <= 20; page++ {
+		var recResp struct {
+			DomainRecords struct {
+				Record []struct {
+					RecordId string `json:"RecordId"`
+					RR       string `json:"RR"`
+					Type     string `json:"Type"`
+					Value    string `json:"Value"`
+				} `json:"Record"`
+			} `json:"DomainRecords"`
+		}
+		if err := callAli("DescribeDomainRecords", map[string]string{
+			"DomainName": zone,
+			"RRKeyWord":  rr,
+			"Type":       recordType,
+			"PageSize":   strconv.Itoa(aliPageSize),
+			"PageNumber": strconv.Itoa(page),
+		}, &recResp); err != nil {
+			return err
+		}
+		for _, rec := range recResp.DomainRecords.Record {
+			if strings.EqualFold(rec.RR, rr) && strings.EqualFold(rec.Type, recordType) {
+				if rec.Value == ip {
+					return nil
+				}
+				return callAli("UpdateDomainRecord", map[string]string{
+					"RecordId": rec.RecordId,
+					"RR":       rr,
+					"Type":     recordType,
+					"Value":    ip,
+				}, nil)
 			}
-			return callAli("UpdateDomainRecord", map[string]string{
-				"RecordId": rec.RecordId,
-				"RR":       rr,
-				"Type":     recordType,
-				"Value":    ip,
-			}, nil)
+		}
+		if len(recResp.DomainRecords.Record) < aliPageSize {
+			break
 		}
 	}
 	return callAli("AddDomainRecord", map[string]string{
@@ -359,30 +377,40 @@ func upsertDNSPodRecord(ctx context.Context, client *http.Client, baseURL, login
 		return json.Unmarshal(raw, out)
 	}
 
-	var domResp struct {
-		Status struct {
-			Code    string `json:"code"`
-			Message string `json:"message"`
-		} `json:"status"`
-		Domains []struct {
-			Name string `json:"name"`
-		} `json:"domains"`
-	}
-	if err := callPod("/Domain.List", nil, &domResp); err != nil {
-		return err
-	}
-	if domResp.Status.Code != "1" {
-		return errors.New("DNSPod Domain.List: " + domResp.Status.Message)
-	}
 	var zone string
-	for _, cand := range candidateParentZones(fqdn) {
-		for _, d := range domResp.Domains {
-			if strings.EqualFold(d.Name, cand) {
-				zone = strings.ToLower(d.Name)
+	const podPageSize = 3000
+	candidates := candidateParentZones(fqdn)
+	for offset := 0; offset < 30000 && zone == ""; offset += podPageSize {
+		var domResp struct {
+			Status struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"status"`
+			Domains []struct {
+				Name string `json:"name"`
+			} `json:"domains"`
+		}
+		if err := callPod("/Domain.List", map[string]string{
+			"offset": strconv.Itoa(offset),
+			"length": strconv.Itoa(podPageSize),
+		}, &domResp); err != nil {
+			return err
+		}
+		if domResp.Status.Code != "1" {
+			return errors.New("DNSPod Domain.List: " + domResp.Status.Message)
+		}
+		for _, cand := range candidates {
+			for _, d := range domResp.Domains {
+				if strings.EqualFold(d.Name, cand) {
+					zone = strings.ToLower(d.Name)
+					break
+				}
+			}
+			if zone != "" {
 				break
 			}
 		}
-		if zone != "" {
+		if len(domResp.Domains) < podPageSize {
 			break
 		}
 	}
@@ -393,7 +421,8 @@ func upsertDNSPodRecord(ctx context.Context, client *http.Client, baseURL, login
 
 	var listResp struct {
 		Status struct {
-			Code string `json:"code"`
+			Code    string `json:"code"`
+			Message string `json:"message"`
 		} `json:"status"`
 		Records []struct {
 			ID    string `json:"id"`
@@ -402,11 +431,18 @@ func upsertDNSPodRecord(ctx context.Context, client *http.Client, baseURL, login
 			Value string `json:"value"`
 		} `json:"records"`
 	}
-	_ = callPod("/Record.List", map[string]string{
+	if err := callPod("/Record.List", map[string]string{
 		"domain":      zone,
 		"sub_domain":  rr,
 		"record_type": recordType,
-	}, &listResp)
+		"length":      strconv.Itoa(podPageSize),
+	}, &listResp); err != nil {
+		return err
+	}
+	// DNSPod returns code "10" when no records match the query.
+	if listResp.Status.Code != "" && listResp.Status.Code != "1" && listResp.Status.Code != "10" {
+		return errors.New("DNSPod Record.List: " + listResp.Status.Message)
+	}
 
 	var writeResp struct {
 		Status struct {

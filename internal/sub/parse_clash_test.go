@@ -1,8 +1,12 @@
 package sub
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/orbishub/orbishub/internal/model"
 )
 
 func TestParseExternalImportClashYAML(t *testing.T) {
@@ -122,5 +126,65 @@ func TestSingboxImportUnsupportedTransport(t *testing.T) {
 	nodes, diagnostics := ParseExternalImport(`{"outbounds":[{"type":"vless","tag":"incompatible","server":"example.test","server_port":443,"uuid":"11111111-2222-3333-4444-555555555555","transport":{"type":"httpupgrade"}}]}`)
 	if len(nodes) != 0 || len(diagnostics) != 1 || !strings.Contains(diagnostics[0], "httpupgrade") || !strings.Contains(diagnostics[0], "incompatible") {
 		t.Fatalf("unexpected import result: %v %v", nodes, diagnostics)
+	}
+}
+
+func TestClashEmptyTransportOptsForceInsecureAndVMessIPv6(t *testing.T) {
+	clash := `
+proxies:
+  - name: "TCP-EmptyOpts"
+    type: vless
+    server: tcp.example.com
+    port: 443
+    uuid: 11111111-2222-3333-4444-555555555555
+    network: tcp
+    tls: true
+    ws-opts: {}
+    grpc-opts: {}
+  - name: "VLESS-Reality"
+    type: vless
+    server: real.example.com
+    port: 443
+    uuid: 11111111-2222-3333-4444-555555555555
+    tls: true
+    reality-opts:
+      public-key: pubkey123
+      short-id: ab12
+  - name: "SS-Plain"
+    type: ss
+    server: ss.example.com
+    port: 8388
+    cipher: aes-128-gcm
+    password: pass
+`
+	nodes, errs := ParseExternalImport(clash)
+	if len(nodes) != 3 || len(errs) != 0 {
+		t.Fatalf("unexpected parse: nodes=%d errs=%v", len(nodes), errs)
+	}
+	ApplyForceInsecure(nodes)
+	var tcpCfg, realCfg, ssCfg model.ExternalNodeConfig
+	_ = json.Unmarshal([]byte(nodes[0].ConfigJSON), &tcpCfg)
+	_ = json.Unmarshal([]byte(nodes[1].ConfigJSON), &realCfg)
+	_ = json.Unmarshal([]byte(nodes[2].ConfigJSON), &ssCfg)
+	if tcpCfg.Transport != "tcp" || !tcpCfg.Insecure {
+		t.Fatalf("expected tcp transport preserved and TLS insecure applied, got %+v", tcpCfg)
+	}
+	if realCfg.Security != "reality" || realCfg.Insecure {
+		t.Fatalf("ApplyForceInsecure must not set insecure on Reality, got %+v", realCfg)
+	}
+	if ssCfg.Insecure {
+		t.Fatalf("ApplyForceInsecure must not set insecure on Shadowsocks, got %+v", ssCfg)
+	}
+
+	// VMess with bracketed IPv6 host and uppercase Net/TLS.
+	rawVMess := base64.StdEncoding.EncodeToString([]byte(`{"v":"2","ps":"v6","add":"[2001:db8::1]","port":"443","id":"uid","net":"WS","host":"cdn.example","path":"/ws","tls":"TLS"}`))
+	vmNodes, vmErrs := ParseExternalURIs("vmess://" + rawVMess)
+	if len(vmNodes) != 1 || len(vmErrs) != 0 {
+		t.Fatalf("vmess parse failed: %v %v", vmNodes, vmErrs)
+	}
+	var vmCfg model.ExternalNodeConfig
+	_ = json.Unmarshal([]byte(vmNodes[0].ConfigJSON), &vmCfg)
+	if vmNodes[0].Host != "2001:db8::1" || vmCfg.Transport != "ws" || vmCfg.Security != "tls" || vmCfg.WSHost != "cdn.example" || vmCfg.WSPath != "/ws" {
+		t.Fatalf("unexpected vmess parsed node=%+v cfg=%+v", vmNodes[0], vmCfg)
 	}
 }

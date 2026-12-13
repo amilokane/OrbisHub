@@ -11,6 +11,7 @@ import (
 
 	"github.com/orbishub/orbishub/internal/db"
 	"github.com/orbishub/orbishub/internal/model"
+	"github.com/orbishub/orbishub/internal/notify"
 )
 
 const maxBackupBytes = 64 << 20
@@ -21,7 +22,7 @@ func (s *Server) exportBackup(w http.ResponseWriter, r *http.Request) {
 		result(w, nil, err)
 		return
 	}
-	if err := validateBackupSettings(b.Data.Settings); err != nil {
+	if err := s.validateBackupSettings(b.Data.Settings); err != nil {
 		fail(w, http.StatusConflict, err.Error()+"; correct the setting before export")
 		return
 	}
@@ -40,7 +41,7 @@ func (s *Server) exportBackup(w http.ResponseWriter, r *http.Request) {
 	w.Write(raw)
 }
 
-func validateBackupSettings(settings map[string]string) error {
+func (s *Server) validateBackupSettings(settings map[string]string) error {
 	for k, v := range settings {
 		var valid bool
 		switch k {
@@ -62,11 +63,23 @@ func validateBackupSettings(settings map[string]string) error {
 			config := model.DefaultTelegramConfig()
 			target := &config
 			valid = json.Unmarshal([]byte(v), &target) == nil && target != nil && target.Validate() == nil
+			if valid && s.notificationClient == nil {
+				valid = notify.ValidatePublicAPIBase(target.APIBase) == nil
+			}
 		default:
-			continue
+			return fmt.Errorf("%w: unknown setting %s", db.ErrInvalidBackup, k)
 		}
 		if !valid {
 			return fmt.Errorf("%w: invalid setting %s", db.ErrInvalidBackup, k)
+		}
+	}
+	return nil
+}
+
+func (s *Server) validateBackupExternalSubscriptions(subs []model.ExternalSubscription) error {
+	for _, es := range subs {
+		if err := s.validateSubscriptionURL(es.URL); err != nil {
+			return fmt.Errorf("%w: external_subscriptions %d: %v", db.ErrInvalidBackup, es.ID, err)
 		}
 	}
 	return nil
@@ -103,7 +116,11 @@ func (s *Server) restoreBackup(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "missing backup data")
 		return
 	}
-	if err := validateBackupSettings(b.Data.Settings); err != nil {
+	if err := s.validateBackupSettings(b.Data.Settings); err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.validateBackupExternalSubscriptions(b.Data.ExternalSubscriptions); err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}

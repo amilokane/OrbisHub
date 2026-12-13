@@ -35,7 +35,12 @@ const schema = z.object({
     ),
   github_proxy: z.string().refine((raw) => {
     if (!raw) return true;
-    if (!/^https:\/\/[^/?#\\\s@]+(?:\/[^?#\\\s]*)?$/.test(raw)) return false;
+    if (
+      !/^https:\/\/(?:\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+)(?::\d{1,5})?(?:\/[A-Za-z0-9._~%/-]*)?$/.test(
+        raw,
+      )
+    )
+      return false;
     try {
       const parsed = new URL(raw);
       return !!parsed.hostname && parsed.port !== "0";

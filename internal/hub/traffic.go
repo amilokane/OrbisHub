@@ -56,19 +56,23 @@ func (s *Server) bookBatch(id int64, q *peer, env p.Envelope) bool {
 	return q.c.WriteJSON(ack) == nil
 }
 func (s *Server) enforce(id int64, c db.Crossing) {
+	nowUnix := time.Now().Unix()
 	for i, uid := range c.UserIDs {
 		uname := ""
 		if i < len(c.Users) {
 			uname = c.Users[i]
 		}
-		detail := "已达到流量配额上限，已断开现有连接并暂停代理访问"
+		action := "quota_exhausted"
+		detail := "traffic quota reached; proxy access suspended"
 		if u, err := s.store.GetUser(uid); err == nil {
 			uname = u.Username
-			if u.TrafficLimit > 0 {
-				detail = fmt.Sprintf("流量配额已耗尽（%s / %s），已暂停代理访问", notify.FormatBytes(u.TrafficUsed), notify.FormatBytes(u.TrafficLimit))
+			if u.TrafficLimit > 0 && u.TrafficUsed >= u.TrafficLimit {
+				detail = fmt.Sprintf("quota exhausted (%s / %s); proxy access suspended", notify.FormatBytes(u.TrafficUsed), notify.FormatBytes(u.TrafficLimit))
+			} else if u.ExpireAt > 0 && u.ExpireAt <= nowUnix {
+				detail = fmt.Sprintf("account expired (%s); proxy access suspended", formatExpirySummary(u.ExpireAt))
 			}
 		}
-		s.recordUserActivity(nil, uid, uname, "system", "quota_exhausted", detail)
+		s.recordUserActivity(nil, uid, uname, "system", action, detail)
 	}
 	ins, e := s.store.ListAllInbounds()
 	if e != nil {

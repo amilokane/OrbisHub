@@ -25,6 +25,7 @@ export function CertificateForm({
       ? (storedChallenge as Challenge)
       : "http-01",
   );
+  const [clearEmail, setClearEmail] = useState(false);
   const save = useMutation({
     mutationFn: (data: FormData) => {
       const get = (key: string) => String(data.get(key) ?? "").trim();
@@ -51,7 +52,7 @@ export function CertificateForm({
               }),
           ...(provider === "acme"
             ? {
-                acme_email: get("email") || undefined,
+                acme_email: clearEmail ? "" : get("email") || undefined,
                 acme_challenge: challenge,
                 auto_renew: data.has("auto"),
                 dns_config: Object.keys(dns).length ? dns : undefined,
@@ -107,8 +108,25 @@ export function CertificateForm({
           <>
             <Label>
               {t("acmeEmail")}
-              <Input name="email" type="email" autoComplete="email" />
+              <Input
+                name="email"
+                type="email"
+                autoComplete="email"
+                disabled={clearEmail}
+              />
             </Label>
+            {item?.provider === "acme" && (
+              <>
+                <Label className="row spread">
+                  <span>{t("clearAcmeEmail")}</span>
+                  <Switch
+                    checked={clearEmail}
+                    onChange={(e) => setClearEmail(e.target.checked)}
+                  />
+                </Label>
+                {!clearEmail && <small>{t("retainAcmeEmail")}</small>}
+              </>
+            )}
             <Label>
               {t("challenge")}
               <Select

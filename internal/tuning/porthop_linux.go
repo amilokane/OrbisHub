@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -16,29 +17,42 @@ import (
 )
 
 const (
-	nftTableName = "orbishub_hy2"
-	iptChainName = "ORBISHUB_HY2_HOP"
+	nftTableName       = "orbishub_hy2"
+	legacyNFTTableName = "nodahub_hy2"
+	iptChainName       = "ORBISHUB_HY2_HOP"
+	legacyIPTChainName = "NODAHUB_HY2_HOP"
+	xtablesLockEnv     = "XTABLES_LOCKFILE=/run/orbishub-tuning/xtables.lock"
 )
 
 var activePortHopBackend atomic.Value
+
+func findTrustedTool(name string) (string, bool) {
+	for _, dir := range []string{"/usr/sbin/", "/sbin/", "/usr/bin/", "/bin/"} {
+		full := dir + name
+		if st, err := os.Stat(full); err == nil && st.Mode().IsRegular() {
+			return full, true
+		}
+	}
+	return "", false
+}
 
 func (linuxHost) portHopBackend() string {
 	if v, ok := activePortHopBackend.Load().(string); ok && v != "" {
 		return v
 	}
-	if _, err := exec.LookPath("nft"); err == nil {
+	if _, ok := findTrustedTool("nft"); ok {
 		return "nftables"
 	}
-	if _, err := exec.LookPath("iptables"); err == nil {
+	if _, ok := findTrustedTool("iptables"); ok {
 		return "iptables"
 	}
 	return "none"
 }
 
 func (h linuxHost) syncPortHops(ctx context.Context, rules []p.PortHopRule) error {
-	_, hasNFT := exec.LookPath("nft")
-	_, hasIPT := exec.LookPath("iptables")
-	backend, err := syncPortHopsWithFallback(ctx, hasNFT == nil, hasIPT == nil, applyPortHopsNFT, applyPortHopsIPTables, rules)
+	_, hasNFT := findTrustedTool("nft")
+	_, hasIPT := findTrustedTool("iptables")
+	backend, err := syncPortHopsWithFallback(ctx, hasNFT, hasIPT, applyPortHopsNFT, applyPortHopsIPTables, rules)
 	if err == nil {
 		activePortHopBackend.Store(backend)
 	}
@@ -47,6 +61,8 @@ func (h linuxHost) syncPortHops(ctx context.Context, rules []p.PortHopRule) erro
 
 func buildNFTPortHopScript(rules []p.PortHopRule) (string, error) {
 	var b strings.Builder
+	b.WriteString("table inet " + legacyNFTTableName + "\n")
+	b.WriteString("delete table inet " + legacyNFTTableName + "\n")
 	b.WriteString("table inet " + nftTableName + "\n")
 	b.WriteString("delete table inet " + nftTableName + "\n")
 	if len(rules) == 0 {
@@ -74,11 +90,15 @@ func buildNFTPortHopScript(rules []p.PortHopRule) (string, error) {
 }
 
 func applyPortHopsNFT(ctx context.Context, rules []p.PortHopRule) error {
+	nftBin, ok := findTrustedTool("nft")
+	if !ok {
+		return fmt.Errorf("required program nft is unavailable")
+	}
 	script, err := buildNFTPortHopScript(rules)
 	if err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, "nft", "-f", "-")
+	cmd := exec.CommandContext(ctx, nftBin, "-f", "-")
 	cmd.Stdin = strings.NewReader(script)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -93,13 +113,21 @@ func applyPortHopsNFT(ctx context.Context, rules []p.PortHopRule) error {
 }
 
 func applyPortHopsIPTables(ctx context.Context, rules []p.PortHopRule) error {
-	bins := []string{"iptables"}
-	if _, err := exec.LookPath("ip6tables"); err == nil {
-		bins = append(bins, "ip6tables")
+	iptBin, ok := findTrustedTool("iptables")
+	if !ok {
+		return fmt.Errorf("required program iptables is unavailable")
+	}
+	type target struct {
+		name string
+		path string
+	}
+	bins := []target{{name: "iptables", path: iptBin}}
+	if ip6Bin, ok := findTrustedTool("ip6tables"); ok {
+		bins = append(bins, target{name: "ip6tables", path: ip6Bin})
 	}
 	for _, bin := range bins {
-		if err := syncIPTablesBin(ctx, bin, rules); err != nil {
-			if bin == "ip6tables" {
+		if err := syncIPTablesBin(ctx, bin.name, bin.path, rules); err != nil {
+			if bin.name == "ip6tables" {
 				continue // IPv6 NAT table may be absent on some kernels.
 			}
 			return err
@@ -108,19 +136,26 @@ func applyPortHopsIPTables(ctx context.Context, rules []p.PortHopRule) error {
 	return nil
 }
 
-func syncIPTablesBin(ctx context.Context, bin string, rules []p.PortHopRule) error {
+func syncIPTablesBin(ctx context.Context, binName, binPath string, rules []p.PortHopRule) error {
 	run := func(args ...string) error {
-		cmd := exec.CommandContext(ctx, bin, args...)
+		fullArgs := append([]string{"-w", "5"}, args...)
+		cmd := exec.CommandContext(ctx, binPath, fullArgs...)
+		cmd.Env = append(os.Environ(), xtablesLockEnv)
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
 		if err := cmd.Run(); err != nil {
 			if msg := strings.TrimSpace(stderr.String()); msg != "" {
-				return fmt.Errorf("%s %s: %s", bin, strings.Join(args, " "), msg)
+				return fmt.Errorf("%s %s: %s", binName, strings.Join(args, " "), msg)
 			}
 			return err
 		}
 		return nil
 	}
+	// Best-effort cleanup of legacy NodaHub chain after upgrade.
+	_ = run("-t", "nat", "-D", "PREROUTING", "-j", legacyIPTChainName)
+	_ = run("-t", "nat", "-F", legacyIPTChainName)
+	_ = run("-t", "nat", "-X", legacyIPTChainName)
+
 	if len(rules) == 0 {
 		_ = run("-t", "nat", "-D", "PREROUTING", "-j", iptChainName)
 		_ = run("-t", "nat", "-F", iptChainName)

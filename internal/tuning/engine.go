@@ -13,6 +13,7 @@ import (
 	"time"
 
 	p "github.com/orbishub/orbishub/internal/protocol"
+	"github.com/orbishub/orbishub/internal/version"
 )
 
 const confirmationWindow = 90 * time.Second
@@ -190,12 +191,13 @@ func (e *engine) verify(ctx context.Context, a applied, key, want string) error 
 func (e *engine) status(ctx context.Context) p.TuningStatus {
 	s, err := e.target.inspect(ctx)
 	st := p.TuningStatus{
-		Supported:   true,
-		Writable:    err == nil,
-		Snapshot:    &s.TuningSnapshot,
-		Current:     e.state.Current,
-		CanRollback: len(e.state.Installed) > 0 && e.state.Pending == nil,
-		PortHops:    slices.Clone(e.state.PortHops),
+		Supported:     true,
+		Writable:      err == nil,
+		HelperVersion: version.Version,
+		Snapshot:      &s.TuningSnapshot,
+		Current:       e.state.Current,
+		CanRollback:   len(e.state.Installed) > 0 && e.state.Pending == nil,
+		PortHops:      slices.Clone(e.state.PortHops),
 	}
 	if ph, ok := e.target.(portHopHost); ok {
 		st.PortHopBackend = ph.portHopBackend()

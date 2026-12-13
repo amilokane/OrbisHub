@@ -204,7 +204,7 @@ func (e Endpoint) URI() string {
 			typ = "gun"
 		}
 		fields := obj{"v": "2", "ps": e.Name, "add": e.Host, "port": strconv.Itoa(e.Port), "id": e.UUID, "aid": "0", "scy": "auto", "net": c.Transport, "type": typ, "host": c.WSHost, "path": path, "tls": tls, "sni": e.ServerName(), "alpn": strings.Join(c.ALPN, ","), "fp": c.Fingerprint}
-		if e.Insecure {
+		if e.Insecure && c.Security == "tls" {
 			fields["allowInsecure"] = true
 		}
 		b, _ := json.Marshal(fields)
@@ -255,7 +255,7 @@ func (e Endpoint) URI() string {
 			add("mode", c.XHTTPMode)
 		}
 	}
-	if e.Insecure {
+	if e.Insecure && supportsTLSInsecure(e.Protocol, c.Security) {
 		if scheme == "hysteria2" || scheme == "anytls" {
 			q.Set("insecure", "1")
 		} else {
@@ -291,7 +291,7 @@ func (e Endpoint) proxy(mih bool) obj {
 		p["udp"] = true
 	}
 	opt(p, "dialer-proxy", e.DialerProxy)
-	if e.Insecure {
+	if e.Insecure && supportsTLSInsecure(e.Protocol, c.Security) {
 		p["skip-cert-verify"] = true
 	}
 	opt(p, "fingerprint", e.CertFingerprint)

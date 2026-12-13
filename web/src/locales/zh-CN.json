@@ -643,7 +643,7 @@
     "name": "请输入节点名称。",
     "host": "请输入主机地址。",
     "limit": "流量限额须大于或等于零。",
-    "multiplier": "倍率须大于零。",
+    "multiplier": "倍率须大于或等于零。",
     "reset_day": "请输入 0 至 31 之间的整数。"
   },
   "logout": "退出登录",
@@ -702,7 +702,8 @@
     "onlyOutdated": "仅升级旧版本 Agent（跳过已是最新版本的节点）",
     "probeVia": "探测出口路径",
     "execute": "开始执行",
-    "completed": "机群批量操作已完成"
+    "completed": "机群批量操作已完成",
+    "blueprintCreated": "已创建 {{count}} 个入站"
   },
   "manage": "管理主机",
   "cpu": "CPU",
@@ -815,8 +816,11 @@
     "portHoppingTitle": "Hysteria2 端口跳跃托管",
     "portHoppingDesc": "由最小权限调优服务通过 nftables / iptables 独立表原子管理 UDP 端口段转发。",
     "syncPortHopping": "立即同步规则",
+    "portHopSynced": "端口跳跃规则已同步",
     "portHopBackend": "防火墙后端",
-    "noPortHopRules": "当前主机暂无生效的 Hysteria2 端口跳跃规则。"
+    "noPortHopRules": "当前主机暂无生效的 Hysteria2 端口跳跃规则。",
+    "helperOutdatedTitle": "建议更新主机调优服务",
+    "helperOutdatedDesc": "当前特权调优服务版本（{{helper}}）落后于 Agent 版本（{{agent}}），请在目标主机重新执行以下命令以更新。"
   },
   "kernelOverview": {
     "search": "搜索主机、标签或系统架构",
@@ -937,6 +941,8 @@
   "domain": "主域名",
   "san": "SAN 域名（逗号分隔）",
   "acmeEmail": "ACME 邮箱",
+  "clearAcmeEmail": "清除已保存的 ACME 邮箱",
+  "retainAcmeEmail": "留空将保留已保存的邮箱。",
   "challenge": "验证方式",
   "retainSecret": "留空保留已有凭据或密钥。",
   "autoRenew": "自动续期",
@@ -1866,6 +1872,24 @@
     "customSni": "手动指定 Reality SNI",
     "hy2Obfs": "启用 Hysteria2 Salamander 混淆",
     "deploy": "一键部署",
-    "applied": "已创建 {{count}} 个入站（SNI: {{sni}}）"
+    "applied": "已创建 {{count}} 个入站（SNI: {{sni}}）",
+    "presets": {
+      "reality_hy2": {
+        "name": "VLESS Reality + Hysteria2",
+        "desc": "兼顾抗封锁 TCP 与高吞吐 UDP 的均衡协议栈（sing-box）。"
+      },
+      "reality_only": {
+        "name": "VLESS Reality Vision",
+        "desc": "免证书 VLESS + Reality + Vision 方案，一键即用。"
+      },
+      "full_stack": {
+        "name": "全栈套装（Reality + Hy2 + AnyTLS + SS2022）",
+        "desc": "覆盖桌面端、移动端与路由器客户端的完整多协议组合。"
+      },
+      "residential_exit": {
+        "name": "住宅落地套装（SS2022 + Reality）",
+        "desc": "专为住宅 IP 与中转落地机设计的免证书协议栈。"
+      }
+    }
   }
 }

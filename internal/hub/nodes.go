@@ -206,6 +206,7 @@ func (s *Server) node(w http.ResponseWriter, r *http.Request) {
 			s.clearOfflineAlert(id)
 			s.WS.setLatency(id, model.NodeLatency{})
 			s.WS.setRoute(id, model.NodeRoute{})
+			s.WS.deleteUnlockProbe(id)
 			s.syncEntries(entries)
 		}
 		result(w, ok, e)
@@ -295,7 +296,11 @@ func (s *Server) install(w http.ResponseWriter, r *http.Request) {
 	if !valid {
 		return
 	}
-	args := "agent --hub-url " + url + " --node-token " + n.Token
+	binURL := url
+	if strings.ContainsAny(binURL, "[]") {
+		binURL = shellQuote(binURL)
+	}
+	args := "agent --hub-url " + binURL + " --node-token " + n.Token
 	compose := fmt.Sprintf(`services:
   agent:
     image: ghcr.io/amilokane/orbishub-agent:latest
@@ -313,13 +318,13 @@ func (s *Server) install(w http.ResponseWriter, r *http.Request) {
 volumes:
   agent-data:
 `, url, n.Token)
-	systemdCmd := "curl -fsSL " + url + "/install/agent.sh | sudo bash -s -- --hub-url " + url + " --node-token " + n.Token
-	if settings.GitHubProxy != "" {
-		systemdCmd += " --github-proxy " + settings.GitHubProxy
+	systemdCmd := "curl -fsSLg " + shellQuote(url+"/install/agent.sh") + " | sudo bash -s -- --hub-url " + shellQuote(url) + " --node-token " + shellQuote(n.Token)
+	if settings.GitHubProxy != "" && model.ValidGitHubProxy(settings.GitHubProxy) {
+		systemdCmd += " --github-proxy " + shellQuote(settings.GitHubProxy)
 	}
 	dockerRunCmd := fmt.Sprintf(
 		"docker run -d --name orbishub-agent --restart unless-stopped --network host --cap-add NET_RAW --cap-add NET_BIND_SERVICE -e ORBISHUB_HUB_URL=%s -e ORBISHUB_NODE_TOKEN=%s -v orbishub-agent-data:/agent-data ghcr.io/amilokane/orbishub-agent:latest",
-		url, n.Token,
+		shellQuote(url), shellQuote(n.Token),
 	)
 	reply(w, 200, model.InstallInfo{HubURL: url, NodeToken: n.Token, BinaryCmd: "orbishub " + args, SystemdCmd: systemdCmd, DockerRunCmd: dockerRunCmd, DockerCompose: compose})
 }
@@ -521,9 +526,15 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 		d.ConnectionsUnavailable = d.ConnectionsUnavailable || n.Online && n.ConnectionsUnavailable
 		// Strip secrets that are not used by the dashboard view.
 		n.Token = ""
-		if n.Routing != nil && n.Routing.Unlock != nil {
-			n.Routing.Unlock.Password = ""
-			n.Routing.Unlock.WGPrivateKey = ""
+		if n.Routing != nil {
+			if n.Routing.Unlock != nil {
+				n.Routing.Unlock.Password = ""
+				n.Routing.Unlock.WGPrivateKey = ""
+			}
+			for j := range n.Routing.ExtraUnlocks {
+				n.Routing.ExtraUnlocks[j].Password = ""
+				n.Routing.ExtraUnlocks[j].WGPrivateKey = ""
+			}
 		}
 	}
 	for i := range d.TopUsers {

@@ -88,28 +88,28 @@ func (s *Server) recordUserActivity(r *http.Request, userID int64, username, cat
 
 func formatQuotaSummary(limit int64) string {
 	if limit <= 0 {
-		return "不限流量"
+		return "unlimited"
 	}
 	return notify.FormatBytes(limit)
 }
 
 func formatExpirySummary(expireAt int64) string {
 	if expireAt <= 0 {
-		return "永不过期"
+		return "never"
 	}
 	return time.Unix(expireAt, 0).UTC().Format("2006-01-02")
 }
 
 func formatPolicySummary(pol model.AccessPolicy) string {
-	mode := "全部节点"
+	mode := "all nodes"
 	if pol.Mode == "filtered" {
-		mode = "按条件筛选"
+		mode = "filtered"
 	}
 	switch pol.ExternalMode {
 	case "all":
-		return mode + " + 全部外部节点"
+		return mode + " + all external"
 	case "subscriptions":
-		return fmt.Sprintf("%s + %d 个外部订阅", mode, len(pol.ExternalSubIDs))
+		return fmt.Sprintf("%s + %d external sub(s)", mode, len(pol.ExternalSubIDs))
 	default:
 		return mode
 	}
@@ -117,15 +117,15 @@ func formatPolicySummary(pol model.AccessPolicy) string {
 
 func describeUserCreate(u model.User) string {
 	parts := []string{
-		"配额 " + formatQuotaSummary(u.TrafficLimit),
-		"到期 " + formatExpirySummary(u.ExpireAt),
-		"策略 " + formatPolicySummary(u.Policy),
+		"quota " + formatQuotaSummary(u.TrafficLimit),
+		"expires " + formatExpirySummary(u.ExpireAt),
+		"policy " + formatPolicySummary(u.Policy),
 	}
 	if !u.Enabled {
-		parts = append(parts, "初始禁用")
+		parts = append(parts, "initially disabled")
 	}
 	if strings.TrimSpace(u.Remark) != "" {
-		parts = append(parts, "备注 "+strings.TrimSpace(u.Remark))
+		parts = append(parts, "remark "+strings.TrimSpace(u.Remark))
 	}
 	return strings.Join(parts, " · ")
 }
@@ -135,72 +135,72 @@ func classifyUserUpdate(old, next model.User) (action, detail string) {
 	onlyToggle := true
 	if old.Username != next.Username {
 		onlyToggle = false
-		changes = append(changes, fmt.Sprintf("用户名 %s → %s", old.Username, next.Username))
+		changes = append(changes, fmt.Sprintf("username %s → %s", old.Username, next.Username))
 	}
 	if old.TrafficLimit != next.TrafficLimit {
 		onlyToggle = false
-		changes = append(changes, fmt.Sprintf("配额 %s → %s", formatQuotaSummary(old.TrafficLimit), formatQuotaSummary(next.TrafficLimit)))
+		changes = append(changes, fmt.Sprintf("quota %s → %s", formatQuotaSummary(old.TrafficLimit), formatQuotaSummary(next.TrafficLimit)))
 	}
 	if old.ExpireAt != next.ExpireAt {
 		onlyToggle = false
-		changes = append(changes, fmt.Sprintf("有效期 %s → %s", formatExpirySummary(old.ExpireAt), formatExpirySummary(next.ExpireAt)))
+		changes = append(changes, fmt.Sprintf("expiry %s → %s", formatExpirySummary(old.ExpireAt), formatExpirySummary(next.ExpireAt)))
 	}
 	if old.ResetDay != next.ResetDay {
 		onlyToggle = false
-		changes = append(changes, fmt.Sprintf("重置日 %d → %d", old.ResetDay, next.ResetDay))
+		changes = append(changes, fmt.Sprintf("reset day %d → %d", old.ResetDay, next.ResetDay))
 	}
 	if !reflect.DeepEqual(old.Policy, next.Policy) {
 		onlyToggle = false
-		changes = append(changes, "策略 "+formatPolicySummary(next.Policy))
+		changes = append(changes, "policy "+formatPolicySummary(next.Policy))
 	}
 	if old.Remark != next.Remark {
 		onlyToggle = false
-		changes = append(changes, "更新备注")
+		changes = append(changes, "remark updated")
 	}
 	if old.Enabled != next.Enabled {
 		if onlyToggle {
 			if next.Enabled {
-				return "enable", "已启用用户账号"
+				return "enable", "account enabled"
 			}
-			return "disable", "已禁用用户账号"
+			return "disable", "account disabled"
 		}
 		if next.Enabled {
-			changes = append(changes, "状态 → 启用")
+			changes = append(changes, "status → enabled")
 		} else {
-			changes = append(changes, "状态 → 禁用")
+			changes = append(changes, "status → disabled")
 		}
 	}
 	if len(changes) == 0 {
-		return "update", "保存用户配置"
+		return "update", "user settings saved"
 	}
-	return "update", strings.Join(changes, "；")
+	return "update", strings.Join(changes, "; ")
 }
 
 func describeUserBatchAction(req batchUsersRequest, old, next model.User) (action, detail string) {
 	switch req.Action {
 	case "enable":
-		return "enable", "批量启用用户账号"
+		return "enable", "batch enabled account"
 	case "disable":
-		return "disable", "批量禁用用户账号"
+		return "disable", "batch disabled account"
 	case "renew":
 		termLabel := req.Term
 		switch req.Term {
 		case "plus30":
-			termLabel = "+30 天"
+			termLabel = "+30d"
 		case "plus90":
-			termLabel = "+90 天"
+			termLabel = "+90d"
 		case "plusYear":
-			termLabel = "+1 年"
+			termLabel = "+1y"
 		}
-		return "renew", fmt.Sprintf("续期 %s → %s", termLabel, formatExpirySummary(next.ExpireAt))
+		return "renew", fmt.Sprintf("renew %s → %s", termLabel, formatExpirySummary(next.ExpireAt))
 	case "add_traffic":
-		return "add_traffic", fmt.Sprintf("增加配额 +%s（当前上限 %s）", notify.FormatBytes(req.DeltaBytes), formatQuotaSummary(next.TrafficLimit))
+		return "add_traffic", fmt.Sprintf("add quota +%s (limit %s)", notify.FormatBytes(req.DeltaBytes), formatQuotaSummary(next.TrafficLimit))
 	case "reset_traffic":
-		return "reset_traffic", fmt.Sprintf("重置已用流量（重置前 %s）", notify.FormatBytes(old.TrafficUsed))
+		return "reset_traffic", fmt.Sprintf("reset traffic (prev %s)", notify.FormatBytes(old.TrafficUsed))
 	case "policy":
-		return "policy", "更新访问策略：" + formatPolicySummary(next.Policy)
+		return "policy", "policy: " + formatPolicySummary(next.Policy)
 	case "delete":
-		return "delete", fmt.Sprintf("删除用户账号（累计已用 %s）", notify.FormatBytes(old.TrafficUsed))
+		return "delete", fmt.Sprintf("deleted account (total used %s)", notify.FormatBytes(old.TrafficUsed))
 	default:
 		return req.Action, ""
 	}

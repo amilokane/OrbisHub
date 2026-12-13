@@ -106,7 +106,7 @@ func (s *Server) user(w http.ResponseWriter, r *http.Request) {
 	case r.Method == "DELETE":
 		e = s.store.DeleteUser(u.ID)
 		if e == nil {
-			s.recordUserActivity(r, old.ID, old.Username, "admin", "delete", fmt.Sprintf("删除用户账号（累计已用 %s）", notify.FormatBytes(old.TrafficUsed)))
+			s.recordUserActivity(r, old.ID, old.Username, "admin", "delete", fmt.Sprintf("deleted account (total used %s)", notify.FormatBytes(old.TrafficUsed)))
 			go s.syncUser(old, model.User{}, true, epoch)
 		}
 		result(w, ok, e)
@@ -117,7 +117,7 @@ func (s *Server) user(w http.ResponseWriter, r *http.Request) {
 			u, e = s.store.GetUser(u.ID)
 		}
 		if e == nil {
-			s.recordUserActivity(r, u.ID, u.Username, "admin", "reset_token", "已重置订阅链接 Token")
+			s.recordUserActivity(r, u.ID, u.Username, "admin", "reset_token", "subscription token rotated")
 		}
 		result(w, u, e)
 		return
@@ -127,7 +127,7 @@ func (s *Server) user(w http.ResponseWriter, r *http.Request) {
 			u, e = s.store.GetUser(u.ID)
 		}
 		if e == nil {
-			s.recordUserActivity(r, u.ID, u.Username, "admin", "reset_credentials", "已重置连接凭据（UUID / 密码）")
+			s.recordUserActivity(r, u.ID, u.Username, "admin", "reset_credentials", "connection credentials (UUID/password) rotated")
 			go s.syncUser(old, u, true, epoch)
 		}
 		result(w, u, e)
@@ -138,7 +138,7 @@ func (s *Server) user(w http.ResponseWriter, r *http.Request) {
 			u, e = s.store.GetUser(u.ID)
 		}
 		if e == nil {
-			s.recordUserActivity(r, u.ID, u.Username, "admin", "reset_traffic", fmt.Sprintf("手动重置流量（重置前已用 %s）", notify.FormatBytes(old.TrafficUsed)))
+			s.recordUserActivity(r, u.ID, u.Username, "admin", "reset_traffic", fmt.Sprintf("manual traffic reset (prev %s)", notify.FormatBytes(old.TrafficUsed)))
 		}
 	default:
 		var req struct {

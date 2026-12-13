@@ -480,6 +480,14 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	result(w, map[string]any{"token": t, "admin": a}, e)
 }
 func (s *Server) password(w http.ResponseWriter, r *http.Request) {
+	ip := s.subscriptionClientIP(r)
+	now := time.Now()
+	if s.loginLimiter != nil {
+		if ok, retry := s.loginLimiter.allowIP(ip, now); !ok {
+			writeRateLimited(w, retry)
+			return
+		}
+	}
 	var in struct {
 		Current string `json:"current_password"`
 		New     string `json:"new_password"`
@@ -488,13 +496,25 @@ func (s *Server) password(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a := r.Context().Value(adminKey{}).(model.Admin)
+	if s.loginLimiter != nil {
+		if locked, retry := s.loginLimiter.checkLockout(ip, a.Username, now); locked {
+			writeRateLimited(w, retry)
+			return
+		}
+	}
 	if !crypto.CheckPassword(a.PasswordHash, in.Current) {
+		if s.loginLimiter != nil {
+			s.loginLimiter.recordFailure(ip, a.Username, now)
+		}
 		fail(w, 400, "current password is incorrect")
 		return
 	}
 	if len(in.New) < 8 || len(in.New) > 72 {
 		fail(w, 400, "password must be 8 to 72 bytes")
 		return
+	}
+	if s.loginLimiter != nil {
+		s.loginLimiter.recordSuccess(ip, a.Username)
 	}
 	h, e := crypto.HashPassword(in.New)
 	if e == nil {

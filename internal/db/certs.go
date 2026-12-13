@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-const certSelect = `SELECT id,name,domain,san_domains,provider,acme_challenge,acme_email,dns_config_json,cert_pem,key_pem,not_after,auto_renew,last_error,created_at,updated_at,(SELECT count(*) FROM inbounds WHERE cert_id=c.id AND enabled) FROM certificates c `
+const certSelect = `SELECT id,name,domain,san_domains,provider,acme_challenge,acme_email,dns_config_json,cert_pem,key_pem,not_after,auto_renew,last_error,created_at,updated_at,((SELECT count(*) FROM inbounds WHERE cert_id=c.id AND enabled) + (SELECT count(*) FROM nodes WHERE json_extract(config,'$.ddns.cert_id')=c.id AND json_extract(config,'$.ddns.enabled')=1)) FROM certificates c `
 
 func scanCert(r interface{ Scan(...any) error }) (c model.Certificate, e error) {
 	var san string
@@ -70,7 +70,18 @@ func (s *Store) DeleteCertificate(id int64) error {
 		return e
 	}
 	defer tx.Rollback()
-	if _, e = tx.Exec(`UPDATE inbounds SET enabled=0,updated_at=? WHERE cert_id=?`, time.Now().UTC(), id); e != nil {
+	now := time.Now().UTC()
+	if _, e = tx.Exec(`UPDATE inbounds SET enabled=0,updated_at=? WHERE cert_id=?`, now, id); e != nil {
+		return e
+	}
+	if _, e = tx.Exec(`UPDATE nodes
+		SET config = CASE
+			WHEN json_extract(config,'$.ddns.mode') IN ('dns_record','both')
+			THEN json_set(json_remove(config,'$.ddns.cert_id'),'$.ddns.dns_configured',json('false'),'$.ddns.enabled',json('false'),'$.ddns.last_error','referenced certificate deleted')
+			ELSE json_set(json_remove(config,'$.ddns.cert_id'),'$.ddns.dns_configured',json('false'))
+		END,
+		updated_at=?
+		WHERE json_extract(config,'$.ddns.cert_id')=?`, now, id); e != nil {
 		return e
 	}
 	if e = affected(tx.Exec(`DELETE FROM certificates WHERE id=?`, id)); e != nil {

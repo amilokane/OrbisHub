@@ -81,8 +81,10 @@ func (s *Server) beginNodeStop(n model.Node, q *peer) {
 			if current.PendingAction == "delete" {
 				err = s.store.DeleteNode(n.ID)
 				if err == nil {
+					s.clearOfflineAlert(n.ID)
 					s.WS.setLatency(n.ID, model.NodeLatency{})
 					s.WS.setRoute(n.ID, model.NodeRoute{})
+					s.WS.deleteUnlockProbe(n.ID)
 				}
 			} else {
 				err = s.store.ConfirmNodeStop(n.ID, modern)

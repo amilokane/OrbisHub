@@ -19,8 +19,39 @@ import {
   Select,
   Switch,
 } from "../../components/ui";
+import type { Key } from "../../i18n";
 import { invalidateInbounds } from "./invalidateInbounds";
 import "./kernels.css";
+
+const blueprintPresetKeys = {
+  reality_hy2: {
+    name: "blueprints.presets.reality_hy2.name",
+    desc: "blueprints.presets.reality_hy2.desc",
+  },
+  reality_only: {
+    name: "blueprints.presets.reality_only.name",
+    desc: "blueprints.presets.reality_only.desc",
+  },
+  full_stack: {
+    name: "blueprints.presets.full_stack.name",
+    desc: "blueprints.presets.full_stack.desc",
+  },
+  residential_exit: {
+    name: "blueprints.presets.residential_exit.name",
+    desc: "blueprints.presets.residential_exit.desc",
+  },
+} as const satisfies Record<string, { name: Key; desc: Key }>;
+
+export function localizedBlueprint(
+  t: (key: Key) => string,
+  bp: InboundBlueprint,
+): { name: string; desc: string } {
+  if (Object.hasOwn(blueprintPresetKeys, bp.id)) {
+    const keys = blueprintPresetKeys[bp.id as keyof typeof blueprintPresetKeys];
+    return { name: t(keys.name), desc: t(keys.desc) };
+  }
+  return { name: bp.name, desc: bp.description };
+}
 
 export function BlueprintModal({
   hosts,
@@ -112,6 +143,7 @@ export function BlueprintModal({
           <div className="stack" style={{ gap: 8 }}>
             {(blueprints.data ?? []).map((bp) => {
               const active = bp.id === blueprintId;
+              const label = localizedBlueprint(t, bp);
               return (
                 <button
                   key={bp.id}
@@ -127,13 +159,13 @@ export function BlueprintModal({
                         aria-hidden="true"
                         style={{ verticalAlign: "-2px", marginRight: 6 }}
                       />
-                      {bp.name}
+                      {label.name}
                     </strong>
                     {bp.requires_cert && (
                       <Badge>{t("blueprints.needsCert")}</Badge>
                     )}
                   </div>
-                  <small className="muted">{bp.description}</small>
+                  <small className="muted">{label.desc}</small>
                 </button>
               );
             })}

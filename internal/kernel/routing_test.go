@@ -360,3 +360,39 @@ func TestAdvancedOutboundRouting(t *testing.T) {
 		t.Fatalf("expected 4 xray outbounds (direct, block, unlock-1, unlock), got %d", len(outs))
 	}
 }
+
+func TestSingboxAlwaysEmitsDefaultDomainResolver(t *testing.T) {
+	sbAdapter, _ := kernel.Default.Get("singbox")
+	// Even with no IPStrategy and no CustomDNS, sing-box 1.12+ requires route.default_domain_resolver.
+	raw, err := sbAdapter.RenderServerConfig(spec.RenderContext{
+		Inbounds: []model.Inbound{{ID: 1, KernelType: "singbox", Enabled: true, Protocol: "vless", Port: 443}},
+		Node:     model.Node{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	route, ok := cfg["route"].(map[string]any)
+	if !ok || route["default_domain_resolver"] != "local" {
+		t.Fatalf("expected route.default_domain_resolver=\"local\", got: %+v", cfg["route"])
+	}
+	// With CustomDNS and no IPStrategy, it should resolve to dns-1.
+	raw2, err := sbAdapter.RenderServerConfig(spec.RenderContext{
+		Inbounds: []model.Inbound{{ID: 1, KernelType: "singbox", Enabled: true, Protocol: "vless", Port: 443}},
+		Node:     model.Node{Routing: &model.NodeRouting{CustomDNS: []string{"1.1.1.1"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg2 map[string]any
+	if err := json.Unmarshal(raw2, &cfg2); err != nil {
+		t.Fatal(err)
+	}
+	route2, ok := cfg2["route"].(map[string]any)
+	if !ok || route2["default_domain_resolver"] != "dns-1" {
+		t.Fatalf("expected route.default_domain_resolver=\"dns-1\", got: %+v", cfg2["route"])
+	}
+}

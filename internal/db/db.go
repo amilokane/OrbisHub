@@ -172,6 +172,7 @@ func scanAdmin(r *sql.Row) (a model.Admin, e error) {
 		return
 	}
 	a.TOTPEnabled = enabled != 0
+	a.TOTPRecoveryHashesRaw = hashesJSON
 	if hashesJSON != "" {
 		_ = json.Unmarshal([]byte(hashesJSON), &a.TOTPRecoveryHashes)
 	}

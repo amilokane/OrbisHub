@@ -249,6 +249,30 @@ func DownloadAndReplaceSelf(ctx context.Context, client *http.Client, targetVers
 		return "", fmt.Errorf("no SHA256 entry for %s in SHA256SUMS.txt", asset)
 	}
 
+	var tmpPath string
+	if prefix != "" {
+		tmpPath, err = downloadVerifiedBinary(ctx, client, dir, prefix+base+"/"+asset, expected)
+		if err != nil && ctx.Err() == nil {
+			if directPath, derr := downloadVerifiedBinary(ctx, client, dir, base+"/"+asset, expected); derr == nil {
+				tmpPath, err = directPath, nil
+			} else {
+				err = fmt.Errorf("proxy failed (%w); direct fallback failed (%v)", err, derr)
+			}
+		}
+	} else {
+		tmpPath, err = downloadVerifiedBinary(ctx, client, dir, base+"/"+asset, expected)
+	}
+	if err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmpPath, exe); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("replace executable: %w", err)
+	}
+	return targetVersion, nil
+}
+
+func downloadVerifiedBinary(ctx context.Context, client *http.Client, dir, rawURL, expected string) (string, error) {
 	tmp, err := os.CreateTemp(dir, ".orbishub-update-*.tmp")
 	if err != nil {
 		return "", fmt.Errorf("cannot write to %s: %w", dir, err)
@@ -261,7 +285,7 @@ func DownloadAndReplaceSelf(ctx context.Context, client *http.Client, targetVers
 		}
 	}()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, prefix+base+"/"+asset, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		_ = tmp.Close()
 		return "", err
@@ -279,9 +303,13 @@ func DownloadAndReplaceSelf(ctx context.Context, client *http.Client, targetVers
 	}
 	hasher := sha256.New()
 	n, err := io.Copy(io.MultiWriter(tmp, hasher), io.LimitReader(resp.Body, maxBinaryBytes+1))
+	var syncErr error
+	if err == nil {
+		syncErr = tmp.Sync()
+	}
 	cerr := tmp.Close()
-	if err != nil || cerr != nil {
-		return "", fmt.Errorf("write binary: %w", errors.Join(err, cerr))
+	if err != nil || syncErr != nil || cerr != nil {
+		return "", fmt.Errorf("write binary: %w", errors.Join(err, syncErr, cerr))
 	}
 	if n == 0 || n > maxBinaryBytes {
 		return "", errors.New("downloaded binary size out of bounds")
@@ -293,11 +321,8 @@ func DownloadAndReplaceSelf(ctx context.Context, client *http.Client, targetVers
 	if err := os.Chmod(tmpPath, 0755); err != nil {
 		return "", err
 	}
-	if err := os.Rename(tmpPath, exe); err != nil {
-		return "", fmt.Errorf("replace executable: %w", err)
-	}
 	cleanup = false
-	return targetVersion, nil
+	return tmpPath, nil
 }
 
 func fetchBytes(ctx context.Context, client *http.Client, rawURL string, limit int64) ([]byte, error) {

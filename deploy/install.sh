@@ -71,12 +71,23 @@ if [[ $version != latest && ! $version =~ ^v[0-9A-Za-z._-]+$ ]]; then
   die 'Version must be "latest" or a tag like v1.0.8.'
 fi
 if [[ -n $gh_proxy ]]; then
-  [[ $gh_proxy =~ ^https://[a-zA-Z0-9.:-]+(/[a-zA-Z0-9._~%/-]*)?$ ]] || die 'Invalid --github-proxy URL (must be https://).'
+  gh_proxy_pattern='^https://[][a-zA-Z0-9.:-]+(/[a-zA-Z0-9._~%/-]*)?$'
+  [[ $gh_proxy =~ $gh_proxy_pattern ]] || die 'Invalid --github-proxy URL (must be https://).'
   gh_proxy="${gh_proxy%/}/"
 fi
 if [[ ! $install_dir =~ ^/[A-Za-z0-9_./-]+$ || $(realpath -m -- "$install_dir") != "$install_dir" ]]; then
   die 'ORBISHUB_INSTALL_DIR must be a canonical absolute path.'
 fi
+
+dl_dir=
+dl_stage=
+staged_env=
+cleanup() {
+  [[ -z $dl_dir ]] || rm -rf -- "$dl_dir"
+  [[ -z $dl_stage ]] || rm -f -- "$dl_stage"
+  [[ -z $staged_env ]] || rm -f -- "$staged_env"
+}
+trap cleanup EXIT
 
 # Resolve auto mode cleanly for upgrade/uninstall vs fresh install.
 if [[ $mode == auto ]]; then
@@ -85,6 +96,8 @@ if [[ $mode == auto ]]; then
       mode="systemd"
     elif [[ -f $install_dir/.env ]]; then
       mode="docker"
+    elif [[ -f /etc/systemd/system/nodahub-hub.service || -f /opt/nodahub/.env ]]; then
+      die 'Detected legacy NodaHub installation (nodahub-hub.service or /opt/nodahub). Please migrate to OrbisHub or pass --mode systemd|docker explicitly.'
     else
       die 'No existing OrbisHub installation detected. Pass --mode systemd or --mode docker.'
     fi
@@ -97,7 +110,7 @@ fi
 
 download_binary() {
   local dest="$1"
-  local arch asset base dl_dir expected actual
+  local arch asset base expected actual
   case "$(uname -m)" in x86_64) arch=amd64 ;; aarch64|arm64) arch=arm64 ;; *) die 'Unsupported architecture' ;; esac
   for tool in curl sha256sum; do
     command -v "$tool" >/dev/null || die "Install $tool before running this installer."
@@ -109,20 +122,21 @@ download_binary() {
     base="https://github.com/$repo/releases/download/$version"
   fi
   dl_dir=$(mktemp -d /tmp/orbishub-hub-dl.XXXXXX)
-  trap 'rm -rf -- "'"$dl_dir"'"' RETURN
   printf 'Downloading %s (%s)...\n' "$asset" "$version"
-  curl -fsSL --retry 3 "${gh_proxy}${base}/${asset}" -o "$dl_dir/$asset" ||
+  curl -fsSLg --retry 3 "${gh_proxy}${base}/${asset}" -o "$dl_dir/$asset" ||
     die "Failed to download $asset from ${gh_proxy}${base}."
-  curl -fsSL --retry 3 "${gh_proxy}${base}/SHA256SUMS.txt" -o "$dl_dir/SHA256SUMS.txt" ||
+  curl -fsSLg --retry 3 "${gh_proxy}${base}/SHA256SUMS.txt" -o "$dl_dir/SHA256SUMS.txt" ||
     die 'Failed to download SHA256SUMS.txt.'
   expected=$(awk -v f="$asset" '$2 == f || $2 == ("*" f) { print $1; exit }' "$dl_dir/SHA256SUMS.txt")
   [[ $expected =~ ^[0-9a-fA-F]{64}$ ]] || die "No valid SHA256 entry for $asset in SHA256SUMS.txt."
   actual=$(sha256sum "$dl_dir/$asset" | awk '{print $1}')
   [[ ${actual,,} == "${expected,,}" ]] || die "SHA256 mismatch for $asset."
-  local stage
-  stage=$(mktemp "${dest}.XXXXXX")
-  install -m 0755 "$dl_dir/$asset" "$stage"
-  mv -f -- "$stage" "$dest"
+  dl_stage=$(mktemp "${dest}.XXXXXX")
+  install -m 0755 "$dl_dir/$asset" "$dl_stage"
+  mv -f -- "$dl_stage" "$dest"
+  dl_stage=
+  rm -rf -- "$dl_dir"
+  dl_dir=
 }
 
 if [[ $action == upgrade ]]; then
@@ -154,7 +168,7 @@ if [[ $action == upgrade ]]; then
       *:*) check_host="[$check_host]" ;;
     esac
     for ((attempt=1; attempt<=15; attempt++)); do
-      if curl -fsS --max-time 2 "http://${check_host}:${check_port}/healthz"; then
+      if curl -fsSg --max-time 2 "http://${check_host}:${check_port}/healthz"; then
         echo
         break
       fi
@@ -178,7 +192,6 @@ if [[ $action == upgrade ]]; then
     if [[ -n $selected_image ]]; then
       [[ $selected_image =~ ^[A-Za-z0-9][A-Za-z0-9._:/@-]*$ ]] || die 'Invalid Docker image reference.'
       staged_env=$(mktemp "$install_dir/.env.upgrade.XXXXXX")
-      trap 'rm -f -- "$staged_env"' EXIT
       awk -v image="$selected_image" '
         /^ORBISHUB_IMAGE=/ { if (!seen++) print "ORBISHUB_IMAGE=" image; next }
         { print }
@@ -194,6 +207,7 @@ if [[ $action == upgrade ]]; then
     "${compose[@]}" up -d
     if [[ -n $selected_image ]]; then
       mv -f -- "$staged_env" "$install_dir/.env"
+      staged_env=
     fi
     printf 'OrbisHub (Docker) upgraded successfully.\n'
   fi
@@ -206,6 +220,12 @@ if [[ $action == uninstall ]]; then
       systemctl disable --now orbishub-hub.service || true
     fi
     rm -f /etc/systemd/system/orbishub-hub.service /usr/local/bin/orbishub /var/lib/orbishub/bin/orbishub
+    if [[ -f /etc/caddy/conf.d/orbishub.caddy ]]; then
+      rm -f /etc/caddy/conf.d/orbishub.caddy
+      if systemctl is-active --quiet caddy.service 2>/dev/null; then
+        systemctl reload caddy.service || true
+      fi
+    fi
     systemctl daemon-reload
     printf 'OrbisHub (systemd) removed. Data (/var/lib/orbishub) and /etc/orbishub-hub.env were retained.\n'
   else
@@ -253,7 +273,7 @@ ORBISHUB_TRUST_PROXY=true
 ORBISHUB_TRUSTED_PROXIES=127.0.0.1/32,::1/128
 EOF
   chmod 0600 /etc/orbishub-hub.env
-  chown orbishub:orbishub /etc/orbishub-hub.env
+  chown root:root /etc/orbishub-hub.env
   cat > /etc/systemd/system/orbishub-hub.service <<'UNIT'
 [Unit]
 Description=OrbisHub Hub

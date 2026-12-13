@@ -144,7 +144,7 @@ func (k *managed) stageStatsMigration(version string) (string, error) {
 	services, _ := cfg["services"].([]any)
 	isManagedAPI := func(v any) bool {
 		service, _ := v.(object)
-		return service["type"] == "api" && service["tag"] == "orbishub-stats"
+		return service["type"] == "api" && (service["tag"] == "orbishub-stats" || service["tag"] == "nodahub-stats")
 	}
 	native := slices.ContainsFunc(services, isManagedAPI)
 	_, legacy := exp["v2ray_api"]
@@ -198,7 +198,7 @@ type statConfig struct {
 
 func (cfg statConfig) endpoint() (address, secret string, native bool) {
 	for _, v := range cfg.Services {
-		if v.Type == "api" && v.Tag == "orbishub-stats" {
+		if v.Type == "api" && (v.Tag == "orbishub-stats" || v.Tag == "nodahub-stats") {
 			return net.JoinHostPort(v.Listen, strconv.Itoa(v.Port)), v.Secret, true
 		}
 	}

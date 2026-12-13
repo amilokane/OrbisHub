@@ -67,14 +67,6 @@ func handleUnlockProbe(parent context.Context, raw json.RawMessage) p.ProbeUnloc
 	if len(raw) > 0 && json.Unmarshal(raw, &req) != nil {
 		return p.ProbeUnlockAckPayload{CommandAckPayload: p.CommandAckPayload{Error: "invalid unlock probe request"}}
 	}
-	waitCtx, cancel := context.WithTimeout(parent, 5*time.Second)
-	defer cancel()
-	select {
-	case unlockProbeSlots <- struct{}{}:
-		defer func() { <-unlockProbeSlots }()
-	case <-waitCtx.Done():
-		return p.ProbeUnlockAckPayload{CommandAckPayload: p.CommandAckPayload{Error: "unlock probe concurrency limit reached on agent"}}
-	}
 	res, err := runUnlockProbe(parent, req, defaultUnlockEndpoints())
 	if err != nil {
 		return p.ProbeUnlockAckPayload{CommandAckPayload: p.CommandAckPayload{Error: err.Error()}}

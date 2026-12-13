@@ -91,14 +91,17 @@ func (s *Server) systemUpdateStatus(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusOK, resp)
 }
 
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 func systemUpgradeCommand(proxy string) string {
 	const script = "https://raw.githubusercontent.com/amilokane/OrbisHub/main/deploy/install.sh"
 	const upgrade = " | sudo bash -s -- --upgrade"
 	if proxy == "" || !model.ValidGitHubProxy(proxy) {
-		return "curl -fsSL " + script + upgrade
+		return "curl -fsSLg " + script + upgrade
 	}
-	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
-	return "curl -fsSL " + quote(strings.TrimRight(proxy, "/")+"/"+script) + upgrade + " --github-proxy " + quote(proxy)
+	return "curl -fsSLg " + shellQuote(strings.TrimRight(proxy, "/")+"/"+script) + upgrade + " --github-proxy " + shellQuote(proxy)
 }
 
 func (s *Server) triggerSystemUpdate(w http.ResponseWriter, r *http.Request) {

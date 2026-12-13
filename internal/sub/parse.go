@@ -176,12 +176,16 @@ func parseVMess(body string, n *model.ExternalNode, c *model.ExternalNodeConfig)
 	if err = json.Unmarshal(data, &v); err != nil {
 		return errors.New("invalid VMess JSON")
 	}
-	n.Host, n.Name = v.Add, v.Ps
-	n.Port, err = strconv.Atoi(v.Port.String())
+	n.Host = strings.Trim(strings.TrimSpace(v.Add), "[]")
+	n.Name = v.Ps
+	n.Port, err = strconv.Atoi(strings.TrimSpace(v.Port.String()))
 	if err != nil {
 		return errors.New("invalid VMess port")
 	}
-	c.UUID, c.Transport, c.Security, c.SNI = v.ID, v.Net, v.TLS, v.SNI
+	c.UUID = v.ID
+	c.Transport = strings.ToLower(strings.TrimSpace(v.Net))
+	c.Security = strings.ToLower(strings.TrimSpace(v.TLS))
+	c.SNI = v.SNI
 	c.Fingerprint, c.ALPN = v.FP, alpnList(v.ALPN)
 	c.Insecure = truthy(strings.Trim(string(v.AllowInsecure), "\""))
 	switch c.Transport {

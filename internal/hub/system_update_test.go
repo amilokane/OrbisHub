@@ -23,14 +23,25 @@ func TestSystemUpdateGuard(t *testing.T) {
 }
 
 func TestSystemUpgradeCommand(t *testing.T) {
-	const proxy = "https://proxy.example/path'one"
-	const quoted = `https://proxy.example/path'\''one`
-	cmd := systemUpgradeCommand(proxy)
-	if cmd != "curl -fsSL '"+quoted+"/https://raw.githubusercontent.com/amilokane/OrbisHub/main/deploy/install.sh' | sudo bash -s -- --upgrade --github-proxy '"+quoted+"'" {
-		t.Fatal(cmd)
+	if got := shellQuote("https://proxy.example/path'one"); got != `'https://proxy.example/path'\''one'` {
+		t.Fatalf("unexpected shellQuote: %s", got)
 	}
-	if systemUpgradeCommand("http://localhost") != systemUpgradeCommand("") {
-		t.Fatal("invalid proxy used")
+	const proxy = "https://proxy.example/mirror"
+	cmd := systemUpgradeCommand(proxy)
+	want := "curl -fsSLg 'https://proxy.example/mirror/https://raw.githubusercontent.com/amilokane/OrbisHub/main/deploy/install.sh' | sudo bash -s -- --upgrade --github-proxy 'https://proxy.example/mirror'"
+	if cmd != want {
+		t.Fatalf("got %s, want %s", cmd, want)
+	}
+	for _, bad := range []string{
+		"http://localhost",
+		"https://proxy.example/path'one",
+		"https://proxy.example/$(id)",
+		"https://proxy.example/foo;id",
+		"https://proxy.example/path?a=1",
+	} {
+		if systemUpgradeCommand(bad) != systemUpgradeCommand("") {
+			t.Fatalf("dangerous or invalid proxy %q was not rejected", bad)
+		}
 	}
 }
 

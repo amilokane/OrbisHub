@@ -12,12 +12,12 @@ const roles = ["direct", "relay", "residential"] as const;
 const modes = ["direct", "byo_relay", "managed_relay_only"] as const;
 const schema = z.object({
   name: z.string().trim().min(1),
-  host: z.string().trim().min(1),
+  host: z.string().trim(),
   node_role: z.enum(roles),
   access_mode: z.enum(modes),
   tags: z.string(),
   limit: z.number().nonnegative(),
-  multiplier: z.number().positive(),
+  multiplier: z.number().nonnegative(),
   reset_day: z.number().int().min(0).max(31),
   expire_at: z.string(),
   remark: z.string(),
@@ -71,10 +71,22 @@ export function NodeForm({
           try {
             let expireAt = n?.expire_at ?? null;
             if (expire_at !== initialDate) {
-              const [year, month, day] = expire_at.split("-").map(Number);
-              expireAt = expire_at
-                ? new Date(year, month - 1, day, 23, 59, 59).toISOString()
-                : null;
+              if (!expire_at) {
+                expireAt = null;
+              } else {
+                const [year, month, day] = expire_at.split("-").map(Number);
+                const parsed =
+                  Number.isInteger(year) &&
+                  Number.isInteger(month) &&
+                  Number.isInteger(day)
+                    ? new Date(year, month - 1, day, 23, 59, 59)
+                    : null;
+                if (!parsed || Number.isNaN(parsed.getTime())) {
+                  toast.error(t("invalid"));
+                  return;
+                }
+                expireAt = parsed.toISOString();
+              }
             }
             await done(
               await api<Node>(
@@ -117,7 +129,7 @@ export function NodeForm({
             <Input
               className={k === "host" ? "font-mono" : ""}
               type={numeric ? "number" : k === "expire_at" ? "date" : "text"}
-              min={k === "reset_day" ? 0 : undefined}
+              min={numeric ? 0 : undefined}
               max={k === "reset_day" ? 31 : undefined}
               step={k === "reset_day" ? 1 : numeric ? "any" : undefined}
               {...register(k, { valueAsNumber: numeric })}

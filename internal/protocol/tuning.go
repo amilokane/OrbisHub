@@ -43,6 +43,7 @@ type TuningOperation struct {
 type TuningStatus struct {
 	Supported      bool             `json:"supported"`
 	Writable       bool             `json:"writable"`
+	HelperVersion  string           `json:"helper_version,omitempty"`
 	Reason         string           `json:"reason,omitempty"`
 	Snapshot       *TuningSnapshot  `json:"snapshot,omitempty"`
 	Current        *TuningOperation `json:"current,omitempty"`

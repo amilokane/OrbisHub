@@ -188,3 +188,21 @@ func TestUnlockProbeRedirectsLargeYouTubeAndMetadataFallback(t *testing.T) {
 		t.Fatalf("expected YouTube >128KiB body region US, got: %q", byKey["youtube"])
 	}
 }
+
+func TestHandleUnlockProbeDoesNotDoubleAcquireSlots(t *testing.T) {
+	// Fill both outer slots as agent.go does for 2 concurrent probes;
+	// handleUnlockProbe must not try to acquire unlockProbeSlots a second time.
+	unlockProbeSlots <- struct{}{}
+	unlockProbeSlots <- struct{}{}
+	defer func() {
+		<-unlockProbeSlots
+		<-unlockProbeSlots
+	}()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // Cancelled immediately so runUnlockProbe exits fast without hitting external network.
+	ack := handleUnlockProbe(ctx, json.RawMessage(`{"via":"direct"}`))
+	if strings.Contains(ack.Error, "concurrency limit reached") {
+		t.Fatalf("handleUnlockProbe deadlocked on double semaphore acquisition: %+v", ack)
+	}
+}

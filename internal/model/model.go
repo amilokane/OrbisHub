@@ -26,6 +26,7 @@ type Admin struct {
 	TOTPSecret             string    `json:"-"`
 	TOTPEnabled            bool      `json:"totp_enabled"`
 	TOTPRecoveryHashes     []string  `json:"-"`
+	TOTPRecoveryHashesRaw  string    `json:"-"`
 	TOTPLastStep           int64     `json:"-"`
 	RecoveryCodesRemaining int       `json:"recovery_codes_remaining"`
 	CreatedAt              time.Time `json:"created_at"`

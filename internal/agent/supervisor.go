@@ -276,8 +276,11 @@ func (k *managed) launch(ctx context.Context, window time.Duration) error {
 	}
 	select {
 	case <-k.proc.done:
-		return fmt.Errorf("kernel exited: %v: %s", k.proc.err, strings.Join(k.logs.tail(4), "\n"))
+		err := fmt.Errorf("kernel exited: %v: %s", k.proc.err, strings.Join(k.logs.tail(4), "\n"))
+		k.stop()
+		return err
 	case <-ctx.Done():
+		k.stop()
 		return ctx.Err()
 	case <-time.After(window):
 		return nil
@@ -477,6 +480,11 @@ func (s *MultiKernelSupervisor) Handle(ctx context.Context, env p.Envelope) (p.E
 		k.mu.Lock()
 		k.stop()
 		err = k.launch(ctx, s.Observe)
+		if err != nil {
+			k.state.LastError = err.Error()
+		} else {
+			k.state.LastError = ""
+		}
 		k.mu.Unlock()
 	case p.InstallKernel:
 		var v p.InstallKernelPayload

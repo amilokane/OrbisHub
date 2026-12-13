@@ -47,6 +47,12 @@ func (m *WSManager) setUnlockProbe(id int64, res model.NodeUnlockProbe) {
 	m.unlockProbes[id] = res
 }
 
+func (m *WSManager) deleteUnlockProbe(id int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.unlockProbes, id)
+}
+
 func (m *WSManager) getUnlockProbe(id int64) (model.NodeUnlockProbe, bool) {
 	if m.unlockProbes == nil {
 		return model.NodeUnlockProbe{}, false

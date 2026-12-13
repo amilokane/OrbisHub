@@ -299,6 +299,9 @@ func (s *Store) RecordUserAccessLogs(nodeID int64, entries []AccessLogInsert) er
 		if len(targetHost) > 255 {
 			targetHost = targetHost[:255]
 		}
+		targetHost = strings.ToValidUTF8(targetHost, "")
+		e.SourceIP = strings.ToValidUTF8(strings.TrimSpace(e.SourceIP), "")
+		e.Outbound = strings.ToValidUTF8(strings.TrimSpace(e.Outbound), "")
 		uid := e.UserID
 		uname := ""
 		if uid > 0 {

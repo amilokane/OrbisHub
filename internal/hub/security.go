@@ -217,8 +217,12 @@ func (s *Server) verifyAdminSecondFactor(a model.Admin, code string) (usedRecove
 	if !matched {
 		return false, false, nil
 	}
-	if err := s.store.UpdateAdminRecoveryHashes(a.ID, rem); err != nil {
+	consumed, err := s.store.ConsumeAdminRecoveryHashes(a.ID, a.TOTPRecoveryHashesRaw, rem)
+	if err != nil {
 		return false, false, err
+	}
+	if !consumed {
+		return false, false, nil
 	}
 	return true, true, nil
 }
@@ -301,6 +305,14 @@ func (s *Server) setup2FA(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) enable2FA(w http.ResponseWriter, r *http.Request) {
+	ip := s.subscriptionClientIP(r)
+	now := time.Now()
+	if s.loginLimiter != nil {
+		if ok, retry := s.loginLimiter.allowIP(ip, now); !ok {
+			writeRateLimited(w, retry)
+			return
+		}
+	}
 	var in struct {
 		CurrentPassword string `json:"current_password"`
 		Secret          string `json:"secret"`
@@ -310,7 +322,16 @@ func (s *Server) enable2FA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a := r.Context().Value(adminKey{}).(model.Admin)
+	if s.loginLimiter != nil {
+		if locked, retry := s.loginLimiter.checkLockout(ip, a.Username, now); locked {
+			writeRateLimited(w, retry)
+			return
+		}
+	}
 	if !crypto.CheckPassword(a.PasswordHash, in.CurrentPassword) {
+		if s.loginLimiter != nil {
+			s.loginLimiter.recordFailure(ip, a.Username, now)
+		}
 		s.recordAudit(r, a.Username, "auth.2fa_enable", "admin:"+a.Username, "failed", "incorrect current password")
 		fail(w, http.StatusBadRequest, "current password is incorrect")
 		return
@@ -320,11 +341,17 @@ func (s *Server) enable2FA(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	step, ok := crypto.VerifyTOTPAtStep(secret, in.Code, time.Now())
+	step, ok := crypto.VerifyTOTPAtStep(secret, in.Code, now)
 	if !ok {
+		if s.loginLimiter != nil {
+			s.loginLimiter.recordFailure(ip, a.Username, now)
+		}
 		s.recordAudit(r, a.Username, "auth.2fa_enable", "admin:"+a.Username, "failed", "invalid verification code")
 		fail(w, http.StatusBadRequest, "invalid verification code")
 		return
+	}
+	if s.loginLimiter != nil {
+		s.loginLimiter.recordSuccess(ip, a.Username)
 	}
 	plain, hashes, err := crypto.GenerateRecoveryCodes(8)
 	if err != nil {
@@ -349,6 +376,14 @@ func (s *Server) enable2FA(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) disable2FA(w http.ResponseWriter, r *http.Request) {
+	ip := s.subscriptionClientIP(r)
+	now := time.Now()
+	if s.loginLimiter != nil {
+		if ok, retry := s.loginLimiter.allowIP(ip, now); !ok {
+			writeRateLimited(w, retry)
+			return
+		}
+	}
 	var in struct {
 		CurrentPassword string `json:"current_password"`
 		Code            string `json:"code"`
@@ -361,7 +396,16 @@ func (s *Server) disable2FA(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "2FA is not enabled")
 		return
 	}
+	if s.loginLimiter != nil {
+		if locked, retry := s.loginLimiter.checkLockout(ip, a.Username, now); locked {
+			writeRateLimited(w, retry)
+			return
+		}
+	}
 	if !crypto.CheckPassword(a.PasswordHash, in.CurrentPassword) {
+		if s.loginLimiter != nil {
+			s.loginLimiter.recordFailure(ip, a.Username, now)
+		}
 		s.recordAudit(r, a.Username, "auth.2fa_disable", "admin:"+a.Username, "failed", "incorrect current password")
 		fail(w, http.StatusBadRequest, "current password is incorrect")
 		return
@@ -372,9 +416,15 @@ func (s *Server) disable2FA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !ok {
+		if s.loginLimiter != nil {
+			s.loginLimiter.recordFailure(ip, a.Username, now)
+		}
 		s.recordAudit(r, a.Username, "auth.2fa_disable", "admin:"+a.Username, "failed", "invalid verification code")
 		fail(w, http.StatusBadRequest, "invalid verification code")
 		return
+	}
+	if s.loginLimiter != nil {
+		s.loginLimiter.recordSuccess(ip, a.Username)
 	}
 	if err := s.store.DisableAdminTOTP(a.ID); err != nil {
 		result(w, nil, err)

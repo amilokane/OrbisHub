@@ -210,7 +210,7 @@ func (s *Server) pickAutoRealitySNI(ctx context.Context, nodeID int64) string {
 	var best string
 	var bestRTT int64 = 1<<62 - 1
 	for _, item := range resp.Results {
-		if item.OK && !item.IsCloudflare && !item.IsRedirect && item.TLSVersion == "TLS 1.3" {
+		if item.OK && !item.IsCloudflare && !item.IsRedirect && (item.TLSVersion == "TLSv1.3" || item.TLSVersion == "TLS 1.3") {
 			if item.RTTMs > 0 && item.RTTMs < bestRTT {
 				bestRTT = item.RTTMs
 				best = item.Domain
@@ -225,6 +225,25 @@ func (s *Server) pickAutoRealitySNI(ctx context.Context, nodeID int64) string {
 		}
 	}
 	return best
+}
+
+func matchCertHost(pattern, host string) bool {
+	pattern = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(pattern), "."))
+	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if pattern == "" || host == "" {
+		return false
+	}
+	if pattern == host {
+		return true
+	}
+	if strings.HasPrefix(pattern, "*.") {
+		suffix := pattern[1:]
+		if len(host) > len(suffix) && strings.HasSuffix(host, suffix) {
+			label := host[:len(host)-len(suffix)]
+			return label != "" && !strings.Contains(label, ".")
+		}
+	}
+	return false
 }
 
 func (s *Server) autoMatchCert(node model.Node, reqCertID *int64) (*model.Certificate, error) {
@@ -243,11 +262,11 @@ func (s *Server) autoMatchCert(node model.Node, reqCertID *int64) (*model.Certif
 	if host != "" {
 		for i := range certs {
 			c := certs[i]
-			if strings.EqualFold(c.Domain, host) {
+			if matchCertHost(c.Domain, host) {
 				return &c, nil
 			}
 			for _, san := range c.SANDomains {
-				if strings.EqualFold(san, host) || (strings.HasPrefix(san, "*.") && strings.HasSuffix(host, san[1:])) {
+				if matchCertHost(san, host) {
 					return &c, nil
 				}
 			}

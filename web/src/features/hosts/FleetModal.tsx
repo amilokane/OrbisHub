@@ -27,6 +27,7 @@ import {
   Select,
   Switch,
 } from "../../components/ui";
+import { localizedBlueprint } from "../kernels/BlueprintModal";
 import "./hosts.css";
 import "./routing.css";
 
@@ -131,7 +132,8 @@ export function FleetModal({
           node_id: r.node_id,
           node_name: r.node_name,
           status: r.error ? "failed" : "ok",
-          message: r.error || `${r.created.length} created`,
+          message:
+            r.error || t("fleet.blueprintCreated", { count: r.created.length }),
         }),
       );
     },
@@ -301,7 +303,7 @@ export function FleetModal({
             >
               {(blueprints.data ?? []).map((bp) => (
                 <option key={bp.id} value={bp.id}>
-                  {bp.name}
+                  {localizedBlueprint(t, bp).name}
                 </option>
               ))}
             </Select>

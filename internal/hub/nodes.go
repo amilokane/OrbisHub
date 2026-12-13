@@ -171,6 +171,7 @@ func (s *Server) node(w http.ResponseWriter, r *http.Request) {
 		result(w, nil, e)
 		return
 	}
+	force := r.URL.Query().Get("force") == "1" || r.URL.Query().Get("force") == "true"
 	// A node that has never connected, or already confirmed suspension, can
 	// be removed immediately. Keep the token for every outstanding stop.
 	canRemove := !s.WS.online(id) && (n.LastSeenAt == nil || (!n.Enabled && n.PendingAction == "" && n.StopConfirmed))
@@ -199,15 +200,37 @@ func (s *Server) node(w http.ResponseWriter, r *http.Request) {
 		}
 		entries = append(entries, filtered...)
 	}
-	if r.Method == "DELETE" && canRemove {
-		e := s.store.DeleteNode(id)
+	if r.Method == "DELETE" && (canRemove || force) {
+		stopToken := ""
+		if force && !canRemove {
+			stopToken = n.Token
+		}
+		e := s.store.DeleteNodeWithPendingStop(id, stopToken)
 		if e == nil {
-			s.WS.Disconnect(id)
+			var retiredPeer *peer
+			if stopToken != "" {
+				s.WS.mu.Lock()
+				if q := s.WS.peers[id]; q != nil {
+					q.write.Lock()
+					q.stopOnly.Store(true)
+					q.write.Unlock()
+					delete(s.WS.peers, id)
+					s.WS.dropRetired(s.WS.retired[q.token])
+					s.WS.retired[q.token] = q
+					retiredPeer = q
+				}
+				s.WS.mu.Unlock()
+			} else {
+				s.WS.Disconnect(id)
+			}
 			s.clearOfflineAlert(id)
 			s.WS.setLatency(id, model.NodeLatency{})
 			s.WS.setRoute(id, model.NodeRoute{})
 			s.WS.deleteUnlockProbe(id)
 			s.syncEntries(entries)
+			if retiredPeer != nil {
+				s.beginNodeStop(n, retiredPeer)
+			}
 		}
 		result(w, ok, e)
 		return

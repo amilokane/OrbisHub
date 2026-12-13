@@ -61,6 +61,29 @@ func (s *Store) ConfirmPendingStopToken(token string) error {
 	return affected(s.DB.Exec("DELETE FROM pending_stop_tokens WHERE token=?", token))
 }
 
+// DeleteNodeWithPendingStop removes a node and prunes user policy references in
+// one transaction. When pendingStopToken is non-empty, the node's token is
+// retained in pending_stop_tokens so a later reconnect still stops its kernels.
+func (s *Store) DeleteNodeWithPendingStop(id int64, pendingStopToken string) error {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := affected(tx.Exec("DELETE FROM nodes WHERE id=?", id)); err != nil {
+		return err
+	}
+	if pendingStopToken != "" {
+		if _, err := tx.Exec("INSERT OR IGNORE INTO pending_stop_tokens(token) VALUES(?)", pendingStopToken); err != nil {
+			return err
+		}
+	}
+	if err := pruneUserPolicies(context.Background(), tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // Update the observed runtime together with confirmation. Older Agents apply
 // an empty config and may keep a management-only process running.
 func (s *Store) ConfirmNodeStop(id int64, processesStopped bool) error {

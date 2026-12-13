@@ -20,6 +20,7 @@ import { HostDDNSCard } from "../features/hosts/HostDDNSCard";
 import { HostDetailHeader } from "../features/hosts/HostDetailHeader";
 import { HostDetailTelemetry } from "../features/hosts/HostDetailTelemetry";
 import { HostLatencyStrip } from "../features/hosts/HostLatencyStrip";
+import { HostRemoveDialog } from "../features/hosts/HostRemoveDialog";
 import { HostRoutingCard } from "../features/hosts/HostRoutingCard";
 import {
   HostTuningCard,
@@ -138,16 +139,25 @@ function Detail({ id }: { id: number }) {
     toast.success(t("saved"));
   }
   const mutation = useMutation({
-    mutationFn: async (action: "reset" | "remove") => {
+    mutationFn: async ({
+      action,
+      force,
+    }: { action: "reset" | "remove"; force?: boolean }) => {
       if (action === "reset") {
         const updated = await api<Node>(`${path}/reset-token`, "POST");
         client.removeQueries({ queryKey: [`${path}/install`] });
         await saved(updated);
         return;
       }
-      const result = await api<Node | { status: string }>(path, "DELETE");
+      const result = await api<Node | { status: string }>(
+        force ? `${path}?force=1` : path,
+        "DELETE",
+      );
       if ("pending_action" in result && result.pending_action === "delete") {
-        await saved(result);
+        await updateNodeCaches(result, () => result);
+        void client.invalidateQueries({ queryKey: ["dashboard"] });
+        open(null);
+        toast.info(t("pendingDeleteNotice"));
         return;
       }
       await removeNodeCaches(id);
@@ -276,18 +286,27 @@ function Detail({ id }: { id: number }) {
               onClose={close}
             />
           )}
-          {(modal === "remove" || modal === "reset") && (
+          {modal === "reset" && (
             <ConfirmDialog
               variant="danger"
-              title={t(modal === "reset" ? "hostDetail.resetToken" : "remove")}
-              confirmLabel={t(
-                modal === "reset" ? "hostDetail.resetToken" : "remove",
-              )}
-              message={t(modal === "reset" ? "resetDesc" : "removeDesc")}
+              title={t("hostDetail.resetToken")}
+              confirmLabel={t("hostDetail.resetToken")}
+              message={t("resetDesc")}
               detail={<strong>{n.name}</strong>}
               onClose={close}
               busy={mutation.isPending}
-              onConfirm={() => mutation.mutate(modal)}
+              onConfirm={() => mutation.mutate({ action: "reset" })}
+            />
+          )}
+          {modal === "remove" && (
+            <HostRemoveDialog
+              key={`${n.id}-${n.pending_action ?? ""}`}
+              node={n}
+              busy={mutation.isPending}
+              onClose={close}
+              onConfirm={(force) =>
+                mutation.mutate({ action: "remove", force })
+              }
             />
           )}
         </>

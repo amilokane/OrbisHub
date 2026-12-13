@@ -58,7 +58,9 @@ export function HostActions({
           [
             {
               id: "remove",
-              label: t("remove"),
+              label: t(
+                node.pending_action === "delete" ? "forceRemove" : "remove",
+              ),
               icon: <Trash2 size={14} />,
               danger: true,
               onSelect: () => onAction("remove", node.id),

@@ -8,7 +8,7 @@ import (
 )
 
 // Release builds can override these via -ldflags -X.
-var Version = "1.3.5"
+var Version = "1.3.6"
 var Commit string
 var BuildTime string
 

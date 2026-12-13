@@ -24,6 +24,7 @@ import { Deployment } from "../features/hosts/Deployment";
 import { FleetModal } from "../features/hosts/FleetModal";
 import { type HostAction, HostActions } from "../features/hosts/HostActions";
 import { HostCard } from "../features/hosts/HostCard";
+import { HostRemoveDialog } from "../features/hosts/HostRemoveDialog";
 import {
   HostBilling,
   HostIdentity,
@@ -108,18 +109,24 @@ export default function NodesPage() {
     mutationFn: async ({
       action,
       id,
-    }: { action: "reset" | "remove"; id: number }) => {
+      force,
+    }: { action: "reset" | "remove"; id: number; force?: boolean }) => {
       if (action === "reset") {
         const n = await api<Node>(`nodes/${id}/reset-token`, "POST");
         client.removeQueries({ queryKey: [`nodes/${id}/install`] });
         await saved(n);
       } else {
         const result = await api<Node | { status: string }>(
-          `nodes/${id}`,
+          force ? `nodes/${id}?force=1` : `nodes/${id}`,
           "DELETE",
         );
         if ("pending_action" in result && result.pending_action === "delete") {
-          await saved(result);
+          await updateNodeCaches(result, () => result, {
+            insertIfMissing: true,
+          });
+          void client.invalidateQueries({ queryKey: ["dashboard"] });
+          open(null);
+          toast.info(t("pendingDeleteNotice"));
           return;
         }
         await removeNodeCaches(id);
@@ -340,26 +347,32 @@ export default function NodesPage() {
           <Deployment id={node.id} />
         </Dialog>
       )}
-      {(modal?.action === "reset" || modal?.action === "remove") && node && (
+      {modal?.action === "reset" && node && (
         <ConfirmDialog
           variant="danger"
-          title={t(modal.action)}
-          confirmLabel={t(modal.action)}
-          message={t(modal.action === "reset" ? "resetDesc" : "removeDesc")}
+          title={t("reset")}
+          confirmLabel={t("reset")}
+          message={t("resetDesc")}
           busy={mutation.isPending}
           onClose={() => open(null)}
-          onConfirm={() =>
-            mutation.mutate({
-              action: modal.action === "reset" ? "reset" : "remove",
-              id: node.id,
-            })
-          }
+          onConfirm={() => mutation.mutate({ action: "reset", id: node.id })}
         >
           <div className="stack">
             <strong>{node.name}</strong>
-            <code>{modal.action === "reset" ? node.token : node.host}</code>
+            <code>{node.token}</code>
           </div>
         </ConfirmDialog>
+      )}
+      {modal?.action === "remove" && node && (
+        <HostRemoveDialog
+          key={`${node.id}-${node.pending_action ?? ""}`}
+          node={node}
+          busy={mutation.isPending}
+          onClose={() => open(null)}
+          onConfirm={(force) =>
+            mutation.mutate({ action: "remove", id: node.id, force })
+          }
+        />
       )}
     </>
   );

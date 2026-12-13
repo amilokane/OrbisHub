@@ -170,3 +170,130 @@ func TestStopAcknowledgementMarksKernelsStopped(t *testing.T) {
 	}
 	f.request("DELETE", path, "", 200, nil)
 }
+
+func TestForceDeleteOfflinePendingNodeAndLaterReconnectStop(t *testing.T) {
+	f := setup(t)
+	f.login("first-password", 200)
+	var node model.Node
+	f.request("POST", "/api/nodes", `{"name":"retired-vps","host":"old.example.com"}`, 201, &node)
+	if err := f.store.UpdateLastSeenAndMeta(node.ID, "linux", "amd64", "1.3.5"); err != nil {
+		t.Fatal(err)
+	}
+	var user model.User
+	f.request("POST", "/api/users", fmt.Sprintf(`{"username":"bob","policy":{"mode":"filtered","node_ids":[%d]}}`, node.ID), 201, &user)
+
+	path := fmt.Sprintf("/api/nodes/%d", node.ID)
+	// Default delete places offline node into pending_action="delete".
+	var pending model.Node
+	f.request("DELETE", path, "", http.StatusAccepted, &pending)
+	if pending.PendingAction != "delete" {
+		t.Fatalf("expected pending_action=delete, got %+v", pending)
+	}
+
+	// Force delete removes node immediately, prunes user policy, and keeps token in pending_stop_tokens.
+	f.request("DELETE", path+"?force=1", "", http.StatusOK, nil)
+	if _, err := f.store.GetNode(node.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected node deleted, got err=%v", err)
+	}
+	uAfter, err := f.store.GetUser(user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(uAfter.Policy.NodeIDs) != 0 {
+		t.Fatalf("expected deleted node pruned from user policy, got %+v", uAfter.Policy.NodeIDs)
+	}
+	if queued, err := f.store.IsPendingStopToken(node.Token); err != nil || !queued {
+		t.Fatalf("expected retired stop token queued: queued=%v err=%v", queued, err)
+	}
+
+	// If the old server unexpectedly boots back up and reconnects, Hub stops it and clears pending_stop_tokens.
+	wsURL := "ws" + strings.TrimPrefix(f.url, "http") + "/ws/agent"
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{"Authorization": []string{"Bearer " + node.Token}})
+	if err != nil {
+		t.Fatalf("retired agent reconnect failed: %v", err)
+	}
+	defer conn.Close()
+	hello, _ := p.NewEnvelope(p.Hello, "", p.HelloPayload{SupportsStop: true})
+	if err := conn.WriteJSON(hello); err != nil {
+		t.Fatal(err)
+	}
+	var stop p.Envelope
+	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if err := conn.ReadJSON(&stop); err != nil || stop.Type != p.StopNode {
+		t.Fatalf("expected StopNode for retired token, got err=%v type=%s", err, stop.Type)
+	}
+	ack, _ := p.NewEnvelope(p.CommandAck, stop.RequestID, p.CommandAckPayload{OK: true})
+	if err := conn.WriteJSON(ack); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		queued, err := f.store.IsPendingStopToken(node.Token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !queued {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("pending stop token was not cleared after retired stop ack")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestForceDeleteOnlineNodeRetiresAndStopsAgent(t *testing.T) {
+	f := setup(t)
+	f.login("first-password", 200)
+	var node model.Node
+	f.request("POST", "/api/nodes", `{"name":"online-vps","host":"live.example.com"}`, 201, &node)
+
+	wsURL := "ws" + strings.TrimPrefix(f.url, "http") + "/ws/agent"
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{"Authorization": []string{"Bearer " + node.Token}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	hello, _ := p.NewEnvelope(p.Hello, "", p.HelloPayload{SupportsStop: true})
+	if err := conn.WriteJSON(hello); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		var cur model.Node
+		f.request("GET", fmt.Sprintf("/api/nodes/%d", node.ID), "", 200, &cur)
+		if cur.Online {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Force delete removes DB row immediately while asynchronously sending StopNode to the retired peer.
+	f.request("DELETE", fmt.Sprintf("/api/nodes/%d?force=1", node.ID), "", http.StatusOK, nil)
+	if _, err := f.store.GetNode(node.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected immediate deletion, got err=%v", err)
+	}
+	var stop p.Envelope
+	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if err := conn.ReadJSON(&stop); err != nil || stop.Type != p.StopNode {
+		t.Fatalf("expected background StopNode, got err=%v type=%s", err, stop.Type)
+	}
+	ack, _ := p.NewEnvelope(p.CommandAck, stop.RequestID, p.CommandAckPayload{OK: true})
+	if err := conn.WriteJSON(ack); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		queued, err := f.store.IsPendingStopToken(node.Token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !queued {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("pending stop token not cleared after online retired stop ack")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

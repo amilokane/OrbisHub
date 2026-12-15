@@ -8,7 +8,7 @@ import (
 // Subscription exports need node configuration and identity, without kernel
 // telemetry or inbound counts. ExportAll applies the remaining access policy.
 func (s *Store) SubscriptionNodes() ([]model.Node, error) {
-	rows, err := s.DB.Query(`SELECT ` + nodeColumns + `,0 FROM nodes WHERE json_extract(config,'$.enabled') AND EXISTS(SELECT 1 FROM inbounds WHERE node_id=nodes.id AND enabled) ORDER BY id`)
+	rows, err := s.Reader().Query(`SELECT ` + nodeColumns + `,0 FROM nodes WHERE json_extract(config,'$.enabled') AND EXISTS(SELECT 1 FROM inbounds WHERE node_id=nodes.id AND enabled) ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -50,7 +50,7 @@ func (s *Store) SubscriptionExternalNodes(p model.AccessPolicy) ([]model.Externa
 	default:
 		return nil, nil
 	}
-	rows, err := s.DB.Query(query+" ORDER BY sort_order,id", args...)
+	rows, err := s.Reader().Query(query+" ORDER BY sort_order,id", args...)
 	if err != nil {
 		return nil, err
 	}

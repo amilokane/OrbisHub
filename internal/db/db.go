@@ -5,9 +5,13 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/orbishub/orbishub/internal/crypto"
@@ -22,12 +26,39 @@ var schema string
 //go:embed schema_v5.sql
 var schemaV5 string
 
-const SchemaVersion = 7
+const SchemaVersion = 8
 
-type Store struct{ DB *sql.DB }
+type Store struct {
+	DB      *sql.DB
+	readDB  *sql.DB
+	adminMu sync.RWMutex
+	admins  map[int64]model.Admin
+}
+
+// Reader returns the concurrent read-only pool for WAL databases (or DB for
+// in-memory/custom DSN stores).
+func (s *Store) Reader() *sql.DB {
+	if s.readDB != nil {
+		return s.readDB
+	}
+	return s.DB
+}
+
+func (s *Store) invalidateAdmin(id int64) {
+	s.adminMu.Lock()
+	delete(s.admins, id)
+	s.adminMu.Unlock()
+}
+
+func (s *Store) clearAdminCache() {
+	s.adminMu.Lock()
+	clear(s.admins)
+	s.adminMu.Unlock()
+}
 
 func Open(path string) (*Store, error) {
-	if path != "" && path != ":memory:" && !strings.HasPrefix(path, "file:") && !strings.Contains(path, "?") {
+	isPlainFile := path != "" && path != ":memory:" && !strings.Contains(path, ":memory:") && !strings.HasPrefix(path, "file:") && !strings.Contains(path, "?")
+	if isPlainFile {
 		if f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0600); err == nil {
 			_ = f.Chmod(0600)
 			_ = f.Close()
@@ -39,13 +70,28 @@ func Open(path string) (*Store, error) {
 	}
 	d.SetMaxOpenConns(1)
 	d.SetMaxIdleConns(1)
-	s := &Store{d}
-	if _, e = d.Exec(`PRAGMA journal_mode=WAL;PRAGMA busy_timeout=5000;PRAGMA foreign_keys=ON;CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY)`); e == nil {
+	s := &Store{DB: d, readDB: d, admins: make(map[int64]model.Admin)}
+	if _, e = d.Exec(`PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL;PRAGMA busy_timeout=5000;PRAGMA foreign_keys=ON;CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY)`); e == nil {
 		e = s.migrate()
 	}
 	if e != nil {
 		d.Close()
 		return nil, e
+	}
+	if isPlainFile {
+		if abs, err := filepath.Abs(path); err == nil {
+			slashed := filepath.ToSlash(abs)
+			dsn := "file:" + (&url.URL{Path: slashed}).EscapedPath() + "?_pragma=busy_timeout(5000)&_pragma=query_only(ON)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
+			if rd, err := sql.Open("sqlite", dsn); err == nil {
+				rd.SetMaxOpenConns(4)
+				rd.SetMaxIdleConns(4)
+				if err := rd.Ping(); err == nil {
+					s.readDB = rd
+				} else {
+					_ = rd.Close()
+				}
+			}
+		}
 	}
 	return s, nil
 }
@@ -118,42 +164,55 @@ func (s *Store) migrate() error {
 			return e
 		}
 	}
+	if v < 8 {
+		if _, e = tx.Exec(preserveDetours); e != nil {
+			return e
+		}
+		if _, e = tx.Exec(tuningSchema); e != nil {
+			return e
+		}
+		if _, e = tx.Exec(`CREATE TABLE IF NOT EXISTS traffic_streams(node_id INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, stream TEXT NOT NULL, sequence INTEGER NOT NULL, PRIMARY KEY(node_id,stream))`); e != nil {
+			return e
+		}
+		if e = migrateExternalSubscriptions(tx); e != nil {
+			return e
+		}
+		if e = migrateAdminSecurityAndAudit(tx); e != nil {
+			return e
+		}
+		if _, e = tx.Exec(unlockProbeSchema); e != nil {
+			return e
+		}
+		if _, e = tx.Exec(ddnsSecretsSchema); e != nil {
+			return e
+		}
+		if _, e = tx.Exec(userLogsSchema); e != nil {
+			return e
+		}
+		if _, e = tx.Exec(`CREATE INDEX IF NOT EXISTS idx_traffic_node_hour ON traffic_hourly(node_id, bucket_hour);
+			CREATE INDEX IF NOT EXISTS idx_traffic_user_hour ON traffic_hourly(user_id, bucket_hour);
+			INSERT INTO schema_migrations VALUES(8)`); e != nil {
+			return e
+		}
+	}
 	if e = migrateLatencyEndpoints(tx); e != nil {
 		return e
 	}
 	if e = migrateSharedPasswords(tx); e != nil {
 		return e
 	}
-	if _, e = tx.Exec(preserveDetours); e != nil {
-		return e
-	}
-	if _, e = tx.Exec(tuningSchema); e != nil {
-		return e
-	}
-	if _, e = tx.Exec(`CREATE TABLE IF NOT EXISTS traffic_streams(node_id INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, stream TEXT NOT NULL, sequence INTEGER NOT NULL, PRIMARY KEY(node_id,stream))`); e != nil {
-		return e
-	}
-	if e = migrateExternalSubscriptions(tx); e != nil {
-		return e
-	}
-	if e = migrateAdminSecurityAndAudit(tx); e != nil {
-		return e
-	}
-	if _, e = tx.Exec(unlockProbeSchema); e != nil {
-		return e
-	}
-	if _, e = tx.Exec(ddnsSecretsSchema); e != nil {
-		return e
-	}
-	if _, e = tx.Exec(userLogsSchema); e != nil {
-		return e
-	}
 	return tx.Commit()
 }
-func (s *Store) Close() error { return s.DB.Close() }
+func (s *Store) Close() error {
+	var rerr error
+	if s.readDB != nil && s.readDB != s.DB {
+		rerr = s.readDB.Close()
+	}
+	return errors.Join(rerr, s.DB.Close())
+}
 func (s *Store) AdminCount() (int, error) {
 	var n int
-	e := s.DB.QueryRow(`SELECT COUNT(*) FROM admins`).Scan(&n)
+	e := s.Reader().QueryRow(`SELECT COUNT(*) FROM admins`).Scan(&n)
 	return n, e
 }
 func (s *Store) CreateAdmin(user, hash string) (model.Admin, error) {
@@ -161,6 +220,9 @@ func (s *Store) CreateAdmin(user, hash string) (model.Admin, error) {
 	r, e := s.DB.Exec(`INSERT INTO admins(username,password_hash,created_at) VALUES(?,?,?)`, user, hash, a.CreatedAt)
 	if e == nil {
 		a.ID, e = r.LastInsertId()
+		if e == nil {
+			s.invalidateAdmin(a.ID)
+		}
 	}
 	return a, e
 }
@@ -179,11 +241,32 @@ func scanAdmin(r *sql.Row) (a model.Admin, e error) {
 	a.RecoveryCodesRemaining = len(a.TOTPRecoveryHashes)
 	return
 }
+func cloneAdmin(a model.Admin) model.Admin {
+	if a.TOTPRecoveryHashes != nil {
+		a.TOTPRecoveryHashes = slices.Clone(a.TOTPRecoveryHashes)
+	}
+	return a
+}
 func (s *Store) AdminByUsername(u string) (model.Admin, error) {
-	return scanAdmin(s.DB.QueryRow(`SELECT id,username,password_hash,totp_secret,totp_enabled,totp_recovery_hashes,totp_last_step,created_at FROM admins WHERE username=?`, u))
+	return scanAdmin(s.Reader().QueryRow(`SELECT id,username,password_hash,totp_secret,totp_enabled,totp_recovery_hashes,totp_last_step,created_at FROM admins WHERE username=?`, u))
 }
 func (s *Store) AdminByID(id int64) (model.Admin, error) {
-	return scanAdmin(s.DB.QueryRow(`SELECT id,username,password_hash,totp_secret,totp_enabled,totp_recovery_hashes,totp_last_step,created_at FROM admins WHERE id=?`, id))
+	s.adminMu.RLock()
+	cached, ok := s.admins[id]
+	s.adminMu.RUnlock()
+	if ok {
+		return cloneAdmin(cached), nil
+	}
+	a, e := scanAdmin(s.Reader().QueryRow(`SELECT id,username,password_hash,totp_secret,totp_enabled,totp_recovery_hashes,totp_last_step,created_at FROM admins WHERE id=?`, id))
+	if e == nil {
+		s.adminMu.Lock()
+		if s.admins == nil {
+			s.admins = make(map[int64]model.Admin)
+		}
+		s.admins[id] = cloneAdmin(a)
+		s.adminMu.Unlock()
+	}
+	return a, e
 }
 func affected(r sql.Result, e error) error {
 	if e != nil {
@@ -196,7 +279,11 @@ func affected(r sql.Result, e error) error {
 	return e
 }
 func (s *Store) UpdatePassword(id int64, oldHash, hash string) error {
-	return affected(s.DB.Exec(`UPDATE admins SET password_hash=? WHERE id=? AND password_hash=?`, hash, id, oldHash))
+	err := affected(s.DB.Exec(`UPDATE admins SET password_hash=? WHERE id=? AND password_hash=?`, hash, id, oldHash))
+	if err == nil {
+		s.invalidateAdmin(id)
+	}
+	return err
 }
 
 const nodeColumns = `id,token,config,os,arch,agent_version,last_seen_at,created_at,updated_at`
@@ -244,14 +331,14 @@ func (s *Store) getNode(r *sql.Row) (model.Node, error) {
 	return n, e
 }
 func (s *Store) GetNode(id int64) (model.Node, error) {
-	return s.getNode(s.DB.QueryRow(`SELECT `+columns+` FROM nodes WHERE id=?`, id))
+	return s.getNode(s.Reader().QueryRow(`SELECT `+columns+` FROM nodes WHERE id=?`, id))
 }
 func (s *Store) GetByToken(t string) (model.Node, error) {
-	return s.getNode(s.DB.QueryRow(`SELECT `+columns+` FROM nodes WHERE token=?`, t))
+	return s.getNode(s.Reader().QueryRow(`SELECT `+columns+` FROM nodes WHERE token=?`, t))
 }
 func (s *Store) ListNodes() ([]model.Node, error) {
 	out := []model.Node{}
-	r, e := s.DB.Query(`SELECT ` + nodeColumns + `, COALESCE(counts.total, 0)
+	r, e := s.Reader().Query(`SELECT ` + nodeColumns + `, COALESCE(counts.total, 0)
 		FROM nodes LEFT JOIN (SELECT node_id, COUNT(*) AS total FROM inbounds GROUP BY node_id) counts
 		ON counts.node_id = nodes.id ORDER BY created_at, id`)
 	if e != nil {
@@ -274,7 +361,7 @@ func (s *Store) ListNodes() ([]model.Node, error) {
 	if len(out) == 0 {
 		return out, nil
 	}
-	kernels, e := s.DB.Query(`SELECT node_id, state FROM node_kernels ORDER BY node_id, kernel_type`)
+	kernels, e := s.Reader().Query(`SELECT node_id, state FROM node_kernels ORDER BY node_id, kernel_type`)
 	if e != nil {
 		return nil, e
 	}
@@ -346,7 +433,7 @@ func (s *Store) UpdateLastSeenAndMeta(id int64, os, arch, version string) error 
 }
 func (s *Store) ListKernels(id int64) ([]model.NodeKernel, error) {
 	out := []model.NodeKernel{}
-	r, e := s.DB.Query(`SELECT state FROM node_kernels WHERE node_id=? ORDER BY kernel_type`, id)
+	r, e := s.Reader().Query(`SELECT state FROM node_kernels WHERE node_id=? ORDER BY kernel_type`, id)
 	if e != nil {
 		return nil, e
 	}
@@ -375,7 +462,7 @@ func (s *Store) UpsertKernel(id int64, k model.NodeKernel) error {
 func (s *Store) GetAll() (model.SystemSettings, error) {
 	m := model.SystemSettings{SubPath: "sub", DefaultTheme: "system", TrafficRetentionDays: 365, LatencyTargets: []model.LatencyTarget{}, Version: version.Version}
 	m.Telegram = model.DefaultTelegramConfig()
-	r, e := s.DB.Query(`SELECT key,value FROM settings`)
+	r, e := s.Reader().Query(`SELECT key,value FROM settings`)
 	if e != nil {
 		return m, e
 	}
@@ -451,7 +538,7 @@ func (s *Store) SetManyWithProbeChanges(m model.SystemSettings, changed map[int6
 	return tx.Commit()
 }
 func (s *Store) DashboardCounts() (m model.DashboardSummary, e error) {
-	e = s.DB.QueryRow(`WITH active_users AS (
+	e = s.Reader().QueryRow(`WITH active_users AS (
 			SELECT expire_at FROM users WHERE enabled AND (expire_at = 0 OR expire_at > unixepoch())
 				AND (traffic_limit = 0 OR traffic_used < traffic_limit)
 		)
@@ -487,11 +574,59 @@ func (s *Store) DashboardCounts() (m model.DashboardSummary, e error) {
 	if e == nil {
 		m.RecentNotifications, e = s.NotificationLogs(6)
 	}
+	if e == nil {
+		m.AlertUsers, e = s.dashboardAlertUsers()
+	}
+	if e == nil {
+		m.AlertCerts, e = s.dashboardAlertCerts()
+	}
 	return
 }
 
+func (s *Store) dashboardAlertUsers() ([]model.DashboardAlertUser, error) {
+	rows, err := s.Reader().Query(`SELECT id, username, enabled, expire_at, traffic_limit, traffic_used
+		FROM users
+		WHERE enabled
+			AND (expire_at = 0 OR expire_at > unixepoch())
+			AND ((expire_at > 0 AND expire_at <= unixepoch('now', '+14 days')) OR (traffic_limit > 0 AND traffic_used >= traffic_limit))
+		ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]model.DashboardAlertUser, 0)
+	for rows.Next() {
+		var u model.DashboardAlertUser
+		if err := rows.Scan(&u.ID, &u.Username, &u.Enabled, &u.ExpireAt, &u.TrafficLimit, &u.TrafficUsed); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) dashboardAlertCerts() ([]model.DashboardAlertCert, error) {
+	rows, err := s.Reader().Query(`SELECT id, name, domain, not_after, last_error
+		FROM certificates
+		WHERE last_error <> '' OR not_after <= unixepoch('now', '+14 days')
+		ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]model.DashboardAlertCert, 0)
+	for rows.Next() {
+		var c model.DashboardAlertCert
+		if err := rows.Scan(&c.ID, &c.Name, &c.Domain, &c.NotAfter, &c.LastError); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) recentPulls() ([]model.DashboardPullLog, error) {
-	rows, err := s.DB.Query(`SELECT p.id, p.user_id, u.username, p.client_ip, p.user_agent, p.format, p.endpoint_count, p.pulled_at,
+	rows, err := s.Reader().Query(`SELECT p.id, p.user_id, u.username, p.client_ip, p.user_agent, p.format, p.endpoint_count, p.pulled_at,
 			(SELECT COUNT(DISTINCT s.client_ip) FROM sub_pull_logs s WHERE s.user_id = p.user_id AND s.pulled_at >= unixepoch() - 86400)
 		FROM sub_pull_logs p JOIN users u ON u.id = p.user_id
 		ORDER BY p.pulled_at DESC, p.id DESC LIMIT 8`)
@@ -511,7 +646,7 @@ func (s *Store) recentPulls() ([]model.DashboardPullLog, error) {
 }
 
 func (s *Store) dashboardRelays() ([]model.DashboardRelay, error) {
-	rows, err := s.DB.Query(`SELECT r.id, r.name, r.mode, r.enabled,
+	rows, err := s.Reader().Query(`SELECT r.id, r.name, r.mode, r.enabled,
 			entry.node_id, COALESCE(json_extract(en.config, '$.name'), ''),
 			entry.name, entry.protocol,
 			CASE WHEN json_extract(en.config, '$.enabled') AND entry.enabled THEN 1 ELSE 0 END,

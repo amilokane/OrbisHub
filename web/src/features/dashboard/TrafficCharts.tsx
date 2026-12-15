@@ -1,24 +1,7 @@
 import { Activity, ArrowRight, Cable, PieChart as PieIcon } from "lucide-react";
-import {
-  type CSSProperties,
-  type ReactNode,
-  useId,
-  useMemo,
-  useState,
-} from "react";
+import { type CSSProperties, type ReactNode, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
-import {
-  Area,
-  AreaChart,
-  CartesianGrid,
-  Pie,
-  PieChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
 import {
   type Dashboard,
   type DashboardRelay,
@@ -26,6 +9,10 @@ import {
   type TrafficSummary,
   bytes,
 } from "../../api";
+import {
+  SvgDonutChart,
+  SvgStackedAreaChart,
+} from "../../components/charts/SvgCharts";
 import { TrafficBar } from "../../components/common";
 import { Card } from "../../components/ui";
 import { stackLabel } from "../kernels/stackLabels";
@@ -36,10 +23,8 @@ import {
   type Metric,
   MetricSwitch,
   TrafficTip,
-  axis,
   colors,
   directions,
-  grid,
   metricValue,
 } from "./ChartFrame";
 import { kernelShareSummary, topologyBreakdown } from "./health";
@@ -506,7 +491,6 @@ export function TrafficTrend({
   metric,
 }: { series: TrafficPoint[]; range: Range; metric: Metric }) {
   const { t, i18n } = useTranslation();
-  const id = useId();
   const hourly =
     range === "24h" ||
     (range === "all" &&
@@ -535,84 +519,36 @@ export function TrafficTrend({
     timeStyle: hourly ? "short" : undefined,
     timeZone: hourly ? undefined : "UTC",
   });
-  const visible = directions.filter(
-    (key) => metric === "total" || key === metric,
+  const visible = useMemo(
+    () =>
+      directions
+        .filter((key) => metric === "total" || key === metric)
+        .map((key) => ({
+          key,
+          color: colors[key],
+          value: (row: TrafficPoint) => row[key],
+        })),
+    [metric],
   );
-  const title = t("charts.trend");
+  const title = `${t("charts.trend")} · ${t(hourly ? "charts.hourly" : "charts.daily")}`;
   return (
     <div className="dashPlot">
-      <ResponsiveContainer width="100%" height="100%" minWidth={0}>
-        <AreaChart
-          data={data}
-          title={`${title} · ${t(hourly ? "charts.hourly" : "charts.daily")}`}
-          margin={{ top: 8, right: 12, bottom: 0, left: 0 }}
-        >
-          <defs>
-            {directions.map((key) => (
-              <linearGradient
-                key={key}
-                id={`${id}-${key}`}
-                x1="0"
-                y1="0"
-                x2="0"
-                y2="1"
-              >
-                <stop offset="0%" stopColor={colors[key]} stopOpacity={0.28} />
-                <stop
-                  offset="100%"
-                  stopColor={colors[key]}
-                  stopOpacity={0.015}
-                />
-              </linearGradient>
-            ))}
-          </defs>
-          <CartesianGrid {...grid} vertical={false} />
-          <XAxis
-            {...axis}
-            dataKey="hour"
-            minTickGap={28}
-            tickFormatter={(time) => tickDate.format(time * 1000)}
+      <SvgStackedAreaChart
+        data={data}
+        series={visible}
+        title={title}
+        binaryY
+        yWidth={58}
+        xLabel={(row) => tickDate.format(row.hour * 1000)}
+        yFormat={bytes}
+        renderTooltip={(row) => (
+          <TrafficTip
+            title={fullDate.format(row.hour * 1000)}
+            row={row}
+            metric={metric}
           />
-          <YAxis
-            {...axis}
-            tickFormatter={bytes}
-            width={58}
-            tickCount={5}
-            allowDecimals={false}
-          />
-          <Tooltip
-            cursor={{
-              stroke: "var(--muted-foreground)",
-              strokeDasharray: "3 3",
-            }}
-            content={({ active, payload }) => {
-              const row: TrafficPoint | undefined = payload?.[0]?.payload;
-              return active && row ? (
-                <TrafficTip
-                  title={fullDate.format(row.hour * 1000)}
-                  row={row}
-                  metric={metric}
-                />
-              ) : null;
-            }}
-          />
-          {visible.map((key) => (
-            <Area
-              key={key}
-              dataKey={key}
-              name={t(`charts.${key}`)}
-              type="monotone"
-              stackId="traffic"
-              fill={`url(#${id}-${key})`}
-              stroke={colors[key]}
-              strokeWidth={2}
-              dot={data.length === 1}
-              activeDot={{ r: 3.5 }}
-              isAnimationActive={false}
-            />
-          ))}
-        </AreaChart>
-      </ResponsiveContainer>
+        )}
+      />
     </div>
   );
 }
@@ -657,44 +593,28 @@ export function ProtocolBreakdown({
     <div className={barsOnly ? "protocolBars" : "protocolBreakdown"}>
       {!barsOnly && (
         <div className="protocolRing">
-          <ResponsiveContainer width="100%" height="100%" minWidth={0}>
-            <PieChart title={t("charts.protocol")}>
-              <Pie
-                data={data}
-                dataKey="value"
-                nameKey="name"
-                innerRadius="78%"
-                outerRadius="95%"
-                startAngle={90}
-                endAngle={-270}
-                paddingAngle={data.length > 1 ? 1.5 : 0}
-                stroke="var(--card)"
-                isAnimationActive={false}
+          <SvgDonutChart
+            slices={data.map((row) => ({
+              ...row,
+              key: `${row.name}/${row.kernel}`,
+            }))}
+            title={t("charts.protocol")}
+            renderTooltip={(row) => (
+              <ChartTip
+                title={[row.name, row.kernel].filter(Boolean).join(" · ")}
+                rows={[
+                  {
+                    label: t(`charts.${metric}`),
+                    value: t("exactBytes", {
+                      n: row.value.toLocaleString(i18n.language),
+                    }),
+                    color: row.fill,
+                  },
+                  { label: t("charts.share"), value: share(row.value) },
+                ]}
               />
-              <Tooltip
-                wrapperStyle={{ zIndex: 2 }}
-                content={({ active, payload }) => {
-                  const row: (typeof data)[number] | undefined =
-                    payload?.[0]?.payload;
-                  return active && row ? (
-                    <ChartTip
-                      title={[row.name, row.kernel].filter(Boolean).join(" · ")}
-                      rows={[
-                        {
-                          label: t(`charts.${metric}`),
-                          value: t("exactBytes", {
-                            n: row.value.toLocaleString(i18n.language),
-                          }),
-                          color: row.fill,
-                        },
-                        { label: t("charts.share"), value: share(row.value) },
-                      ]}
-                    />
-                  ) : null;
-                }}
-              />
-            </PieChart>
-          </ResponsiveContainer>
+            )}
+          />
           <div className="protocolCenter">
             <strong>{bytes(total)}</strong>
             <small>

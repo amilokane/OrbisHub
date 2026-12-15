@@ -35,10 +35,10 @@ func scanUser(r scanner, withPullDetails bool) (u model.User, e error) {
 	return
 }
 func (s *Store) GetUser(id int64) (model.User, error) {
-	return scanUser(s.DB.QueryRow(usersWithPullDetails+` WHERE users.id=? GROUP BY users.id`, id), true)
+	return scanUser(s.Reader().QueryRow(usersWithPullDetails+` WHERE users.id=? GROUP BY users.id`, id), true)
 }
 func (s *Store) UserByToken(t string) (model.User, error) {
-	return scanUser(s.DB.QueryRow(`SELECT `+userCols+`,0,0,NULL FROM users WHERE sub_token=?`, t), false)
+	return scanUser(s.Reader().QueryRow(`SELECT `+userCols+`,0,0,NULL FROM users WHERE sub_token=?`, t), false)
 }
 func (s *Store) ListUsers() ([]model.User, error) {
 	return s.queryUserRows(usersWithPullDetails+` GROUP BY users.id ORDER BY users.id`, true)
@@ -47,7 +47,7 @@ func (s *Store) queryUsers(query string) ([]model.User, error) {
 	return s.queryUserRows(query, false)
 }
 func (s *Store) queryUserRows(query string, withPullDetails bool) ([]model.User, error) {
-	r, e := s.DB.Query(query)
+	r, e := s.Reader().Query(query)
 	if e != nil {
 		return nil, e
 	}

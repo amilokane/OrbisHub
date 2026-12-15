@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/orbishub/orbishub/internal/model"
@@ -67,7 +68,7 @@ func handleUnlockProbe(parent context.Context, raw json.RawMessage) p.ProbeUnloc
 	if len(raw) > 0 && json.Unmarshal(raw, &req) != nil {
 		return p.ProbeUnlockAckPayload{CommandAckPayload: p.CommandAckPayload{Error: "invalid unlock probe request"}}
 	}
-	res, err := runUnlockProbe(parent, req, defaultUnlockEndpoints())
+	res, err := runUnlockProbeWithPolicy(parent, req, defaultUnlockEndpoints(), false)
 	if err != nil {
 		return p.ProbeUnlockAckPayload{CommandAckPayload: p.CommandAckPayload{Error: err.Error()}}
 	}
@@ -194,9 +195,12 @@ func dialSOCKS5(ctx context.Context, proxyAddr, user, pass, targetAddr string) (
 	return conn, nil
 }
 
-func makeProbeHTTPClient(proxyURL string, network string, timeout time.Duration) (*http.Client, error) {
+func makeProbeHTTPClient(proxyURL string, network string, timeout time.Duration, allowLocal bool) (*http.Client, error) {
 	tr := &http.Transport{
-		DisableKeepAlives:     true,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          16,
+		MaxIdleConnsPerHost:   4,
+		IdleConnTimeout:       30 * time.Second,
 		TLSHandshakeTimeout:   timeout,
 		ResponseHeaderTimeout: timeout,
 	}
@@ -222,7 +226,20 @@ func makeProbeHTTPClient(proxyURL string, network string, timeout time.Duration)
 			return nil, fmt.Errorf("unsupported proxy scheme %q", u.Scheme)
 		}
 	} else {
-		dialer := &net.Dialer{Timeout: timeout}
+		dialer := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
+		if !allowLocal {
+			dialer.Control = func(_, address string, _ syscall.RawConn) error {
+				host, _, err := net.SplitHostPort(address)
+				if err != nil {
+					return err
+				}
+				addr, err := netip.ParseAddr(host)
+				if err != nil || model.IsBlockedPublicAddr(addr) {
+					return errors.New("blocked non-public probe destination")
+				}
+				return nil
+			}
+		}
 		if network != "" {
 			tr.DialContext = func(ctx context.Context, _, addr string) (net.Conn, error) {
 				return dialer.DialContext(ctx, network, addr)
@@ -237,6 +254,9 @@ func makeProbeHTTPClient(proxyURL string, network string, timeout time.Duration)
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {
 				return http.ErrUseLastResponse
+			}
+			if !allowLocal && req.URL.Scheme != "https" {
+				return errors.New("refused non-HTTPS probe redirect")
 			}
 			return nil
 		},
@@ -408,6 +428,10 @@ var restrictedAICountries = map[string]bool{
 }
 
 func runUnlockProbe(parent context.Context, req p.ProbeUnlockPayload, ep unlockProbeEndpoints) (model.NodeUnlockProbe, error) {
+	return runUnlockProbeWithPolicy(parent, req, ep, true)
+}
+
+func runUnlockProbeWithPolicy(parent context.Context, req p.ProbeUnlockPayload, ep unlockProbeEndpoints, allowLocal bool) (model.NodeUnlockProbe, error) {
 	timeout := 6 * time.Second
 	if req.TimeoutMs >= 1000 && req.TimeoutMs <= 15000 {
 		timeout = time.Duration(req.TimeoutMs) * time.Millisecond
@@ -420,15 +444,22 @@ func runUnlockProbe(parent context.Context, req p.ProbeUnlockPayload, ep unlockP
 		via = "direct"
 	}
 	proxyURL := strings.TrimSpace(req.ProxyURL)
-	mainClient, err := makeProbeHTTPClient(proxyURL, "", timeout)
+	mainClient, err := makeProbeHTTPClient(proxyURL, "", timeout, allowLocal)
 	if err != nil {
 		return model.NodeUnlockProbe{}, err
 	}
+	defer mainClient.CloseIdleConnections()
 	v4Client := mainClient
 	var v6Client *http.Client
 	if proxyURL == "" {
-		v4Client, _ = makeProbeHTTPClient("", "tcp4", timeout)
-		v6Client, _ = makeProbeHTTPClient("", "tcp6", timeout)
+		v4Client, _ = makeProbeHTTPClient("", "tcp4", timeout, allowLocal)
+		if v4Client != nil {
+			defer v4Client.CloseIdleConnections()
+		}
+		v6Client, _ = makeProbeHTTPClient("", "tcp6", timeout, allowLocal)
+		if v6Client != nil {
+			defer v6Client.CloseIdleConnections()
+		}
 	}
 
 	out := model.NodeUnlockProbe{

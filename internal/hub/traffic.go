@@ -2,10 +2,10 @@ package hub
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"sort"
 	"strconv"
 	"time"
 
@@ -33,7 +33,7 @@ func (s *Server) traffic(id int64, raw json.RawMessage) bool {
 		return false
 	}
 	if cross.Node || len(cross.Users) > 0 || cross.QuotaRestored {
-		go s.enforce(id, cross)
+		s.goBackground(func() { s.enforce(id, cross) })
 	}
 	return true
 }
@@ -47,7 +47,7 @@ func (s *Server) bookBatch(id int64, q *peer, env p.Envelope) bool {
 		return false
 	}
 	if cross.Node || len(cross.Users) > 0 || cross.QuotaRestored {
-		go s.enforce(id, cross)
+		s.goBackground(func() { s.enforce(id, cross) })
 	}
 	ack, _ := p.NewEnvelope(p.TrafficCommitted, env.RequestID, nil)
 	q.write.Lock()
@@ -138,7 +138,7 @@ func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) trafficSummary(ctx context.Context, span, where string, args []any, prevWhere string, prevArgs []any) (map[string]any, error) {
-	tx, e := s.store.DB.BeginTx(ctx, nil)
+	tx, e := s.store.Reader().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if e != nil {
 		return nil, e
 	}
@@ -164,47 +164,70 @@ func (s *Server) trafficSummary(ctx context.Context, span, where string, args []
 			bucket = "t.bucket_hour - (t.bucket_hour % 86400)"
 		}
 	}
-	rows, e := tx.QueryContext(ctx, `SELECT `+bucket+` AS bucket, t.node_id, COALESCE(json_extract(n.config,'$.name'),''),
-		t.user_id, COALESCE(u.username,''), SUM(t.upload), SUM(t.download)
-		FROM traffic_hourly t JOIN nodes n ON n.id=t.node_id LEFT JOIN users u ON u.id=t.user_id`+where+`
-		GROUP BY bucket,t.node_id,t.user_id ORDER BY bucket,t.node_id,t.user_id`, args...)
+	type record = map[string]any
+	series, nodes, users := []record{}, []record{}, []record{}
+	var totalUp, totalDown int64
+
+	// Aggregate each dimension directly in SQLite so large ranges transfer
+	// O(H + N + U) rows instead of the O(H * N * U) cartesian product.
+	sr, e := tx.QueryContext(ctx, `SELECT `+bucket+` AS bucket, SUM(t.upload), SUM(t.download)
+		FROM traffic_hourly t JOIN nodes n ON n.id=t.node_id`+where+`
+		GROUP BY bucket ORDER BY bucket`, args...)
 	if e != nil {
 		return nil, e
 	}
-	defer rows.Close()
-	type record = map[string]any
-	series, nodes, users := []record{}, []record{}, []record{}
-	bs, ns, us := map[int64]int{}, map[int64]int{}, map[int64]int{}
-	var totalUp, totalDown int64
-	add := func(out *[]record, index map[int64]int, id int64, row record, u, d int64) {
-		pos, ok := index[id]
-		if !ok {
-			pos = len(*out)
-			index[id] = pos
-			row["upload"], row["download"] = int64(0), int64(0)
-			*out = append(*out, row)
-		}
-		v := (*out)[pos]
-		v["upload"] = v["upload"].(int64) + u
-		v["download"] = v["download"].(int64) + d
-	}
-	for rows.Next() {
-		var b, n, user, u, d int64
-		var name, username string
-		if e = rows.Scan(&b, &n, &name, &user, &username, &u, &d); e != nil {
+	defer sr.Close()
+	for sr.Next() {
+		var b, u, d int64
+		if e = sr.Scan(&b, &u, &d); e != nil {
 			return nil, e
 		}
 		totalUp += u
 		totalDown += d
-		add(&series, bs, b, record{"hour": b}, u, d)
-		add(&nodes, ns, n, record{"node_id": n, "node_name": name}, u, d)
-		if user != 0 {
-			add(&users, us, user, record{"user_id": user, "username": username}, u, d)
-		}
+		series = append(series, record{"hour": b, "upload": u, "download": d})
 	}
-	if e = rows.Err(); e != nil {
+	if e = sr.Err(); e != nil {
 		return nil, e
 	}
+
+	nr, e := tx.QueryContext(ctx, `SELECT t.node_id, COALESCE(json_extract(n.config,'$.name'),''), SUM(t.upload), SUM(t.download)
+		FROM traffic_hourly t JOIN nodes n ON n.id=t.node_id`+where+`
+		GROUP BY t.node_id ORDER BY SUM(t.upload)+SUM(t.download) DESC, t.node_id`, args...)
+	if e != nil {
+		return nil, e
+	}
+	defer nr.Close()
+	for nr.Next() {
+		var n, u, d int64
+		var name string
+		if e = nr.Scan(&n, &name, &u, &d); e != nil {
+			return nil, e
+		}
+		nodes = append(nodes, record{"node_id": n, "node_name": name, "upload": u, "download": d})
+	}
+	if e = nr.Err(); e != nil {
+		return nil, e
+	}
+
+	ur, e := tx.QueryContext(ctx, `SELECT t.user_id, COALESCE(u.username,''), SUM(t.upload), SUM(t.download)
+		FROM traffic_hourly t JOIN nodes n ON n.id=t.node_id LEFT JOIN users u ON u.id=t.user_id`+where+` AND t.user_id<>0
+		GROUP BY t.user_id ORDER BY SUM(t.upload)+SUM(t.download) DESC, t.user_id`, args...)
+	if e != nil {
+		return nil, e
+	}
+	defer ur.Close()
+	for ur.Next() {
+		var user, u, d int64
+		var username string
+		if e = ur.Scan(&user, &username, &u, &d); e != nil {
+			return nil, e
+		}
+		users = append(users, record{"user_id": user, "username": username, "upload": u, "download": d})
+	}
+	if e = ur.Err(); e != nil {
+		return nil, e
+	}
+
 	protocols := []record{}
 	pr, e := tx.QueryContext(ctx, `SELECT i.protocol,i.kernel_type,SUM(t.upload),SUM(t.download)
 		FROM traffic_hourly t JOIN inbounds i ON i.id=t.inbound_id`+where+` AND t.inbound_id>0
@@ -224,9 +247,5 @@ func (s *Server) trafficSummary(ctx context.Context, span, where string, args []
 	if e = pr.Err(); e != nil {
 		return nil, e
 	}
-	total := func(r record) int64 { return r["upload"].(int64) + r["download"].(int64) }
-	for _, rs := range [][]record{nodes, users} {
-		sort.SliceStable(rs, func(i, j int) bool { return total(rs[i]) > total(rs[j]) })
-	}
-	return record{"range": span, "series": series, "by_protocol": protocols, "by_node": nodes, "by_user": users, "total_upload": totalUp, "total_download": totalDown, "prev_upload": prevUp, "prev_download": prevDown}, tx.Commit()
+	return record{"range": span, "series": series, "by_protocol": protocols, "by_node": nodes, "by_user": users, "total_upload": totalUp, "total_download": totalDown, "prev_upload": prevUp, "prev_download": prevDown}, nil
 }

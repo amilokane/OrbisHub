@@ -208,11 +208,21 @@ func (s *MultiKernelSupervisor) installKernel(parent context.Context, v p.Instal
 		address := releaseURL + "tags/v" + url.PathEscape(strings.TrimPrefix(v.Version, "v"))
 		if latest {
 			address = releaseURL + "latest"
-			if digest != "" {
-				address = prefix + address
+		}
+		if latest && digest != "" && prefix != "" {
+			release, err = fetchRelease(ctx, client, prefix+address)
+		} else {
+			metaCtx := ctx
+			if prefix != "" {
+				var metaCancel context.CancelFunc
+				metaCtx, metaCancel = context.WithTimeout(ctx, 6*time.Second)
+				defer metaCancel()
+			}
+			release, err = fetchRelease(metaCtx, client, address)
+			if err != nil && prefix != "" && ctx.Err() == nil {
+				release, err = fetchRelease(ctx, client, prefix+address)
 			}
 		}
-		release, err = fetchRelease(ctx, client, address)
 		if err != nil {
 			return fmt.Errorf("could not read GitHub release metadata: check network access or provide a version and SHA256: %w", err)
 		}

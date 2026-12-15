@@ -64,7 +64,7 @@ func (s *Server) dynamicSubscription(w http.ResponseWriter, r *http.Request, web
 			return true
 		}
 	}
-	settings, e := s.store.GetAll()
+	settings, e := s.cachedSettings()
 	if e != nil {
 		result(w, nil, e)
 		return true
@@ -94,7 +94,7 @@ func (s *Server) publicSubscription(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	settings, e := s.store.GetAll()
+	settings, e := s.cachedSettings()
 	if e != nil {
 		result(w, nil, e)
 		return

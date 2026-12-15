@@ -187,12 +187,12 @@ func (s *Store) QueryUserActivityLogs(filter UserActivityLogFilter, maxLimit int
 	}
 
 	unionSQL := strings.Join(parts, " UNION ALL ")
-	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM (`+unionSQL+`)`, args...).Scan(&out.Total); err != nil {
+	if err := s.Reader().QueryRow(`SELECT COUNT(*) FROM (`+unionSQL+`)`, args...).Scan(&out.Total); err != nil {
 		return out, err
 	}
 
 	queryArgs := append(append([]any{}, args...), limit+1, offset)
-	rows, err := s.DB.Query(
+	rows, err := s.Reader().Query(
 		`SELECT uid, id, user_id, username, category, action, actor, client_ip, detail, user_agent, format, endpoint_count, created_at
 		 FROM (`+unionSQL+`)
 		 ORDER BY created_at DESC, id DESC, uid DESC
@@ -429,8 +429,9 @@ func (s *Store) QueryUserAccessLogs(filter UserAccessLogFilter, maxLimit int) (U
 		baseWhere = append(baseWhere, `a.occurred_at >= ?`)
 		baseArgs = append(baseArgs, filter.Since)
 	}
-	if q := strings.TrimSpace(filter.Query); q != "" {
-		like := "%" + q + "%"
+	hasQuery := strings.TrimSpace(filter.Query) != ""
+	if hasQuery {
+		like := "%" + strings.TrimSpace(filter.Query) + "%"
 		baseWhere = append(baseWhere, `(COALESCE(NULLIF(u.username,''), a.username) LIKE ? OR a.target_host LIKE ? OR a.source_ip LIKE ? OR a.node_name LIKE ? OR a.inbound_name LIKE ? OR a.outbound LIKE ? OR a.protocol LIKE ?)`)
 		baseArgs = append(baseArgs, like, like, like, like, like, like, like)
 	}
@@ -440,15 +441,21 @@ func (s *Store) QueryUserAccessLogs(filter UserAccessLogFilter, maxLimit int) (U
 	if len(baseWhere) > 0 {
 		baseClause = ` WHERE ` + strings.Join(baseWhere, " AND ")
 	}
-	if err := s.DB.QueryRow(
-		`SELECT COALESCE(SUM(a.hit_count), 0),
-		        COUNT(DISTINCT a.target_host),
-		        COUNT(DISTINCT CASE WHEN a.source_ip <> '' THEN a.source_ip END)
-		 FROM user_access_logs a
-		 LEFT JOIN users u ON u.id = a.user_id`+baseClause,
-		baseArgs...,
-	).Scan(&out.TotalConnections, &out.UniqueTargets, &out.UniqueSourceIPs); err != nil {
-		return out, err
+	// Skip full-range aggregate scans when cursor-paginating subsequent pages.
+	if filter.BeforeID == 0 {
+		aggJoin := ""
+		if hasQuery {
+			aggJoin = ` LEFT JOIN users u ON u.id = a.user_id`
+		}
+		if err := s.Reader().QueryRow(
+			`SELECT COALESCE(SUM(a.hit_count), 0),
+			        COUNT(DISTINCT a.target_host),
+			        COUNT(DISTINCT CASE WHEN a.source_ip <> '' THEN a.source_ip END)
+			 FROM user_access_logs a`+aggJoin+baseClause,
+			baseArgs...,
+		).Scan(&out.TotalConnections, &out.UniqueTargets, &out.UniqueSourceIPs); err != nil {
+			return out, err
+		}
 	}
 
 	pageWhere := append([]string{}, baseWhere...)
@@ -463,7 +470,7 @@ func (s *Store) QueryUserAccessLogs(filter UserAccessLogFilter, maxLimit int) (U
 	}
 	pageArgs = append(pageArgs, limit+1)
 
-	rows, err := s.DB.Query(
+	rows, err := s.Reader().Query(
 		`SELECT a.id, a.user_id, COALESCE(NULLIF(u.username,''), a.username),
 		        a.node_id, a.node_name, a.inbound_id, a.inbound_name,
 		        a.kernel_type, a.protocol, a.network, a.source_ip,

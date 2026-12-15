@@ -87,13 +87,19 @@ function compareUsers(a: User, b: User, sort: Sort) {
 
 export default function UsersPage() {
   const { t } = useTranslation();
-  const users = useResource<User[]>("users", 30000);
   const [params, setParams] = useSearchParams();
+  const activeTab = params.get("tab") === "logs" ? "logs" : "list";
+  const isList = activeTab === "list";
+  const users = useResource<User[]>("users", {
+    refetchInterval: isList ? 30000 : undefined,
+    staleTime: isList ? 3000 : 30000,
+  });
   const settings = useResource<Settings>("settings");
   const nodes = useResource<Node[]>("nodes");
-  const inbounds = useResource<Inbound[]>("inbounds");
+  const inbounds = useResource<Inbound[]>("inbounds", { enabled: isList });
   const externalSubs = useResource<ExternalSubscription[]>(
     "external-subscriptions",
+    { enabled: isList },
   );
   const nodeNames = new Map(nodes.data?.map((node) => [node.id, node.name]));
   const subNames = new Map(externalSubs.data?.map((sub) => [sub.id, sub.name]));
@@ -104,7 +110,6 @@ export default function UsersPage() {
     ]),
   );
   const term = params.get("q") ?? "";
-  const activeTab = params.get("tab") === "logs" ? "logs" : "list";
   const logView: UserLogView =
     params.get("log_view") === "access" ? "access" : "activity";
   const rawLogUser = Number(params.get("user_id") ?? "");

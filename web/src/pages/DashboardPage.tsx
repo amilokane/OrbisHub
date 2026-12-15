@@ -1,16 +1,14 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { Plus, UserPlus, Zap } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import {
-  type Certificate,
   type Dashboard,
   type NodeLatency,
   type Settings,
   type TrafficSummary,
-  type User,
   api,
   client,
   useResource,
@@ -42,22 +40,6 @@ export default function DashboardPage() {
     60000,
   );
   const data = dashboard.data;
-  const needsUsers =
-    (data?.users_expiring_14d ?? 0) > 0 || (data?.users_exhausted ?? 0) > 0;
-  const needsCerts =
-    (data?.certs_failed ?? 0) > 0 || (data?.certs_expiring_14d ?? 0) > 0;
-  const users = useQuery({
-    queryKey: ["users"],
-    queryFn: () => api<User[]>("users"),
-    enabled: needsUsers,
-    refetchInterval: 10000,
-  });
-  const certs = useQuery({
-    queryKey: ["certificates"],
-    queryFn: () => api<Certificate[]>("certificates"),
-    enabled: needsCerts,
-    refetchInterval: 10000,
-  });
 
   const probeAll = useMutation({
     mutationFn: async () => {
@@ -86,25 +68,12 @@ export default function DashboardPage() {
 
   const todos = dashboardTodos(
     data?.nodes ?? [],
-    needsUsers ? (users.data ?? []) : [],
-    needsCerts ? (certs.data ?? []) : [],
+    data?.alert_users ?? [],
+    data?.alert_certs ?? [],
     data?.relays ?? [],
     t,
   );
-  const missing = [users, certs].filter(
-    (query) => query.isEnabled && !query.data,
-  );
-  const missingError = missing.find((query) => query.error);
-  const healthStatus = missingError?.error ? (
-    <>
-      <span role="alert">{missingError.error.message}</span>
-      <Button className="sm" onClick={() => missingError.refetch()}>
-        {t("retry")}
-      </Button>
-    </>
-  ) : missing.length ? (
-    t("loading")
-  ) : undefined;
+  const healthStatus = undefined;
   const syncPaused = dashboard.isError || dashboard.fetchStatus === "paused";
   const summary = traffic.data;
   const trafficStatus = summary ? undefined : traffic.error ? (

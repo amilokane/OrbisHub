@@ -225,13 +225,36 @@ func (c *TrafficCollector) KickUser(ctx context.Context, v p.KickUserPayload) er
 	if len(ids) == 0 && !v.All {
 		return errors.New("no matching sing-box connection")
 	}
+	client := &http.Client{
+		Timeout:       5 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	defer client.CloseIdleConnections()
+	if v.All {
+		req, e := http.NewRequestWithContext(ctx, "DELETE", "http://"+addr+"/connections", nil)
+		if e != nil {
+			return e
+		}
+		req.Header.Set("Authorization", "Bearer "+sec)
+		r, e := client.Do(req)
+		if e == nil {
+			r.Body.Close()
+			if r.StatusCode/100 == 2 {
+				return nil
+			}
+			if r.StatusCode != http.StatusNotFound && r.StatusCode != http.StatusMethodNotAllowed {
+				return errors.New("kick rejected")
+			}
+		} else if len(ids) == 0 {
+			return e
+		}
+	}
 	for _, id := range ids {
 		req, e := http.NewRequestWithContext(ctx, "DELETE", "http://"+addr+"/connections/"+url.PathEscape(id), nil)
 		if e != nil {
 			return e
 		}
 		req.Header.Set("Authorization", "Bearer "+sec)
-		client := http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 		r, e := client.Do(req)
 		if e != nil {
 			return e

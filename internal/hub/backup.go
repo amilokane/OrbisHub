@@ -142,6 +142,8 @@ func (s *Server) installBackup(ctx context.Context, b *db.Backup) error {
 	defer s.certMu.Unlock()
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
+	s.restoreMu.Lock()
+	defer s.restoreMu.Unlock()
 	s.gate.Lock()
 	defer s.gate.Unlock()
 	s.inboundMu.Lock()
@@ -159,6 +161,11 @@ func (s *Server) installBackup(ctx context.Context, b *db.Backup) error {
 		return err
 	}
 	s.restoreEpoch.Add(1)
+	if restoredSettings, serr := s.store.GetAll(); serr == nil {
+		s.setSettingsCache(restoredSettings)
+	} else {
+		s.settingsSnap.Store(nil)
+	}
 	s.setWebMount(b.Data.Settings["hub_public_url"])
 	s.setSubPath(b.Data.Settings["sub_path"])
 	restored := make(map[string]bool, len(b.Data.Nodes))

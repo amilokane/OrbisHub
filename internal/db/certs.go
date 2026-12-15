@@ -25,10 +25,10 @@ func scanCert(r interface{ Scan(...any) error }) (c model.Certificate, e error) 
 	return
 }
 func (s *Store) GetCertificate(id int64) (model.Certificate, error) {
-	return scanCert(s.DB.QueryRow(certSelect+`WHERE id=?`, id))
+	return scanCert(s.Reader().QueryRow(certSelect+`WHERE id=?`, id))
 }
 func (s *Store) ListCertificates() ([]model.Certificate, error) {
-	r, e := s.DB.Query(certSelect + `ORDER BY id`)
+	r, e := s.Reader().Query(certSelect + `ORDER BY id`)
 	if e != nil {
 		return nil, e
 	}

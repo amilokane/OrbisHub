@@ -29,6 +29,9 @@ type peer struct {
 	hello                bool
 	stopOnly             atomic.Bool                    // transitions under write to keep shutdown the final command
 	reported             map[string]p.KernelRuntimeInfo // guarded by WSManager.mu
+	persistedKernels     map[string]p.KernelRuntimeInfo // last kernel state written to SQLite, guarded by WSManager.mu
+	lastSeenAt           time.Time                      // latest heartbeat time in memory, guarded by WSManager.mu
+	lastSeenSavedAt      time.Time                      // last time last_seen_at was persisted to SQLite, guarded by WSManager.mu
 	configs              map[string]kernelSyncState     // desired state for this session, guarded by WSManager.mu
 	checkingConfigs      bool
 	nextDiscovery        time.Time
@@ -45,8 +48,9 @@ type peer struct {
 }
 
 const (
-	rateBucketSec  = 5
-	maxRateSamples = 60
+	rateBucketSec         = 5
+	maxRateSamples        = 60
+	lastSeenPersistWindow = 60 * time.Second
 )
 
 type WSManager struct {
@@ -150,14 +154,18 @@ func (m *WSManager) drop(id int64, q *peer) {
 	if q != nil && m.peers[id] == q {
 		delete(m.peers, id)
 		close(q.done)
-		q.c.Close()
+		if q.c != nil {
+			q.c.Close()
+		}
 	}
 }
 func (m *WSManager) dropRetired(q *peer) {
 	if q != nil && m.retired[q.token] == q {
 		delete(m.retired, q.token)
 		close(q.done)
-		q.c.Close()
+		if q.c != nil {
+			q.c.Close()
+		}
 	}
 }
 func (m *WSManager) disconnect(id int64, q *peer) {
@@ -305,6 +313,10 @@ func (m *WSManager) merge(n *model.Node) {
 		}
 		h := q.metrics
 		n.Online = true
+		if !q.lastSeenAt.IsZero() && (n.LastSeenAt == nil || q.lastSeenAt.After(*n.LastSeenAt)) {
+			ts := q.lastSeenAt
+			n.LastSeenAt = &ts
+		}
 		n.CPUPercent = h.CPUPercent
 		n.MemTotal = h.MemTotal
 		n.MemUsed = h.MemUsed
@@ -374,10 +386,20 @@ func (s *Server) gateway(w http.ResponseWriter, r *http.Request) {
 	m.mu.Unlock()
 	s.gate.Unlock()
 	defer func() {
+		var flushLastSeen bool
 		m.mu.Lock()
-		defer m.mu.Unlock()
+		wasRetired := m.retired[q.token] == q
+		if !wasRetired && q.hello && q.lastSeenAt.After(q.lastSeenSavedAt) {
+			flushLastSeen = true
+		}
 		m.disconnect(n.ID, q)
 		m.dropRetired(q)
+		m.mu.Unlock()
+		if flushLastSeen {
+			s.restoreMu.RLock()
+			_ = s.store.UpdateLastSeenAndMeta(n.ID, "", "", "")
+			s.restoreMu.RUnlock()
+		}
 	}()
 	c.SetReadLimit(1 << 20)
 	// WS control frames keep the connection alive independently of the
@@ -412,12 +434,16 @@ func (s *Server) gateway(w http.ResponseWriter, r *http.Request) {
 	}
 }
 func (s *Server) receive(id int64, q *peer, env p.Envelope) bool {
-	// A restore can reuse a node ID with different credentials. Finish each
-	// write from an authenticated peer before replacing those rows.
+	// A restore can reuse a node ID with different credentials. Hold a shared
+	// restore read lock so concurrent Agent telemetry does not serialize on
+	// s.gate while restoreBackup still gets an exclusive stop-the-world barrier.
 	switch env.Type {
-	case p.Hello, p.Heartbeat, p.TrafficReport, p.TrafficBatch, p.AccessLogBatch:
+	case p.Hello:
 		s.gate.Lock()
 		defer s.gate.Unlock()
+	case p.Heartbeat, p.TrafficReport, p.TrafficBatch, p.AccessLogBatch:
+		s.restoreMu.RLock()
+		defer s.restoreMu.RUnlock()
 	}
 	m := s.WS
 	var kernels map[string]p.KernelRuntimeInfo
@@ -507,18 +533,58 @@ func (s *Server) receive(id int64, q *peer, env p.Envelope) bool {
 		m.mu.Unlock()
 		return true
 	}
+	now := time.Now().UTC()
+	var persistLastSeen bool
+	var changedKernels map[string]p.KernelRuntimeInfo
+	if !retired {
+		q.lastSeenAt = now
+		if env.Type == p.Hello || os != "" || arch != "" || version != "" || now.Sub(q.lastSeenSavedAt) >= lastSeenPersistWindow {
+			persistLastSeen = true
+		}
+		for t, k := range kernels {
+			prev, known := q.persistedKernels[t]
+			if !known || prev != k {
+				if changedKernels == nil {
+					changedKernels = make(map[string]p.KernelRuntimeInfo, len(kernels))
+				}
+				changedKernels[t] = k
+			}
+		}
+	}
 	m.mu.Unlock()
 	if retired {
 		s.beginNodeStop(model.Node{}, q)
 		return true
 	}
-	if s.store.UpdateLastSeenAndMeta(id, os, arch, version) != nil {
-		return false
+	isRetiredNow := func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return m.retired[q.token] == q
 	}
-	for t, k := range kernels {
-		if s.store.UpsertKernel(id, model.NodeKernel{KernelType: t, Installed: k.Installed, Running: k.Running, Version: k.Version, ConfigHash: k.ConfigHash, Status: k.Status, LastError: k.LastError}) != nil {
-			return false
+	if persistLastSeen {
+		if s.store.UpdateLastSeenAndMeta(id, os, arch, version) != nil {
+			return isRetiredNow()
 		}
+	}
+	for t, k := range changedKernels {
+		if s.store.UpsertKernel(id, model.NodeKernel{KernelType: t, Installed: k.Installed, Running: k.Running, Version: k.Version, ConfigHash: k.ConfigHash, Status: k.Status, LastError: k.LastError}) != nil {
+			return isRetiredNow()
+		}
+	}
+	if persistLastSeen || len(changedKernels) > 0 {
+		m.mu.Lock()
+		if persistLastSeen {
+			q.lastSeenSavedAt = now
+		}
+		if len(changedKernels) > 0 {
+			if q.persistedKernels == nil {
+				q.persistedKernels = make(map[string]p.KernelRuntimeInfo, len(changedKernels))
+			}
+			for t, k := range changedKernels {
+				q.persistedKernels[t] = k
+			}
+		}
+		m.mu.Unlock()
 	}
 	if env.Type == p.Hello {
 		n, err := s.store.GetNode(id)
@@ -538,10 +604,10 @@ func (s *Server) receive(id int64, q *peer, env p.Envelope) bool {
 	}
 	s.scheduleConfigCheck(id, q)
 	if firstHello {
-		go s.probeInBackground(id)
-		go s.routeInBackground(id)
+		s.goBackground(func() { s.probeInBackground(id) })
+		s.goBackground(func() { s.routeInBackground(id) })
 		if supportsTuning {
-			go s.reconcileTuning(id, q)
+			s.goBackground(func() { s.reconcileTuning(id, q) })
 			s.syncNodePortHoppingAsync(id, true)
 		}
 	}

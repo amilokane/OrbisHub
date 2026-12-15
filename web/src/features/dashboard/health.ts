@@ -1,10 +1,10 @@
 import type { TFunction } from "i18next";
 import type {
-  Certificate,
+  DashboardAlertCert,
+  DashboardAlertUser,
   DashboardRelay,
   Node,
   TrafficSummary,
-  User,
 } from "../../api";
 
 const day = 86400000;
@@ -108,8 +108,8 @@ export interface Todo {
 
 export function dashboardTodos(
   nodes: Node[],
-  users: User[],
-  certs: Certificate[],
+  users: DashboardAlertUser[],
+  certs: DashboardAlertCert[],
   relays: DashboardRelay[],
   t: TFunction,
 ): Todo[] {

@@ -40,10 +40,14 @@ func handleDetectPublicIP(parent context.Context, raw json.RawMessage) p.DetectP
 	if len(raw) > 0 && json.Unmarshal(raw, &req) != nil {
 		return p.DetectPublicIPAckPayload{CommandAckPayload: p.CommandAckPayload{Error: "invalid IP detect request"}}
 	}
-	return detectPublicIP(parent, req, defaultIPDetectSources())
+	return detectPublicIPWithPolicy(parent, req, defaultIPDetectSources(), false)
 }
 
 func detectPublicIP(parent context.Context, req p.DetectPublicIPPayload, sources ipDetectSources) p.DetectPublicIPAckPayload {
+	return detectPublicIPWithPolicy(parent, req, sources, true)
+}
+
+func detectPublicIPWithPolicy(parent context.Context, req p.DetectPublicIPPayload, sources ipDetectSources, allowLocal bool) p.DetectPublicIPAckPayload {
 	timeout := 5 * time.Second
 	if req.TimeoutMs >= 1000 && req.TimeoutMs <= 15000 {
 		timeout = time.Duration(req.TimeoutMs) * time.Millisecond
@@ -60,10 +64,11 @@ func detectPublicIP(parent context.Context, req p.DetectPublicIPPayload, sources
 
 	queryFamily := func(network string, urls []string, wantV6 bool, dst *string) {
 		defer wg.Done()
-		client, err := makeProbeHTTPClient("", network, timeout)
+		client, err := makeProbeHTTPClient("", network, timeout, allowLocal)
 		if err != nil {
 			return
 		}
+		defer client.CloseIdleConnections()
 		for _, u := range urls {
 			code, _, _, body, _, err := probeHTTPGet(ctx, client, u)
 			if err != nil || code != 200 {

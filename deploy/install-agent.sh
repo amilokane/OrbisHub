@@ -48,8 +48,9 @@ dl_dir=
 stage=
 envtmp=
 cleanup() {
-  rm -rf -- "$dl_dir"
-  rm -f -- "$stage" "$envtmp"
+  [[ -z $dl_dir ]] || rm -rf -- "$dl_dir"
+  [[ -z $stage ]] || rm -f -- "$stage"
+  [[ -z $envtmp ]] || rm -f -- "$envtmp"
 }
 trap cleanup EXIT
 if [[ -z $bin ]]; then
@@ -74,10 +75,23 @@ if [[ -z $bin ]]; then
     fi
     dl_dir=$(mktemp -d /tmp/orbishub-agent-dl.XXXXXX)
     echo "Downloading $asset ($version)..."
-    curl -fsSLg --retry 3 "${gh_proxy}${base}/${asset}" -o "$dl_dir/$asset" ||
-      die "Failed to download $asset from ${gh_proxy}${base}. Publish a GitHub Release or pass --bin."
-    curl -fsSLg --retry 3 "${gh_proxy}${base}/SHA256SUMS.txt" -o "$dl_dir/SHA256SUMS.txt" ||
-      die "Failed to download SHA256SUMS.txt."
+    # Prefer official GitHub for SHA256SUMS.txt before falling back to mirror proxy.
+    if ! curl -fsSLg --connect-timeout 6 --max-time 15 --retry 2 "${base}/SHA256SUMS.txt" -o "$dl_dir/SHA256SUMS.txt"; then
+      if [[ -n $gh_proxy ]]; then
+        curl -fsSLg --retry 3 "${gh_proxy}${base}/SHA256SUMS.txt" -o "$dl_dir/SHA256SUMS.txt" ||
+          die "Failed to download SHA256SUMS.txt."
+      else
+        die "Failed to download SHA256SUMS.txt."
+      fi
+    fi
+    if [[ -n $gh_proxy ]]; then
+      curl -fsSLg --retry 3 "${gh_proxy}${base}/${asset}" -o "$dl_dir/$asset" ||
+        curl -fsSLg --retry 2 "${base}/${asset}" -o "$dl_dir/$asset" ||
+        die "Failed to download $asset from ${gh_proxy}${base} or ${base}. Publish a GitHub Release or pass --bin."
+    else
+      curl -fsSLg --retry 3 "${base}/${asset}" -o "$dl_dir/$asset" ||
+        die "Failed to download $asset from ${base}. Publish a GitHub Release or pass --bin."
+    fi
     expected=$(awk -v f="$asset" '$2 == f || $2 == ("*" f) { print $1; exit }' "$dl_dir/SHA256SUMS.txt")
     [[ $expected =~ ^[0-9a-fA-F]{64}$ ]] || die "No valid SHA256 entry found for $asset in SHA256SUMS.txt"
     actual=$(sha256sum "$dl_dir/$asset" | awk '{print $1}')

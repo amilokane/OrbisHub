@@ -62,6 +62,115 @@ func (s *Store) bookTraffic(node int64, stream string, sequence int64, entries [
 		n.UploadUsed, n.DownloadUsed, n.TrafficUsed = used.up, used.down, used.up+used.down
 		nodeReset = boundary
 	}
+	// Preload valid inbound IDs for this node once per batch.
+	inboundExists := make(map[int64]bool)
+	if rows, err := tx.Query(`SELECT id FROM inbounds WHERE node_id=?`, node); err != nil {
+		return cross, err
+	} else {
+		for rows.Next() {
+			var inID int64
+			if err := rows.Scan(&inID); err != nil {
+				rows.Close()
+				return cross, err
+			}
+			inboundExists[inID] = true
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return cross, err
+		}
+		rows.Close()
+	}
+
+	type userTrafficState struct {
+		id        int64
+		username  string
+		used      int64
+		limit     int64
+		userReset *time.Time
+		created   time.Time
+		day       int
+		deltaUp   int64
+		deltaDown int64
+	}
+	type hourlyKey struct {
+		bucket    int64
+		userID    int64
+		inboundID int64
+	}
+	type hourlyDelta struct {
+		up, down int64
+	}
+
+	const userQuery = `SELECT id,username,traffic_used,traffic_limit,last_reset_at,created_at,reset_day FROM users WHERE `
+	usersByID := make(map[int64]*userTrafficState)
+	usersByName := make(map[string]*userTrafficState)
+	var touchedUsers []*userTrafficState
+	touchedSet := make(map[int64]bool)
+	hourly := make(map[hourlyKey]hourlyDelta)
+
+	loadUser := func(uid int64, ident string) (*userTrafficState, error) {
+		if uid != 0 {
+			if st, cached := usersByID[uid]; cached {
+				return st, nil
+			}
+			var st userTrafficState
+			err := tx.QueryRow(userQuery+"id=?", uid).Scan(&st.id, &st.username, &st.used, &st.limit, &st.userReset, &st.created, &st.day)
+			if errors.Is(err, sql.ErrNoRows) {
+				usersByID[uid] = nil
+				return nil, nil
+			}
+			if err != nil {
+				return nil, err
+			}
+			if boundary := monthlyBoundary(now, st.day); st.created.Before(boundary) && (st.userReset == nil || boundary.After(*st.userReset)) {
+				usage, err := resetMonthlyAccount(tx, false, st.id, boundary)
+				if err != nil {
+					return nil, err
+				}
+				cross.QuotaRestored = cross.QuotaRestored || st.limit > 0 && st.used >= st.limit && usage.up+usage.down < st.limit
+				st.used = usage.up + usage.down
+				st.userReset = &boundary
+			}
+			usersByID[st.id] = &st
+			usersByName[st.username] = &st
+			return &st, nil
+		}
+		if ident != "" && ident != "default" && !strings.HasPrefix(ident, "@orbishub-relay:") {
+			// A name-only "default" from an old config is ambiguous. Stable
+			// IDs above still book personal accounts with that username.
+			if st, cached := usersByName[ident]; cached {
+				return st, nil
+			}
+			var st userTrafficState
+			err := tx.QueryRow(userQuery+"username=?", ident).Scan(&st.id, &st.username, &st.used, &st.limit, &st.userReset, &st.created, &st.day)
+			if errors.Is(err, sql.ErrNoRows) {
+				usersByName[ident] = nil
+				return nil, nil
+			}
+			if err != nil {
+				return nil, err
+			}
+			if existing, cached := usersByID[st.id]; cached {
+				usersByName[ident] = existing
+				return existing, nil
+			}
+			if boundary := monthlyBoundary(now, st.day); st.created.Before(boundary) && (st.userReset == nil || boundary.After(*st.userReset)) {
+				usage, err := resetMonthlyAccount(tx, false, st.id, boundary)
+				if err != nil {
+					return nil, err
+				}
+				cross.QuotaRestored = cross.QuotaRestored || st.limit > 0 && st.used >= st.limit && usage.up+usage.down < st.limit
+				st.used = usage.up + usage.down
+				st.userReset = &boundary
+			}
+			usersByID[st.id] = &st
+			usersByName[ident] = &st
+			return &st, nil
+		}
+		return nil, nil
+	}
+
 	var up, down int64
 	for _, v := range entries {
 		collected := now
@@ -83,13 +192,6 @@ func (s *Store) bookTraffic(node int64, stream string, sequence int64, entries [
 			up += u
 			down += d
 		}
-		var uid, in, used, limit int64
-		var username string
-		var userReset *time.Time
-		var created time.Time
-		var day int
-		const userQuery = `SELECT id,username,traffic_used,traffic_limit,last_reset_at,created_at,reset_day FROM users WHERE `
-		var row *sql.Row
 		if v.UserID == 0 {
 			if raw, ok := strings.CutPrefix(v.UserIdentifier, model.DefaultAccountStatsPrefix); ok {
 				if id, err := strconv.ParseInt(raw, 10, 64); err == nil && id > 0 {
@@ -97,45 +199,35 @@ func (s *Store) bookTraffic(node int64, stream string, sequence int64, entries [
 				}
 			}
 		}
-		if v.UserID != 0 {
-			row = tx.QueryRow(userQuery+"id=?", v.UserID)
-		} else if v.UserIdentifier != "" && v.UserIdentifier != "default" && !strings.HasPrefix(v.UserIdentifier, "@orbishub-relay:") {
-			// A name-only "default" from an old config is ambiguous. Stable
-			// IDs above still book personal accounts with that username.
-			row = tx.QueryRow(userQuery+"username=?", v.UserIdentifier)
+		st, err := loadUser(v.UserID, v.UserIdentifier)
+		if err != nil {
+			return cross, err
 		}
-		if row != nil {
-			e = row.Scan(&uid, &username, &used, &limit, &userReset, &created, &day)
-			if e != nil && !errors.Is(e, sql.ErrNoRows) {
-				return cross, e
-			}
-		}
-		if boundary := monthlyBoundary(now, day); uid != 0 && created.Before(boundary) && (userReset == nil || boundary.After(*userReset)) {
-			usage, err := resetMonthlyAccount(tx, false, uid, boundary)
-			if err != nil {
-				return cross, err
-			}
-			cross.QuotaRestored = cross.QuotaRestored || limit > 0 && used >= limit && usage.up+usage.down < limit
-			used = usage.up + usage.down
-			userReset = &boundary
-		}
-		if uid != 0 && (userReset == nil || !collected.Before(*userReset)) {
-			if used > math.MaxInt64-(u+d) {
-				return cross, errors.New("user traffic overflow")
-			}
-			if used < limit && used+u+d >= limit {
-				cross.Users = append(cross.Users, username)
-				cross.UserIDs = append(cross.UserIDs, uid)
-			}
-			if _, e = tx.Exec(`UPDATE users SET upload_used=upload_used+?,download_used=download_used+?,traffic_used=traffic_used+? WHERE id=?`, u, d, u+d, uid); e != nil {
-				return cross, e
+		var uid int64
+		if st != nil {
+			uid = st.id
+			if st.userReset == nil || !collected.Before(*st.userReset) {
+				if st.used > math.MaxInt64-(u+d) || st.deltaUp > math.MaxInt64-u || st.deltaDown > math.MaxInt64-d {
+					return cross, errors.New("user traffic overflow")
+				}
+				if st.used < st.limit && st.used+u+d >= st.limit {
+					cross.Users = append(cross.Users, st.username)
+					cross.UserIDs = append(cross.UserIDs, st.id)
+				}
+				st.used += u + d
+				st.deltaUp += u
+				st.deltaDown += d
+				if !touchedSet[st.id] {
+					touchedSet[st.id] = true
+					touchedUsers = append(touchedUsers, st)
+				}
 			}
 		}
+		var in int64
 		if tag, ok := strings.CutPrefix(v.InboundTag, "in-"); ok {
 			id, _ := strconv.ParseInt(tag, 10, 64)
-			e = tx.QueryRow(`SELECT id FROM inbounds WHERE node_id=? AND id=?`, node, id).Scan(&in)
-			if e != nil && !errors.Is(e, sql.ErrNoRows) {
-				return cross, e
+			if inboundExists[id] {
+				in = id
 			}
 		}
 		// History can outlive a user row. A delayed report for a deleted
@@ -144,8 +236,38 @@ func (s *Store) bookTraffic(node int64, stream string, sequence int64, entries [
 		if v.UserID > 0 {
 			historyUser = v.UserID
 		}
-		if _, e = tx.Exec(`INSERT INTO traffic_hourly VALUES(?,?,?,?,?,?) ON CONFLICT(bucket_hour,node_id,user_id,inbound_id) DO UPDATE SET upload=upload+excluded.upload, download=download+excluded.download`, bucket, node, historyUser, in, u, d); e != nil {
-			return cross, e
+		hk := hourlyKey{bucket: bucket, userID: historyUser, inboundID: in}
+		cur := hourly[hk]
+		if cur.up > math.MaxInt64-u || cur.down > math.MaxInt64-d {
+			return cross, errors.New("traffic overflow")
+		}
+		hourly[hk] = hourlyDelta{up: cur.up + u, down: cur.down + d}
+	}
+	if len(touchedUsers) > 0 {
+		userStmt, err := tx.Prepare(`UPDATE users SET upload_used=upload_used+?,download_used=download_used+?,traffic_used=traffic_used+? WHERE id=?`)
+		if err != nil {
+			return cross, err
+		}
+		defer userStmt.Close()
+		for _, st := range touchedUsers {
+			if st.deltaUp == 0 && st.deltaDown == 0 {
+				continue
+			}
+			if _, e = userStmt.Exec(st.deltaUp, st.deltaDown, st.deltaUp+st.deltaDown, st.id); e != nil {
+				return cross, e
+			}
+		}
+	}
+	if len(hourly) > 0 {
+		hourlyStmt, err := tx.Prepare(`INSERT INTO traffic_hourly VALUES(?,?,?,?,?,?) ON CONFLICT(bucket_hour,node_id,user_id,inbound_id) DO UPDATE SET upload=upload+excluded.upload, download=download+excluded.download`)
+		if err != nil {
+			return cross, err
+		}
+		defer hourlyStmt.Close()
+		for hk, hd := range hourly {
+			if _, e = hourlyStmt.Exec(hk.bucket, node, hk.userID, hk.inboundID, hd.up, hd.down); e != nil {
+				return cross, e
+			}
 		}
 	}
 	if up > math.MaxInt64-down || n.TrafficUsed > math.MaxInt64-(up+down) {

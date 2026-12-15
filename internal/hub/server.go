@@ -21,6 +21,7 @@ import (
 
 	"net/url"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,12 +32,14 @@ type Server struct {
 	updateInFlight atomic.Bool
 	realityProbes  nodeProbeLock
 	http.Handler
-	webMount atomic.Pointer[url.URL]
-	subPath  atomic.Pointer[string]
-	cfg      config.HubConfig
+	webMount     atomic.Pointer[url.URL]
+	subPath      atomic.Pointer[string]
+	settingsSnap atomic.Pointer[model.SystemSettings]
+	cfg          config.HubConfig
 
 	store                 *db.Store
 	WS                    *WSManager
+	restoreMu             sync.RWMutex
 	gate                  sync.Mutex
 	restoreEpoch          atomic.Uint64 // advanced under gate after a restore commits
 	issuer                acme.Issuer
@@ -119,6 +122,29 @@ func (s *Server) currentSubPath() string {
 		return *p
 	}
 	return "sub"
+}
+
+func cloneSettings(m model.SystemSettings) model.SystemSettings {
+	if m.LatencyTargets != nil {
+		m.LatencyTargets = slices.Clone(m.LatencyTargets)
+	}
+	return m
+}
+
+func (s *Server) setSettingsCache(m model.SystemSettings) {
+	cp := cloneSettings(m)
+	s.settingsSnap.Store(&cp)
+}
+
+func (s *Server) cachedSettings() (model.SystemSettings, error) {
+	if p := s.settingsSnap.Load(); p != nil {
+		return cloneSettings(*p), nil
+	}
+	m, err := s.store.GetAll()
+	if err == nil {
+		s.setSettingsCache(m)
+	}
+	return m, err
 }
 
 func BootstrapAdmin(cfg config.HubConfig, s *db.Store) (generated bool, err error) {
@@ -248,6 +274,7 @@ func NewServer(cfg config.HubConfig, store *db.Store, webFS fs.FS) *Server {
 	if settings, err := store.GetAll(); err != nil {
 		log.Printf("load public URL: %v", err)
 	} else {
+		s.setSettingsCache(settings)
 		s.setWebMount(settings.HubPublicURL)
 		s.setSubPath(settings.SubPath)
 	}
@@ -258,6 +285,28 @@ func NewServer(cfg config.HubConfig, store *db.Store, webFS fs.FS) *Server {
 	s.offline = make(map[int64]*offlineAlert)
 	s.WS.onDisconnect = s.scheduleOfflineLocked
 	r.Use(middleware.Recoverer)
+	compressor := middleware.Compress(5,
+		"text/html",
+		"text/css",
+		"text/plain",
+		"text/javascript",
+		"application/javascript",
+		"application/json",
+		"application/yaml",
+		"text/yaml",
+		"image/svg+xml",
+		"text/x-shellscript",
+	)
+	r.Use(func(next http.Handler) http.Handler {
+		compressed := compressor(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Upgrade") != "" || strings.HasPrefix(r.URL.Path, "/ws/") {
+				next.ServeHTTP(w, r)
+				return
+			}
+			compressed.ServeHTTP(w, r)
+		})
+	})
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			h := w.Header()
@@ -377,6 +426,7 @@ func NewServer(cfg config.HubConfig, store *db.Store, webFS fs.FS) *Server {
 				http.NotFound(w, r)
 				return
 			}
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 			http.ServeFileFS(w, r, webFS, name)
 		})
 		r.Get("/assets/*", assets)

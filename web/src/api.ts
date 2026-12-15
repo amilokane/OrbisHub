@@ -447,6 +447,23 @@ export interface Dashboard {
   connections_unavailable?: boolean;
   nodes: Node[];
   top_users: User[];
+  alert_users?: DashboardAlertUser[];
+  alert_certs?: DashboardAlertCert[];
+}
+export interface DashboardAlertUser {
+  id: number;
+  username: string;
+  enabled: boolean;
+  expire_at: number;
+  traffic_limit: number;
+  traffic_used: number;
+}
+export interface DashboardAlertCert {
+  id: number;
+  name: string;
+  domain: string;
+  not_after: number;
+  last_error: string;
 }
 export interface Admin {
   id: number;
@@ -640,12 +657,41 @@ export async function restoreBackup(file: File) {
     body: file,
   });
 }
-export function useResource<T>(path: string, interval?: number) {
+export interface ResourceOptions {
+  refetchInterval?: number;
+  staleTime?: number;
+  enabled?: boolean;
+}
+function defaultStaleTime(path: string): number | undefined {
+  if (path === "kernels") return Number.POSITIVE_INFINITY;
+  if (path === "settings" || path === "auth/me") return 60_000;
+  return undefined;
+}
+export function useResource<T>(
+  path: string,
+  intervalOrOptions?: number | ResourceOptions,
+) {
+  const opts: ResourceOptions =
+    typeof intervalOrOptions === "number"
+      ? { refetchInterval: intervalOrOptions }
+      : (intervalOrOptions ?? {});
   return useQuery({
     queryKey: [path],
     queryFn: () => api<T>(path),
-    refetchInterval: interval,
+    refetchInterval: opts.refetchInterval,
+    staleTime: opts.staleTime ?? defaultStaleTime(path),
+    enabled: opts.enabled,
   });
+}
+const byteFormatters = new Map<string, Intl.NumberFormat>();
+function getByteFormatter(lang: string) {
+  const key = lang || "en-US";
+  let fmt = byteFormatters.get(key);
+  if (!fmt) {
+    fmt = new Intl.NumberFormat(key, { maximumFractionDigits: 1 });
+    byteFormatters.set(key, fmt);
+  }
+  return fmt;
 }
 export function bytes(n: number) {
   const units = ["B", "KB", "MB", "GB", "TB", "PB"];
@@ -653,7 +699,7 @@ export function bytes(n: number) {
     units.length - 1,
     Math.max(0, Math.floor(Math.log(Math.max(1, n)) / Math.log(1024))),
   );
-  return `${Intl.NumberFormat(i18n.language, { maximumFractionDigits: 1 }).format(n / 1024 ** i)} ${units[i]}`;
+  return `${getByteFormatter(i18n.language).format(n / 1024 ** i)} ${units[i]}`;
 }
 export interface Certificate {
   id: number;

@@ -19,10 +19,19 @@ import (
 func (s *Server) StartScheduler(parent context.Context) func() {
 	ctx, cancel := context.WithCancel(parent)
 	var wg sync.WaitGroup
-	start := func(interval time.Duration, job func(time.Time) error) {
+	start := func(initialDelay, interval time.Duration, job func(time.Time) error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			if initialDelay > 0 {
+				timer := time.NewTimer(initialDelay)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+				}
+			}
 			t := time.NewTicker(interval)
 			defer t.Stop()
 			for ctx.Err() == nil {
@@ -40,11 +49,11 @@ func (s *Server) StartScheduler(parent context.Context) func() {
 	users := map[int64]bool{}
 	nodes := map[int64]bool{}
 	lastEpoch := s.restoreEpoch.Load()
-	start(5*time.Second, func(now time.Time) error {
+	start(0, 5*time.Second, func(now time.Time) error {
 		s.WS.RecordRates(now.Unix())
 		return nil
 	})
-	start(time.Minute, func(now time.Time) error {
+	start(50*time.Millisecond, time.Minute, func(now time.Time) error {
 		if curEpoch := s.restoreEpoch.Load(); curEpoch != lastEpoch {
 			users = map[int64]bool{}
 			nodes = map[int64]bool{}
@@ -52,7 +61,7 @@ func (s *Server) StartScheduler(parent context.Context) func() {
 		}
 		next := map[int64]bool{}
 		var crossed db.Crossing
-		r, e := s.store.DB.Query(`SELECT id,username FROM users WHERE enabled AND ((expire_at>0 AND expire_at<=?) OR (traffic_limit>0 AND traffic_used>=traffic_limit))`, now.Unix())
+		r, e := s.store.Reader().Query(`SELECT id,username FROM users WHERE enabled AND ((expire_at>0 AND expire_at<=?) OR (traffic_limit>0 AND traffic_used>=traffic_limit))`, now.Unix())
 		if e != nil {
 			return e
 		}
@@ -94,27 +103,27 @@ func (s *Server) StartScheduler(parent context.Context) func() {
 		nodes = nextNodes
 		return s.checkScheduledAlerts(now, ns)
 	})
-	start(time.Hour, s.resetMonthly)
-	start(5*time.Minute, func(time.Time) error {
+	start(100*time.Millisecond, time.Hour, s.resetMonthly)
+	start(150*time.Millisecond, 5*time.Minute, func(time.Time) error {
 		return s.forOnlineNodes(ctx, func(id int64) error {
 			_, err := s.ProbeNode(ctx, id)
 			return err
 		})
 	})
-	start(5*time.Minute, func(time.Time) error {
+	start(200*time.Millisecond, 5*time.Minute, func(time.Time) error {
 		return s.forOnlineNodes(ctx, func(id int64) error {
 			_, err := s.traceNode(ctx, id, false)
 			return err
 		})
 	})
-	start(24*time.Hour, s.pruneHistory)
-	start(6*time.Hour, func(now time.Time) error {
+	start(250*time.Millisecond, 24*time.Hour, s.pruneHistory)
+	start(300*time.Millisecond, 6*time.Hour, func(now time.Time) error {
 		return s.renewDueCertificates(ctx, now)
 	})
-	start(5*time.Minute, func(now time.Time) error {
+	start(350*time.Millisecond, 5*time.Minute, func(now time.Time) error {
 		return s.syncDueExternalSubscriptions(ctx, now)
 	})
-	start(time.Minute, func(now time.Time) error {
+	start(400*time.Millisecond, time.Minute, func(now time.Time) error {
 		return s.syncDueDDNS(ctx, now)
 	})
 	return func() { cancel(); wg.Wait() }
@@ -218,11 +227,16 @@ func (s *Server) pruneHistory(now time.Time) error {
 		return err
 	}
 	settings, e := s.store.GetAll()
-	if e != nil || settings.TrafficRetentionDays <= 0 {
+	if e != nil {
 		return e
 	}
-	_, e = s.store.DB.Exec(`DELETE FROM traffic_hourly WHERE bucket_hour<?`, now.AddDate(0, 0, -settings.TrafficRetentionDays).Truncate(time.Hour).Unix())
-	return e
+	if settings.TrafficRetentionDays > 0 {
+		if _, e = s.store.DB.Exec(`DELETE FROM traffic_hourly WHERE bucket_hour<?`, now.AddDate(0, 0, -settings.TrafficRetentionDays).Truncate(time.Hour).Unix()); e != nil {
+			return e
+		}
+	}
+	_, _ = s.store.DB.Exec(`PRAGMA optimize`)
+	return nil
 }
 
 func (s *Server) forOnlineNodes(ctx context.Context, probe func(int64) error) error {

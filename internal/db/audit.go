@@ -76,17 +76,25 @@ func (s *Store) EnableAdminTOTP(id int64, secret string, recoveryHashes []string
 	if err != nil {
 		return err
 	}
-	return affected(s.DB.Exec(
+	err = affected(s.DB.Exec(
 		`UPDATE admins SET totp_secret=?, totp_enabled=1, totp_recovery_hashes=?, totp_last_step=? WHERE id=?`,
 		secret, string(raw), lastStep, id,
 	))
+	if err == nil {
+		s.invalidateAdmin(id)
+	}
+	return err
 }
 
 func (s *Store) DisableAdminTOTP(id int64) error {
-	return affected(s.DB.Exec(
+	err := affected(s.DB.Exec(
 		`UPDATE admins SET totp_secret='', totp_enabled=0, totp_recovery_hashes='[]', totp_last_step=0 WHERE id=?`,
 		id,
 	))
+	if err == nil {
+		s.invalidateAdmin(id)
+	}
+	return err
 }
 
 // ConsumeAdminTOTPStep atomically records a used TOTP time step and returns
@@ -100,6 +108,9 @@ func (s *Store) ConsumeAdminTOTPStep(id, step int64) (bool, error) {
 		return false, err
 	}
 	n, err := r.RowsAffected()
+	if err == nil && n > 0 {
+		s.invalidateAdmin(id)
+	}
 	return n > 0, err
 }
 
@@ -111,10 +122,14 @@ func (s *Store) UpdateAdminRecoveryHashes(id int64, hashes []string) error {
 	if err != nil {
 		return err
 	}
-	return affected(s.DB.Exec(
+	err = affected(s.DB.Exec(
 		`UPDATE admins SET totp_recovery_hashes=? WHERE id=?`,
 		string(raw), id,
 	))
+	if err == nil {
+		s.invalidateAdmin(id)
+	}
+	return err
 }
 
 // ConsumeAdminRecoveryHashes atomically updates recovery hashes only if the
@@ -136,6 +151,9 @@ func (s *Store) ConsumeAdminRecoveryHashes(id int64, expectedRaw string, hashes 
 		return false, err
 	}
 	n, err := r.RowsAffected()
+	if err == nil && n > 0 {
+		s.invalidateAdmin(id)
+	}
 	return n > 0, err
 }
 

@@ -9,8 +9,15 @@ if [ -z "$revision" ]; then
 fi
 stamp=${BUILD_TIME:-$(date -u '+%Y-%m-%dT%H:%M:%SZ')}
 pkg=github.com/orbishub/orbishub/internal/version
-ldflags="-X $pkg.Commit=$revision -X $pkg.BuildTime=$stamp"
+ldflags="-s -w -X $pkg.Commit=$revision -X $pkg.BuildTime=$stamp"
 if [ -n "${VERSION:-}" ]; then
   ldflags="-X $pkg.Version=$VERSION $ldflags"
 fi
-go build -trimpath -ldflags "$ldflags" -o /out/orbishub ./cmd/orbishub
+GOOS=${TARGETOS:-$(go env GOOS)}
+GOARCH=${TARGETARCH:-$(go env GOARCH)}
+export GOOS GOARCH
+if [ -n "${BUILD_TAGS:-}" ]; then
+  go build -trimpath -tags "$BUILD_TAGS" -ldflags "$ldflags" -o /out/orbishub ./cmd/orbishub
+else
+  go build -trimpath -ldflags "$ldflags" -o /out/orbishub ./cmd/orbishub
+fi

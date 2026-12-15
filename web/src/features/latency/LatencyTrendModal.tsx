@@ -1,16 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  CartesianGrid,
-  Legend,
-  Line,
-  LineChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
 import {
   type LatencyHistory,
   type LatencyHistoryPoint,
@@ -18,9 +8,10 @@ import {
   type Node,
   api,
 } from "../../api";
+import { SvgTimeLineChart } from "../../components/charts/SvgCharts";
 import { ErrorState } from "../../components/common";
 import { Dialog, Skeleton } from "../../components/ui";
-import { ChartTip, LegendDot, axis, grid } from "../dashboard/ChartFrame";
+import { ChartTip, LegendDot } from "../dashboard/ChartFrame";
 import "../dashboard/charts.css";
 import { resultText } from "./latencyModel";
 import { targetDisplayName } from "./presets";
@@ -169,6 +160,20 @@ export default function LatencyTrendModal({
       ? { hour: "2-digit", minute: "2-digit" }
       : { month: "short", day: "numeric" },
   );
+  const valueAt = useCallback(
+    (row: Row, seriesIndex: number) => row.values[seriesIndex] ?? null,
+    [],
+  );
+  const lineSeries = useMemo(
+    () =>
+      (series ?? []).map((target, i) => ({
+        key: JSON.stringify([target.name, target.endpoint]),
+        label: labels[i],
+        color: color(i),
+        dash: dashPatterns[Math.floor(i / 5)],
+      })),
+    [series, labels],
+  );
   return (
     <Dialog title={t("latencyUI.trend")} onClose={onClose}>
       <div className="latencyTrend">
@@ -198,82 +203,37 @@ export default function LatencyTrendModal({
         ) : (
           <>
             <div className="latencyPlot">
-              <ResponsiveContainer width="100%" height="100%" minWidth={0}>
-                <LineChart
-                  data={data}
-                  margin={{ top: 12, right: 16, bottom: 8, left: 0 }}
-                  title={t("latencyUI.trend")}
-                >
-                  <CartesianGrid {...grid} vertical={false} />
-                  <XAxis
-                    {...axis}
-                    dataKey="ts"
-                    type="number"
-                    scale="time"
-                    domain={["dataMin", "dataMax"]}
-                    tickFormatter={(value) => ticks.format(value)}
-                    minTickGap={32}
+              <SvgTimeLineChart
+                data={data}
+                series={lineSeries}
+                title={t("latencyUI.trend")}
+                valueAt={valueAt}
+                yWidth={65}
+                xFormat={(value) => ticks.format(value)}
+                yFormat={(value) => t("latencyUI.ms", { value })}
+                renderTooltip={(row) => (
+                  <ChartTip
+                    title={date.format(row.ts)}
+                    rows={series.map((_, i) => {
+                      const point = row.samples[i];
+                      return {
+                        label: labels[i],
+                        color: color(i),
+                        value: point
+                          ? t("latencyUI.sample", {
+                              result: resultText(t, point),
+                              loss: t("latencyUI.loss", {
+                                value: point.loss_pct.toLocaleString(
+                                  i18n.language,
+                                ),
+                              }),
+                            })
+                          : t("hostsUI.unknown"),
+                      };
+                    })}
                   />
-                  <YAxis
-                    {...axis}
-                    tickFormatter={(value) => t("latencyUI.ms", { value })}
-                    width={65}
-                  />
-                  <Tooltip
-                    filterNull={false}
-                    content={({ active, payload }) => {
-                      const row: Row | undefined = payload?.[0]?.payload;
-                      if (!active || !row) return null;
-                      return (
-                        <ChartTip
-                          title={date.format(row.ts)}
-                          rows={series.map((_, i) => {
-                            const point = row.samples[i];
-                            return {
-                              label: labels[i],
-                              color: color(i),
-                              value: point
-                                ? t("latencyUI.sample", {
-                                    result: resultText(t, point),
-                                    loss: t("latencyUI.loss", {
-                                      value: point.loss_pct.toLocaleString(
-                                        i18n.language,
-                                      ),
-                                    }),
-                                  })
-                                : t("hostsUI.unknown"),
-                            };
-                          })}
-                        />
-                      );
-                    }}
-                  />
-                  <Legend
-                    position="bottom"
-                    iconType="line"
-                    iconSize={14}
-                    wrapperStyle={{
-                      fontSize: 12,
-                      maxHeight: 72,
-                      overflowY: "auto",
-                    }}
-                    labelStyle={{ color: "var(--foreground)" }}
-                  />
-                  {series.map((target, i) => (
-                    <Line
-                      key={JSON.stringify([target.name, target.endpoint])}
-                      name={labels[i]}
-                      dataKey={`values[${i}]`}
-                      stroke={color(i)}
-                      strokeDasharray={dashPatterns[Math.floor(i / 5)]}
-                      strokeWidth={2}
-                      dot={data.length < 40 ? { r: 2 } : false}
-                      activeDot={{ r: 4 }}
-                      isAnimationActive={false}
-                    />
-                  ))}
-                </LineChart>
-              </ResponsiveContainer>
+                )}
+              />
             </div>
             <TrendSummary series={series} labels={labels} />
           </>

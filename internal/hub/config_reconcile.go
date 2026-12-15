@@ -52,7 +52,7 @@ func (s *Server) scheduleConfigCheck(id int64, q *peer) {
 		return
 	}
 	q.checkingConfigs = true
-	go func() {
+	s.goBackground(func() {
 		defer func() {
 			m.mu.Lock()
 			q.checkingConfigs = false
@@ -76,5 +76,5 @@ func (s *Server) scheduleConfigCheck(id int64, q *peer) {
 			s.syncKernel(ctx, id, kind, q, true)
 			cancel()
 		}
-	}()
+	})
 }

@@ -107,7 +107,7 @@ func (s *Server) user(w http.ResponseWriter, r *http.Request) {
 		e = s.store.DeleteUser(u.ID)
 		if e == nil {
 			s.recordUserActivity(r, old.ID, old.Username, "admin", "delete", fmt.Sprintf("deleted account (total used %s)", notify.FormatBytes(old.TrafficUsed)))
-			go s.syncUser(old, model.User{}, true, epoch)
+			s.goBackground(func() { s.syncUser(old, model.User{}, true, epoch) })
 		}
 		result(w, ok, e)
 		return
@@ -128,7 +128,7 @@ func (s *Server) user(w http.ResponseWriter, r *http.Request) {
 		}
 		if e == nil {
 			s.recordUserActivity(r, u.ID, u.Username, "admin", "reset_credentials", "connection credentials (UUID/password) rotated")
-			go s.syncUser(old, u, true, epoch)
+			s.goBackground(func() { s.syncUser(old, u, true, epoch) })
 		}
 		result(w, u, e)
 		return
@@ -194,7 +194,8 @@ func (s *Server) user(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().Unix()
 	identityChanged := old.Username != u.Username || old.UUID != u.UUID || old.Password != u.Password
 	if old.ID == 0 || identityChanged || old.Status(now) != u.Status(now) || !reflect.DeepEqual(old.Policy, u.Policy) {
-		go s.syncUser(old, u, u.Status(now) != "active" || identityChanged, epoch)
+		kick := u.Status(now) != "active" || identityChanged
+		s.goBackground(func() { s.syncUser(old, u, kick, epoch) })
 	}
 	reply(w, code, u)
 }
@@ -298,7 +299,7 @@ func (s *Server) batchUsers(w http.ResponseWriter, r *http.Request) {
 	s.gate.Unlock()
 
 	if len(changes) > 0 {
-		go s.syncUsersBatch(changes, epoch)
+		s.goBackground(func() { s.syncUsersBatch(changes, epoch) })
 	}
 	reply(w, http.StatusOK, map[string][]int64{"succeeded": succeeded, "failed": failed})
 }

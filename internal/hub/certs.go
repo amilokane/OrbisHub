@@ -8,6 +8,7 @@ import (
 	"github.com/orbishub/orbishub/internal/acme"
 	"github.com/orbishub/orbishub/internal/db"
 	"github.com/orbishub/orbishub/internal/model"
+	"log"
 	"maps"
 	"net/http"
 	"net/netip"
@@ -96,7 +97,7 @@ func (s *Server) renewCertificate(ctx context.Context, epoch uint64, c *model.Ce
 	}
 	refs, e := s.store.ListNodesUsingCertificate(c.ID)
 	if e == nil {
-		go s.pushRefs(refs)
+		s.goBackground(func() { s.pushRefs(refs) })
 	}
 	if e == nil {
 		*c, e = s.store.GetCertificate(c.ID)
@@ -159,7 +160,7 @@ func (s *Server) certificate(w http.ResponseWriter, r *http.Request) {
 			e = s.store.DeleteCertificate(c.ID)
 		}
 		if e == nil {
-			go s.pushRefs(refs)
+			s.goBackground(func() { s.pushRefs(refs) })
 			s.syncEntries(dependents)
 		}
 		result(w, ok, e)
@@ -174,7 +175,7 @@ func (s *Server) certificate(w http.ResponseWriter, r *http.Request) {
 			if errors.Is(e, errCertificateRestore) || ctx.Err() != nil {
 				certificateError(w, e)
 			} else {
-				fail(w, 502, "renewal failed")
+				fail(w, 502, "renewal failed: "+renewalReason(c, e))
 			}
 			return
 		}
@@ -257,7 +258,9 @@ func (s *Server) certificate(w http.ResponseWriter, r *http.Request) {
 			} else if material.Provider == "manual" {
 				fail(w, 400, e.Error())
 			} else {
-				fail(w, 400, "certificate issuance or validation failed")
+				reason := renewalReason(material, e)
+				log.Printf("certificate %q issuance failed: %s", material.Domain, reason)
+				fail(w, 400, "certificate issuance failed: "+reason)
 			}
 			return
 		}

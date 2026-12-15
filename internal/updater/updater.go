@@ -36,11 +36,12 @@ type ReleaseInfo struct {
 }
 
 var (
-	restartFlag atomic.Bool
-	cacheMu     sync.Mutex
-	cachedInfo  *ReleaseInfo
-	cachedAt    time.Time
-	cachedProxy string
+	restartFlag        atomic.Bool
+	cacheMu            sync.Mutex
+	cachedInfo         *ReleaseInfo
+	cachedAt           time.Time
+	cachedProxy        string
+	defaultUpdaterHTTP = newSafeClient()
 )
 
 func RequestRestart()     { restartFlag.Store(true) }
@@ -108,7 +109,7 @@ func parseSemver(v string) [3]int {
 	return out
 }
 
-func safeClient() *http.Client {
+func newSafeClient() *http.Client {
 	c := notify.SafeHTTPClient()
 	c.Timeout = 90 * time.Second
 	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
@@ -121,6 +122,10 @@ func safeClient() *http.Client {
 		return nil
 	}
 	return c
+}
+
+func safeClient() *http.Client {
+	return defaultUpdaterHTTP
 }
 
 // FetchLatestRelease fetches the latest GitHub release metadata with a 5-minute cache.

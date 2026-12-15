@@ -146,6 +146,10 @@ func (c *AccessLogCollector) ObserveLine(kind, line string) {
 }
 
 func (c *AccessLogCollector) observeXray(line string) {
+	// Zero-allocation fast-path reject for non-access log lines.
+	if !strings.Contains(line, "email:") || !strings.Contains(line, "from ") {
+		return
+	}
 	m := xrayAccessRe.FindStringSubmatch(line)
 	if m == nil {
 		return
@@ -203,6 +207,11 @@ func (c *AccessLogCollector) observeXray(line string) {
 }
 
 func (c *AccessLogCollector) observeSingbox(line string) {
+	// Zero-allocation fast-path reject for DNS, TLS, keepalive and other non-connection info lines.
+	if !strings.Contains(line, "] ") ||
+		(!strings.Contains(line, "inbound/") && !strings.Contains(line, "outbound/") && !strings.Contains(line, "router:")) {
+		return
+	}
 	pm := singConnPrefixRe.FindStringSubmatch(line)
 	if pm == nil {
 		return
@@ -210,7 +219,11 @@ func (c *AccessLogCollector) observeSingbox(line string) {
 	connID, body := pm[1], pm[2]
 	now := c.now()
 
-	if im := singInboundRe.FindStringSubmatch(body); im != nil {
+	if strings.HasPrefix(body, "inbound/") {
+		im := singInboundRe.FindStringSubmatch(body)
+		if im == nil {
+			return
+		}
 		proto, tag, userLabel, packetWord, dir, addrRaw := im[1], im[2], im[3], im[4], im[5], im[6]
 		if tag == "api-in" {
 			return
@@ -252,7 +265,11 @@ func (c *AccessLogCollector) observeSingbox(line string) {
 		return
 	}
 
-	if om := singOutboundRe.FindStringSubmatch(body); om != nil {
+	if strings.HasPrefix(body, "outbound/") {
+		om := singOutboundRe.FindStringSubmatch(body)
+		if om == nil {
+			return
+		}
 		outTag, userLabel, destRaw := om[2], om[3], om[4]
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -285,7 +302,11 @@ func (c *AccessLogCollector) observeSingbox(line string) {
 		return
 	}
 
-	if rm := singRouterRe.FindStringSubmatch(body); rm != nil {
+	if strings.HasPrefix(body, "router:") {
+		rm := singRouterRe.FindStringSubmatch(body)
+		if rm == nil {
+			return
+		}
 		outTag := rm[1]
 		if outTag == "" {
 			outTag = "reject"

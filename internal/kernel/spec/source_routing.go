@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 
@@ -43,12 +44,46 @@ func IsMainlandIP(addr netip.Addr) (bool, error) {
 	return mainland.Contains(addr.Unmap()), nil
 }
 
+var defaultMainlandRejectCIDRs = sync.OnceValues(func() ([]string, error) {
+	mainland, err := mainlandSources()
+	if err != nil {
+		return nil, err
+	}
+	var allowed netipx.IPSetBuilder
+	allowed.AddPrefix(netip.MustParsePrefix("127.0.0.0/8"))
+	allowed.Add(netip.IPv6Loopback())
+	allowedSet, err := allowed.IPSet()
+	if err != nil {
+		return nil, err
+	}
+	var set netipx.IPSetBuilder
+	set.AddSet(mainland)
+	set.RemoveSet(allowedSet)
+	match, err := set.IPSet()
+	if err != nil {
+		return nil, err
+	}
+	prefixes := match.Prefixes()
+	out := make([]string, len(prefixes))
+	for i, p := range prefixes {
+		out[i] = p.String()
+	}
+	return out, nil
+})
+
 // SourceRejectRule returns a source matcher for a reject action. Exceptions fall
 // through to subsequent destination, relay and unlock rules.
 func (ctx RenderContext) SourceRejectRule(kind string) (cidrs []string, invert bool, err error) {
 	routing := ctx.RoutingConfig()
 	if !routing.RelayWhitelistOnly && !routing.BlockCNInbound {
 		return nil, false, nil
+	}
+	if !routing.RelayWhitelistOnly && len(routing.AllowedSourceCIDRs) == 0 && len(ctx.AllowedSourceCIDRs) == 0 {
+		base, err := defaultMainlandRejectCIDRs()
+		if err != nil {
+			return nil, false, err
+		}
+		return slices.Clone(base), false, nil
 	}
 	var set netipx.IPSetBuilder
 	set.AddPrefix(netip.MustParsePrefix("127.0.0.0/8"))

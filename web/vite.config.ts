@@ -30,24 +30,6 @@ export default defineConfig({
           const pkg = name[0].startsWith("@")
             ? name.slice(0, 2).join("/")
             : name[0];
-          if (pkg === "recharts") return "vendor-recharts";
-          if (
-            pkg.startsWith("d3-") ||
-            ["victory-vendor", "internmap"].includes(pkg)
-          )
-            return "vendor-d3";
-          if (
-            [
-              "@reduxjs/toolkit",
-              "immer",
-              "react-redux",
-              "redux",
-              "redux-thunk",
-              "reselect",
-              "es-toolkit",
-            ].includes(pkg)
-          )
-            return "vendor-chart-utils";
           if (
             [
               "react",

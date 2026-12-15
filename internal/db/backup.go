@@ -101,7 +101,7 @@ func (d *BackupData) Counts() map[string]int {
 	return counts
 }
 func (s *Store) ExportBackup(ctx context.Context) (*Backup, error) {
-	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.Reader().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
@@ -517,7 +517,11 @@ func (s *Store) RestoreBackup(ctx context.Context, b *Backup, connectedTokens ..
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.clearAdminCache()
+	return nil
 }
 func restoreRows(ctx context.Context, tx *sql.Tx, table backupTable) error {
 	cols := strings.Split(table.columns, ",")

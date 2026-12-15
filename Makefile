@@ -8,7 +8,7 @@ VERSION_FLAG := $(if $(VERSION),-X $(VERSION_PKG).Version=$(VERSION))
 
 .PHONY: build web test lint clean
 build: web
-	go build -ldflags "$(VERSION_FLAG) -X $(VERSION_PKG).Commit=$(COMMIT) -X $(VERSION_PKG).BuildTime=$(BUILD_TIME)" -o bin/orbishub$(EXE) ./cmd/orbishub
+	go build -trimpath -ldflags "-s -w $(VERSION_FLAG) -X $(VERSION_PKG).Commit=$(COMMIT) -X $(VERSION_PKG).BuildTime=$(BUILD_TIME)" -o bin/orbishub$(EXE) ./cmd/orbishub
 
 web:
 	pnpm --dir web install --frozen-lockfile

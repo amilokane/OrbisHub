@@ -1,6 +1,7 @@
 package sub
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -20,6 +22,69 @@ import (
 )
 
 type obj = map[string]any
+
+type templateCacheKey struct {
+	format string
+	sum    [32]byte
+}
+
+var (
+	tmplCacheMu sync.RWMutex
+	tmplCache   = make(map[templateCacheKey]obj)
+)
+
+func deepCloneValue(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			out[k] = deepCloneValue(val)
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i, val := range x {
+			out[i] = deepCloneValue(val)
+		}
+		return out
+	case []string:
+		out := make([]string, len(x))
+		copy(out, x)
+		return out
+	default:
+		return v
+	}
+}
+
+func parseCachedTemplate(format, tmpl string) (obj, error) {
+	key := templateCacheKey{format: format, sum: sha256.Sum256([]byte(tmpl))}
+	tmplCacheMu.RLock()
+	cached, ok := tmplCache[key]
+	tmplCacheMu.RUnlock()
+	if ok {
+		return deepCloneValue(cached).(obj), nil
+	}
+	var parsed obj
+	var err error
+	switch format {
+	case "mihomo":
+		err = yaml.Unmarshal([]byte(tmpl), &parsed)
+	case "singbox":
+		err = json.Unmarshal([]byte(tmpl), &parsed)
+	default:
+		return nil, errors.New("invalid format")
+	}
+	if err != nil || parsed == nil {
+		return nil, fmt.Errorf("invalid %s template", format)
+	}
+	tmplCacheMu.Lock()
+	if len(tmplCache) >= 32 {
+		clear(tmplCache)
+	}
+	tmplCache[key] = parsed
+	tmplCacheMu.Unlock()
+	return deepCloneValue(parsed).(obj), nil
+}
 
 func ValidateTemplate(format, content string) error {
 	var config obj
@@ -435,8 +500,12 @@ func RenderWithCount(format string, eps []Endpoint, tmpl string) ([]byte, int, e
 		cfg["mode"] = "rule"
 		cfg["rules"] = []string{"MATCH,PROXY"}
 		if tmpl != "" {
-			if err := yaml.Unmarshal([]byte(tmpl), &cfg); err != nil || cfg == nil {
-				return nil, 0, errors.New("invalid mihomo template")
+			parsed, err := parseCachedTemplate("mihomo", tmpl)
+			if err != nil {
+				return nil, 0, err
+			}
+			for k, v := range parsed {
+				cfg[k] = v
 			}
 		}
 		cfg["proxies"] = nodes
@@ -454,8 +523,12 @@ func RenderWithCount(format string, eps []Endpoint, tmpl string) ([]byte, int, e
 	cfg["inbounds"] = []obj{{"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 2080}}
 	cfg["route"] = obj{"final": "PROXY"}
 	if tmpl != "" {
-		if err := json.Unmarshal([]byte(tmpl), &cfg); err != nil || cfg == nil {
-			return nil, 0, errors.New("invalid singbox template")
+		parsed, err := parseCachedTemplate("singbox", tmpl)
+		if err != nil {
+			return nil, 0, err
+		}
+		for k, v := range parsed {
+			cfg[k] = v
 		}
 	}
 	out := []obj{

@@ -377,7 +377,7 @@ func sanitizeSettings(m model.SystemSettings) model.SystemSettings {
 
 func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "GET" {
-		m, e := s.store.GetAll()
+		m, e := s.cachedSettings()
 		if e == nil {
 			m = sanitizeSettings(m)
 		}
@@ -509,6 +509,7 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 	}
 	m, e = s.store.GetAll()
 	if e == nil {
+		s.setSettingsCache(m)
 		m = sanitizeSettings(m)
 	}
 	result(w, m, e)

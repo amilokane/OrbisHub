@@ -259,7 +259,7 @@ func (s *Server) handleTelegramCommand(ctx context.Context, settings model.Syste
 		if err != nil {
 			return "❌ 备份失败：" + html.EscapeString(err.Error())
 		}
-		if !settings.BackupSchedule.TargetTelegram {
+		if !settings.BackupSchedule.TargetTelegram && settings.Telegram.Enabled && strings.TrimSpace(settings.Telegram.BotToken) != "" && strings.TrimSpace(settings.Telegram.ChatID) != "" {
 			// Always deliver directly when explicitly requested via /backup command.
 			data, name, _, berr := s.buildBackupPayload(ctx, settings.BackupSchedule.Passphrase)
 			if berr == nil {

@@ -460,12 +460,18 @@ func TestPortForwardRelayFailoverAndProbe(t *testing.T) {
 	go func() { defer close(done); _ = ag.Run(ctx) }()
 	defer func() { cancel(); <-done }()
 
+	agentReady := func() bool {
+		f.srv.WS.mu.Lock()
+		defer f.srv.WS.mu.Unlock()
+		q := f.srv.WS.peers[entryNode.ID]
+		return q != nil && q.hello && !q.stopping
+	}
 	deadline := time.Now().Add(4 * time.Second)
-	for !f.srv.WS.online(entryNode.ID) && time.Now().Before(deadline) {
+	for !agentReady() && time.Now().Before(deadline) {
 		time.Sleep(25 * time.Millisecond)
 	}
-	if !f.srv.WS.online(entryNode.ID) {
-		t.Fatal("mock agent failed to come online")
+	if !agentReady() {
+		t.Fatal("mock agent failed to complete hello handshake")
 	}
 	var probeRes struct {
 		OK         bool    `json:"ok"`

@@ -1,303 +1,351 @@
 .hostRouting {
   display: grid;
   margin: 0;
-  gap: 14px;
+  gap: var(--space-3, 12px);
   min-width: 0;
 }
-.card.routingPanel {
-  min-width: 0;
-  padding: 0;
-}
-.card.routingPanel > form {
-  margin: 0;
-  gap: 0;
-}
-.routingPanelHead,
-.routingGroup,
-.routingEditor,
-.routingPanelBody,
-.routingPanelFooter,
-.routingFooter {
-  padding-inline: clamp(14px, 2.5vw, 24px);
-}
-.routingPanelHead {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 11px 14px;
-  padding-block: 16px;
-}
-.routingPanelHead > .routingToggleCopy {
-  flex: 1 1 220px;
-}
-.routingPanelActions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-  flex: none;
-  margin-inline-start: auto;
-}
-.routingPanelActions .switch {
-  margin-inline-start: 0;
-}
-.routingPanelBody {
+
+.routingTopGrid {
   display: grid;
-  gap: 14px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3, 12px);
+  align-items: start;
   min-width: 0;
-  padding-block: 16px;
-  border-top: 1px solid var(--border);
 }
-.routingPanelFooter {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding-block: 12px;
-  border-top: 1px solid var(--border);
-  background: color-mix(in oklch, var(--foreground) 1.8%, var(--card));
-  border-radius: 0 0 11px 11px;
+
+@container (min-width: 960px) {
+  .routingTopGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
-.routingPanelIcon {
-  display: grid;
-  flex: none;
-  width: 34px;
-  height: 34px;
-  place-items: center;
-  border: 1px solid var(--border);
-  border-radius: 9px;
-  color: color-mix(in oklch, var(--foreground) 75%, var(--card));
-  background: color-mix(in oklch, var(--muted) 70%, var(--card));
-}
-.routingPanelHead h2,
-.routingPanelHead label {
-  margin: 0;
-  font: 650 15px / 1.4 var(--font-sans);
-  letter-spacing: -.015em;
-}
-.routingPanelHead label {
-  cursor: pointer;
-}
-.routingPanelHead > .switch {
-  flex: none;
-  margin-inline-start: auto;
-}
+
 .routingGroup,
 .routingEditor {
   min-width: 0;
-  border-top: 1px solid var(--border);
+  padding-inline: var(--space-4, 16px);
 }
+
 .routingToggle {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  padding-block: 12px;
+  gap: var(--space-4, 16px);
+  padding-block: var(--space-3, 12px);
   cursor: pointer;
 }
+
 .routingToggle + .routingToggle {
   border-top: 1px solid var(--border);
 }
+
 .routingGroup > .routingField {
-  padding-block: 12px 16px;
+  padding-block: var(--space-3, 12px) var(--space-4, 16px);
   border-top: 1px solid var(--border);
 }
+
 .routingGroup > .routingField:first-child {
   border-top: none;
 }
+
 .routingToggleCopy {
   display: grid;
   min-width: 0;
-  gap: 3px;
+  gap: 2px;
   overflow-wrap: anywhere;
 }
+
+.routingToggleCopy strong {
+  font-size: 13px;
+  font-weight: 580;
+}
+
 .routingToggleCopy small {
   font-size: 12px;
   font-weight: 400;
 }
+
 .routingToggle .switch {
   flex: none;
 }
+
 .routingEditor,
 .routingEditorBlock,
 .routingFields,
 .routingField,
-.routingPasteBody {
+.routingPasteBody,
+.ddnsFieldset,
+.extraUnlockList,
+.extraUnlockBody {
   display: grid;
   min-width: 0;
 }
-.routingEditor {
-  gap: 18px;
-  padding-block: 18px;
+
+.ddnsFieldset {
+  gap: var(--space-3, 12px);
 }
+
+.routingEditor {
+  gap: var(--space-4, 16px);
+  padding-block: var(--space-4, 16px);
+}
+
 .routingEditorBlock {
-  gap: 14px;
-  padding-top: 16px;
+  gap: var(--space-3, 12px);
+  padding-top: var(--space-4, 16px);
   border-top: 1px solid var(--border);
 }
+
 .routingEditorBlock h3 {
   margin: 0;
-  font-size: 14px;
+  font-size: 13.5px;
 }
+
 .routingFields {
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px 20px;
+  gap: var(--space-3, 12px) var(--space-4, 16px);
 }
+
 .routingFields3 {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 14px 18px;
+  gap: var(--space-3, 12px) var(--space-4, 16px);
   min-width: 0;
 }
+
 .unlockEmpty {
   margin: 0;
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--muted-foreground);
 }
-.unlockMetaRow {
+
+/* Unlock summary bar inside Network -> Unlock card */
+.unlockSummaryBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2, 8px) var(--space-3, 12px);
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 9px);
+  background: color-mix(in oklch, var(--muted) 36%, var(--card));
+}
+
+.unlockSummaryCopy {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 10px;
-}
-.unlockIpGrid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-}
-.unlockIpBox {
-  display: grid;
-  gap: 5px;
-  padding: 12px 14px;
-  border-radius: 9px;
-  border: 1px solid var(--border);
-  background: color-mix(in oklch, var(--foreground) 2%, var(--card));
+  gap: 6px 8px;
   min-width: 0;
+  flex: 1 1 240px;
 }
-.unlockIpHead {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+
+.unlockSummaryRegion {
+  font-family: var(--font-mono);
   font-size: 12px;
 }
-.unlockIpAddr {
-  font: 600 13px / 1.45 var(--font-mono);
-  overflow-wrap: anywhere;
-}
-.unlockSvcGrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
-  gap: 10px;
-}
-.unlockSvcCard {
-  display: grid;
-  gap: 6px;
-  padding: 10px 12px;
-  border-radius: 9px;
-  border: 1px solid var(--border);
-  background: color-mix(in oklch, var(--foreground) 1.8%, var(--card));
-}
-.unlockSvcTop,
-.unlockSvcMeta {
-  display: flex;
+
+.unlockSummaryServices {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 5px;
 }
-.unlockSvcTop strong {
-  font-size: 13px;
-  font-weight: 580;
+
+.unlockSummaryChip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 550;
+  background: color-mix(in oklch, var(--success) 12%, var(--card));
+  color: color-mix(in oklch, var(--success) 75%, var(--foreground));
 }
+
+.unlockSummaryChip.is-originals {
+  background: color-mix(in oklch, var(--warning) 14%, var(--card));
+  color: color-mix(in oklch, var(--warning) 75%, var(--foreground));
+}
+
+.unlockSummaryHint {
+  flex-basis: 100%;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+
+/* DDNS status bar */
 .ddnsStatusBar {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px 10px;
-  padding: 10px 12px;
-  border-radius: 8px;
+  gap: var(--space-2, 8px) 10px;
+  padding: 9px 12px;
+  border-radius: var(--radius-md, 9px);
   border: 1px solid var(--border);
   background: color-mix(in oklch, var(--foreground) 2.5%, transparent);
 }
-.extraUnlockItem {
-  display: grid;
-  gap: 12px;
-  padding: 14px 16px;
-  border-radius: 10px;
-  border: 1px solid var(--border);
-  background: color-mix(in oklch, var(--foreground) 1.6%, var(--card));
+
+/* Collapsible Extra Unlocks list */
+.extraUnlockList {
+  gap: var(--space-2, 8px);
 }
-.extraUnlockHead {
+
+.extraUnlockItem {
+  border-radius: var(--radius-md, 9px);
+  border: 1px solid var(--border);
+  background: color-mix(in oklch, var(--foreground) 1.5%, var(--card));
+  overflow: hidden;
+  transition: opacity 140ms ease;
+}
+
+.extraUnlockItem.isMuted {
+  opacity: 0.72;
+}
+
+.extraUnlockSummaryRow {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
+  gap: var(--space-2, 8px);
+  padding: 8px 12px;
 }
+
+.extraUnlockToggle {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 2px 0;
+  text-align: start;
+  color: var(--foreground);
+}
+
+.extraUnlockToggle svg {
+  flex: none;
+  color: var(--muted-foreground);
+  transition: transform 140ms ease;
+}
+
+.extraUnlockToggle svg.isExpanded {
+  transform: rotate(90deg);
+}
+
+.extraUnlockTitle {
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.extraUnlockRuleMeta {
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+
+.extraUnlockRowActions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2, 8px);
+  flex: none;
+}
+
+.extraUnlockBody {
+  gap: var(--space-3, 12px);
+  padding: var(--space-3, 12px) var(--space-4, 16px) var(--space-4, 16px);
+  border-top: 1px solid var(--border);
+  background: var(--card);
+}
+
+.extraUnlockNameRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2, 8px) var(--space-3, 12px);
+}
+
+.extraUnlockNameInput {
+  flex: 1 1 180px;
+  max-width: 240px;
+}
+
 .routingField {
   align-content: start;
   gap: 6px;
 }
+
 .routingField > .segmented {
   justify-self: start;
   max-width: 100%;
   flex-wrap: wrap;
 }
+
 .routingField > .segmented button {
   white-space: normal;
 }
+
 .routingLabel,
 .routingPresets legend {
   font-size: 13px;
   font-weight: 600;
 }
+
 .hostRouting textarea {
   width: 100%;
   min-width: 0;
   padding: 8px 11px;
   border: 1px solid var(--border);
-  border-radius: 7px;
+  border-radius: var(--radius-sm, 6px);
   background: var(--card);
   color: var(--foreground);
   resize: vertical;
   font: 13px / 1.55 var(--font-mono);
 }
+
 .hostRouting [aria-invalid="true"] {
   border-color: var(--destructive);
 }
+
 .hostRouting [role="alert"] {
   color: var(--destructive);
   font-size: 12px;
   overflow-wrap: anywhere;
 }
+
 .routingSecret {
   position: relative;
   display: flex;
   align-items: center;
 }
+
 .routingSecret input {
   width: 100%;
   padding-inline-end: 36px;
 }
+
 .routingSecret .iconBtn {
   position: absolute;
   inset-inline-end: 3px;
   color: var(--muted-foreground);
 }
+
 .routingPaste {
   border: 1px solid var(--border);
-  border-radius: 9px;
+  border-radius: var(--radius-md, 9px);
   background: color-mix(in oklch, var(--muted) 46%, var(--card));
 }
+
 .routingPasteBar {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 14px;
+  gap: 6px 10px;
   align-items: center;
-  justify-content: space-between;
   padding: 6px 10px;
 }
+
 .routingPasteTrigger {
   display: inline-flex;
   align-items: center;
@@ -307,33 +355,41 @@
   font-size: 13px;
   font-weight: 550;
 }
+
 .routingPasteTrigger svg {
   flex: none;
   color: var(--muted-foreground);
 }
+
 .routingPasteTrigger[aria-expanded="true"] svg {
   transform: rotate(90deg);
 }
+
 .routingPasteBody {
-  gap: 8px;
+  gap: var(--space-2, 8px);
   padding: 10px;
   border-top: 1px solid var(--border);
 }
+
 .routingPasteBody[hidden] {
   display: none;
 }
+
 .routingPasteBody button {
   justify-self: start;
 }
+
 .routingPresets {
   display: flex;
   flex-wrap: wrap;
   gap: 7px;
   min-width: 0;
 }
+
 .routingPresets legend {
   margin-block-end: 7px;
 }
+
 .routingPresets label {
   display: inline-flex;
   align-items: center;
@@ -346,11 +402,13 @@
   font-size: 12px;
   cursor: pointer;
 }
+
 .routingPresets label:has(:checked) {
   border-color: color-mix(in oklch, var(--info) 48%, var(--border));
   background: color-mix(in oklch, var(--info) 8%, var(--card));
   color: var(--foreground);
 }
+
 .routingPresets input {
   flex: none;
   width: 13px;
@@ -359,43 +417,10 @@
   padding: 0;
   accent-color: var(--info);
 }
-.routingFooter {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding-block: 12px;
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  box-shadow: var(--shadow-card);
-}
-.routingDirty {
-  margin-inline-end: auto;
-  font-size: 12px;
-  color: var(--muted-foreground);
-}
-.routingFooter .subtle:disabled {
-  cursor: default;
-}
-.routingDirty::before {
-  display: inline-block;
-  content: "";
-  width: 6px;
-  height: 6px;
-  margin-inline-end: 7px;
-  border-radius: 50%;
-  background: var(--warning);
-  vertical-align: .1em;
-}
+
 @media (max-width: 680px) {
   .routingFields,
-  .routingFields3,
-  .unlockIpGrid {
+  .routingFields3 {
     grid-template-columns: minmax(0, 1fr);
-  }
-  .routingDirty {
-    flex-basis: 100%;
   }
 }

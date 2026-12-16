@@ -1,7 +1,8 @@
 import { useMutation } from "@tanstack/react-query";
 import {
   ChartNoAxesCombined,
-  Radio,
+  ChevronRight,
+  Gauge,
   RefreshCw,
   Route,
   Settings2,
@@ -17,6 +18,8 @@ import {
   api,
   client,
 } from "../../api";
+import { SectionCard } from "../../components/common";
+import { ActionMenu } from "../../components/common/ManagementTools";
 import { Badge, Button, Dialog, Skeleton } from "../../components/ui";
 import RouteModal, { RouteTag, V6RouteTag } from "../latency/RouteModal";
 import {
@@ -31,17 +34,21 @@ import "../latency/latency.css";
 
 const LatencyTrendModal = lazy(() => import("../latency/LatencyTrendModal"));
 
-export function HostLatencyStrip({
+export function HostLatencyCard({
   node,
   targets,
+  targetsReady,
   onConfigure,
 }: {
   node: Node;
   targets: LatencyTarget[];
+  targetsReady: boolean;
   onConfigure: () => void;
 }) {
   const { t, i18n } = useTranslation();
-  const [modal, setModal] = useState<"trend" | "route" | null>(null);
+  const [modal, setModal] = useState<
+    { kind: "route" } | { kind: "trend"; target: string | null } | null
+  >(null);
   const active = effectiveTargets(node, targets);
   const results = new Map(
     currentLatencyPoints(node, active).map((point) => [point.name, point]),
@@ -57,71 +64,140 @@ export function HostLatencyStrip({
     },
     onError: () => toast.error(t("latencyUI.probeError")),
   });
+
   return (
-    <section className="hostLatencyStrip" aria-label={t("hostDetail.latency")}>
-      <div className="detailLatencyReadings">
-        <div className="detailLatencyHeading">
-          <h2>
-            <Radio size={15} aria-hidden="true" />
-            {t("hostDetail.latency")}
-          </h2>
-          {lastProbe && results.size > 0 && (
-            <time
-              dateTime={lastProbe.toISOString()}
-              title={lastProbe.toLocaleString(i18n.language)}
+    <>
+      <SectionCard
+        compact
+        icon={<Gauge size={16} />}
+        title={t("hostDetail.latency")}
+        className="overviewLatencyCard"
+        actions={
+          <>
+            <Button
+              className="sm subtle"
+              disabled={probe.isPending || !node.online || !active.length}
+              onClick={() => probe.mutate()}
             >
-              {t("latencyUI.lastProbe", {
-                time: lastProbe.toLocaleTimeString(i18n.language, {
-                  hour: "2-digit",
-                  minute: "2-digit",
-                }),
-              })}
-            </time>
-          )}
-        </div>
+              <RefreshCw
+                size={13}
+                aria-hidden="true"
+                className={probe.isPending ? "latencySpin" : undefined}
+              />
+              {t(probe.isPending ? "latencyUI.probing" : "latencyUI.probe")}
+            </Button>
+            <ActionMenu
+              aria-label={t("hostDetail.overview.moreActions")}
+              groups={[
+                [
+                  {
+                    id: "trend",
+                    label: t("hostDetail.overview.viewTrend"),
+                    icon: <ChartNoAxesCombined size={14} />,
+                    onSelect: () => setModal({ kind: "trend", target: null }),
+                  },
+                  {
+                    id: "route",
+                    label: t("latencyUI.route.title"),
+                    icon: <Route size={14} />,
+                    onSelect: () => setModal({ kind: "route" }),
+                  },
+                  {
+                    id: "targets",
+                    label: t("hostDetail.targets"),
+                    icon: <Settings2 size={14} />,
+                    disabled: !targetsReady,
+                    onSelect: onConfigure,
+                  },
+                ],
+              ]}
+            />
+          </>
+        }
+      >
         {active.length > 0 ? (
-          <ul className="detailLatencyPoints">
-            {active.map((target) => {
-              const point = results.get(target.name);
-              const name = targetDisplayName(target.name, t);
-              const value = point
-                ? resultText(t, point)
-                : t(
-                    node.online ? "latencyUI.pending" : "latencyUI.unavailable",
-                  );
-              const loss =
-                point &&
-                t("latencyUI.loss", {
-                  value: point.loss_pct.toLocaleString(i18n.language),
+          <>
+            <ul className="overviewLatencyList tabular-nums">
+              {active.map((target) => {
+                const point = results.get(target.name);
+                const name = targetDisplayName(target.name, t);
+                const value = point
+                  ? resultText(t, point)
+                  : t(
+                      node.online
+                        ? "latencyUI.pending"
+                        : "latencyUI.unavailable",
+                    );
+                const loss =
+                  point &&
+                  t("latencyUI.loss", {
+                    value: point.loss_pct.toLocaleString(i18n.language),
+                  });
+                const address = t("latencyUI.address", {
+                  host: target.host.includes(":")
+                    ? `[${target.host}]`
+                    : target.host,
+                  port: target.port,
                 });
-              const address = t("latencyUI.address", {
-                host: target.host.includes(":")
-                  ? `[${target.host}]`
-                  : target.host,
-                port: target.port,
-              });
-              return (
-                <li
-                  key={target.name}
-                  title={[name, address, value, loss, point?.error]
-                    .filter(Boolean)
-                    .join(" · ")}
-                >
-                  <span className="detailTargetName">{name}</span>
-                  <strong data-latency={point ? severity(point) : undefined}>
-                    {value}
-                  </strong>
-                  {point && point.loss_pct > 0 && (
-                    <Badge className={point.ok ? "warning" : "issue"}>
-                      {loss}
-                    </Badge>
-                  )}
-                  <RouteTag short route={point?.route} />
-                  <V6RouteTag route={point?.route} routeV6={point?.route_v6} />
-                </li>
-              );
-            })}
-          </ul>
+                return (
+                  <li key={target.name}>
+                    <button
+                      type="button"
+                      className="overviewLatencyRow"
+                      aria-label={t("hostDetail.overview.clickTargetTrend", {
+                        name,
+                      })}
+                      title={[name, address, value, loss, point?.error]
+                        .filter(Boolean)
+                        .join(" · ")}
+                      onClick={() =>
+                        setModal({ kind: "trend", target: target.name })
+                      }
+                    >
+                      <span className="overviewLatencyName">{name}</span>
+                      <span className="overviewLatencyRight">
+                        <strong
+                          className="overviewLatencyVal"
+                          data-latency={point ? severity(point) : undefined}
+                        >
+                          {value}
+                        </strong>
+                        {point && point.loss_pct > 0 && (
+                          <Badge className={point.ok ? "warning" : "issue"}>
+                            {loss}
+                          </Badge>
+                        )}
+                        <RouteTag short route={point?.route} />
+                        <V6RouteTag
+                          route={point?.route}
+                          routeV6={point?.route_v6}
+                        />
+                        <ChevronRight
+                          size={14}
+                          className="overviewLatencyChevron"
+                          aria-hidden="true"
+                        />
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+            {lastProbe && results.size > 0 && (
+              <time
+                className="overviewCardFootNote"
+                dateTime={lastProbe.toISOString()}
+                title={lastProbe.toLocaleString(i18n.language)}
+              >
+                {t("latencyUI.lastProbe", {
+                  time: lastProbe.toLocaleTimeString(i18n.language, {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  }),
+                })}
+              </time>
+            )}
+          </>
         ) : (
           <p className="detailLatencyEmpty">
             {t(
@@ -132,41 +208,16 @@ export function HostLatencyStrip({
             )}
           </p>
         )}
-      </div>
-      <div className="detailLatencyActions">
-        <Button
-          className="sm subtle"
-          disabled={probe.isPending || !node.online || !active.length}
-          onClick={() => probe.mutate()}
-        >
-          <RefreshCw
-            size={13}
-            aria-hidden="true"
-            className={probe.isPending ? "latencySpin" : undefined}
-          />
-          {t(probe.isPending ? "latencyUI.probing" : "latencyUI.probe")}
-        </Button>
-        <Button className="sm ghost" onClick={() => setModal("trend")}>
-          <ChartNoAxesCombined size={14} aria-hidden="true" />
-          {t("hostDetail.trend")}
-        </Button>
-        <Button className="sm ghost" onClick={() => setModal("route")}>
-          <Route size={14} aria-hidden="true" />
-          {t("latencyUI.actions.route")}
-        </Button>
-        <Button className="sm ghost" onClick={onConfigure}>
-          <Settings2 size={14} aria-hidden="true" />
-          {t("hostDetail.configure")}
-        </Button>
-      </div>
-      {modal === "route" && (
+      </SectionCard>
+
+      {modal?.kind === "route" && (
         <RouteModal
           node={node}
           hasTargets={active.length > 0}
           onClose={() => setModal(null)}
         />
       )}
-      {modal === "trend" && (
+      {modal?.kind === "trend" && (
         <Suspense
           fallback={
             <Dialog title={t("latencyUI.trend")} onClose={() => setModal(null)}>
@@ -174,9 +225,13 @@ export function HostLatencyStrip({
             </Dialog>
           }
         >
-          <LatencyTrendModal node={node} onClose={() => setModal(null)} />
+          <LatencyTrendModal
+            node={node}
+            initialTarget={modal.target}
+            onClose={() => setModal(null)}
+          />
         </Suspense>
       )}
-    </section>
+    </>
   );
 }

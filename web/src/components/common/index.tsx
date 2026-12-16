@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { copyText } from "../../clipboard";
 import { Badge, Button, Card } from "../ui";
 export { ConfirmDialog } from "./ConfirmDialog";
+export { SectionCard } from "./SectionCard";
 export { UnsavedBar } from "./UnsavedBar";
 export function Brand() {
   const { t } = useTranslation();

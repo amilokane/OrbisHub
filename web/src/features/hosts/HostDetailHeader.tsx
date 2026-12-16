@@ -1,12 +1,4 @@
-import {
-  Check,
-  Copy,
-  MapPin,
-  Pencil,
-  RotateCcw,
-  Terminal,
-  Trash2,
-} from "lucide-react";
+import { Check, Copy, Pencil, RotateCcw, Terminal, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -71,14 +63,14 @@ function CopyAddress({ address }: { address: string }) {
 
 export function HostDetailHeader({
   node,
-  targetsReady,
   onAction,
 }: {
   node: Node;
-  targetsReady: boolean;
   onAction: (action: HostAction) => void;
 }) {
   const { t, i18n } = useTranslation();
+  const visibleTags = (node.tags ?? []).slice(0, 2);
+  const extraTags = (node.tags ?? []).slice(2);
   return (
     <header className="hostDetailHeader">
       <div className="hostDetailIdentity">
@@ -87,11 +79,6 @@ export function HostDetailHeader({
           <StatusBadge online={node.online} />
           <HostRoleBadges node={node} />
           <HostPendingAction node={node} />
-          {node.tags?.map((tag) => (
-            <Badge className="detailTag" key={tag} title={tag}>
-              {tag}
-            </Badge>
-          ))}
         </div>
         <div className="detailMeta">
           {node.host && <CopyAddress key={node.host} address={node.host} />}
@@ -103,6 +90,25 @@ export function HostDetailHeader({
               })}
             </small>
           )}
+          {visibleTags.length > 0 && (
+            <span className="detailMetaTags">
+              {visibleTags.map((tag) => (
+                <Badge className="detailTag" key={tag} title={tag}>
+                  #{tag}
+                </Badge>
+              ))}
+              {extraTags.length > 0 && (
+                <small
+                  className="detailExtraTags"
+                  title={extraTags.join(t("management.separator"))}
+                >
+                  {t("hostDetail.overview.moreTags", {
+                    count: extraTags.length,
+                  })}
+                </small>
+              )}
+            </span>
+          )}
         </div>
         {node.remark && (
           <p className="detailRemark" title={node.remark}>
@@ -111,25 +117,18 @@ export function HostDetailHeader({
         )}
       </div>
       <div className="detailHeaderActions">
-        <Button className="primary" onClick={() => onAction("deploy")}>
-          <Terminal size={15} aria-hidden="true" />
+        <Button className="sm primary" onClick={() => onAction("deploy")}>
+          <Terminal size={14} aria-hidden="true" />
           {t("hostDetail.deploy")}
         </Button>
-        <Button onClick={() => onAction("edit")}>
-          <Pencil size={14} aria-hidden="true" />
+        <Button className="sm" onClick={() => onAction("edit")}>
+          <Pencil size={13} aria-hidden="true" />
           {t("edit")}
         </Button>
         <ActionMenu
           aria-label={t("hostsUI.more", { name: node.name })}
           groups={[
             [
-              {
-                id: "targets",
-                label: t("hostDetail.targets"),
-                icon: <MapPin size={15} />,
-                disabled: !targetsReady,
-                onSelect: () => onAction("targets"),
-              },
               {
                 id: "reset",
                 label: t("hostDetail.resetToken"),

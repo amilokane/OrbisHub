@@ -1,0 +1,99 @@
+.card.sectionCard {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 0;
+  border-radius: var(--radius-lg, 12px);
+}
+
+.card.sectionCard.isEmbedded {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.sectionCardHead {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2, 8px) var(--space-3, 12px);
+  padding: var(--space-4, 16px);
+  min-width: 0;
+}
+
+.sectionCard.isCompact .sectionCardHead {
+  padding: var(--space-3, 12px) var(--space-4, 16px);
+}
+
+.sectionCardIcon {
+  display: grid;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 9px);
+  color: color-mix(in oklch, var(--foreground) 75%, var(--card));
+  background: color-mix(in oklch, var(--muted) 70%, var(--card));
+}
+
+.sectionCard.isCompact .sectionCardIcon {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm, 6px);
+}
+
+.sectionCardTitleGroup {
+  display: grid;
+  flex: 1 1 180px;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sectionCardTitleGroup h2,
+.sectionCardTitleGroup h2 label {
+  margin: 0;
+  font: 620 14.5px / 1.35 var(--font-sans);
+  letter-spacing: -.015em;
+  color: var(--foreground);
+}
+
+.sectionCardTitleGroup h2 label {
+  cursor: pointer;
+}
+
+.sectionCardDesc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted-foreground);
+}
+
+.sectionCardActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2, 8px);
+  flex: none;
+  margin-inline-start: auto;
+}
+
+.sectionCardBody {
+  display: grid;
+  flex: 1;
+  align-content: start;
+  gap: var(--space-3, 12px);
+  min-width: 0;
+  padding: var(--space-4, 16px);
+  border-top: 1px solid var(--border);
+}
+
+.sectionCard.isCompact .sectionCardBody {
+  padding: var(--space-3, 12px) var(--space-4, 16px) var(--space-4, 16px);
+}
+
+.sectionCardBody.isFlush {
+  padding: 0;
+  gap: 0;
+}

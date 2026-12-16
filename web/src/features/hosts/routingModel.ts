@@ -219,7 +219,7 @@ function draftToUnlock(d: ExtraUnlockDraft): NodeUnlockConfig {
   return u;
 }
 
-type ValidationErrors = Partial<
+export type ValidationErrors = Partial<
   Record<keyof RoutingDraft, keyof typeof en.routingCard>
 >;
 

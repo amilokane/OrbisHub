@@ -71,9 +71,15 @@ function summarizeTarget({ points }: LatencyHistorySeries) {
 function TrendSummary({
   series,
   labels,
+  colorIndices,
+  selectedTarget,
+  onSelectTarget,
 }: {
   series: LatencyHistorySeries[];
   labels: string[];
+  colorIndices: number[];
+  selectedTarget: string | null;
+  onSelectTarget: (targetName: string | null) => void;
 }) {
   const { t, i18n } = useTranslation();
   const summary = useMemo(() => series.map(summarizeTarget), [series]);
@@ -100,27 +106,41 @@ function TrendSummary({
           </tr>
         </thead>
         <tbody>
-          {summary.map(({ average, peak, loss }, i) => (
-            <tr key={JSON.stringify([series[i].name, series[i].endpoint])}>
-              <th scope="row">
-                <span className="latencySummaryTarget">
-                  <LegendDot color={color(i)} />
-                  {labels[i]}
-                </span>
-              </th>
-              <td>{formatLatency(average)}</td>
-              <td>{formatLatency(peak)}</td>
-              <td
-                className={
-                  loss !== null && loss >= 5 ? "latencySummaryLoss" : undefined
-                }
+          {summary.map(({ average, peak, loss }, i) => {
+            const targetName = series[i].name;
+            const focused = selectedTarget === targetName;
+            return (
+              <tr
+                key={JSON.stringify([series[i].name, series[i].endpoint])}
+                className={focused ? "isFocused" : undefined}
               >
-                {loss === null
-                  ? t("hostsUI.unknown")
-                  : percent.format(loss / 100)}
-              </td>
-            </tr>
-          ))}
+                <th scope="row">
+                  <button
+                    type="button"
+                    className="latencySummaryTarget latencySummaryBtn"
+                    aria-pressed={focused}
+                    onClick={() => onSelectTarget(focused ? null : targetName)}
+                  >
+                    <LegendDot color={color(colorIndices[i])} />
+                    {labels[i]}
+                  </button>
+                </th>
+                <td>{formatLatency(average)}</td>
+                <td>{formatLatency(peak)}</td>
+                <td
+                  className={
+                    loss !== null && loss >= 5
+                      ? "latencySummaryLoss"
+                      : undefined
+                  }
+                >
+                  {loss === null
+                    ? t("hostsUI.unknown")
+                    : percent.format(loss / 100)}
+                </td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>
@@ -129,27 +149,79 @@ function TrendSummary({
 
 export default function LatencyTrendModal({
   node,
+  initialTarget = null,
   onClose,
-}: { node: Node; onClose: () => void }) {
+}: {
+  node: Node;
+  initialTarget?: string | null;
+  onClose: () => void;
+}) {
   const { t, i18n } = useTranslation();
   const [range, setRange] = useState<LatencyHistory["range"]>("24h");
+  const [selectedTarget, setSelectedTarget] = useState<string | null>(
+    initialTarget,
+  );
   const history = useQuery({
     queryKey: ["latencyHistory", node.id, range],
     queryFn: () =>
       api<LatencyHistory>(`nodes/${node.id}/latency/history?range=${range}`),
   });
-  const series = history.data?.series;
+  const allSeries = history.data?.series ?? [];
   const nameCounts = new Map<string, number>();
-  for (const { name } of series ?? []) {
+  for (const { name } of allSeries) {
     nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
   }
-  const labels = (series ?? []).map(({ name, endpoint }) => {
+  const allLabels = allSeries.map(({ name, endpoint }) => {
     const displayName = targetDisplayName(name, t);
     return nameCounts.get(name) === 1
       ? displayName
       : `${displayName} (${endpoint ?? t("hostsUI.unknown")})`;
   });
-  const data = useMemo(() => historyRows(series ?? []), [series]);
+  const distinctTargets = useMemo(() => {
+    const seen = new Set<string>();
+    const list: { name: string; label: string; colorIndex: number }[] = [];
+    allSeries.forEach((item, index) => {
+      if (seen.has(item.name)) return;
+      seen.add(item.name);
+      list.push({
+        name: item.name,
+        label: targetDisplayName(item.name, t),
+        colorIndex: index,
+      });
+    });
+    return list;
+  }, [allSeries, t]);
+
+  const effectiveTarget =
+    selectedTarget && distinctTargets.some((x) => x.name === selectedTarget)
+      ? selectedTarget
+      : null;
+
+  const visibleEntries = useMemo(() => {
+    return allSeries
+      .map((item, originalIndex) => ({
+        item,
+        label: allLabels[originalIndex],
+        originalIndex,
+      }))
+      .filter(
+        (entry) => !effectiveTarget || entry.item.name === effectiveTarget,
+      );
+  }, [allSeries, allLabels, effectiveTarget]);
+
+  const visibleSeries = useMemo(
+    () => visibleEntries.map((e) => e.item),
+    [visibleEntries],
+  );
+  const visibleLabels = useMemo(
+    () => visibleEntries.map((e) => e.label),
+    [visibleEntries],
+  );
+  const visibleColorIndices = useMemo(
+    () => visibleEntries.map((e) => e.originalIndex),
+    [visibleEntries],
+  );
+  const data = useMemo(() => historyRows(visibleSeries), [visibleSeries]);
   const date = new Intl.DateTimeFormat(i18n.language, {
     dateStyle: "short",
     timeStyle: "medium",
@@ -166,13 +238,13 @@ export default function LatencyTrendModal({
   );
   const lineSeries = useMemo(
     () =>
-      (series ?? []).map((target, i) => ({
-        key: JSON.stringify([target.name, target.endpoint]),
-        label: labels[i],
-        color: color(i),
-        dash: dashPatterns[Math.floor(i / 5)],
+      visibleEntries.map(({ item, label, originalIndex }) => ({
+        key: JSON.stringify([item.name, item.endpoint]),
+        label,
+        color: color(originalIndex),
+        dash: dashPatterns[Math.floor(originalIndex / 5)],
       })),
-    [series, labels],
+    [visibleEntries],
   );
   return (
     <Dialog title={t("latencyUI.trend")} onClose={onClose}>
@@ -194,11 +266,40 @@ export default function LatencyTrendModal({
             ))}
           </fieldset>
         </header>
+        {!history.isPending && !history.error && distinctTargets.length > 1 && (
+          <fieldset
+            className="latencyTargetPills"
+            aria-label={t("latencyUI.targetFilter")}
+          >
+            <button
+              type="button"
+              aria-pressed={effectiveTarget === null}
+              onClick={() => setSelectedTarget(null)}
+            >
+              {t("latencyUI.allTargets")}
+            </button>
+            {distinctTargets.map((target) => (
+              <button
+                key={target.name}
+                type="button"
+                aria-pressed={effectiveTarget === target.name}
+                onClick={() =>
+                  setSelectedTarget(
+                    effectiveTarget === target.name ? null : target.name,
+                  )
+                }
+              >
+                <LegendDot color={color(target.colorIndex)} />
+                {target.label}
+              </button>
+            ))}
+          </fieldset>
+        )}
         {history.error ? (
           <ErrorState error={history.error} retry={history.refetch} />
         ) : history.isPending ? (
           <Skeleton />
-        ) : !series || !data.length ? (
+        ) : !allSeries.length || !data.length ? (
           <p className="latencyTrendEmpty">{t("latencyUI.emptyHistory")}</p>
         ) : (
           <>
@@ -214,11 +315,11 @@ export default function LatencyTrendModal({
                 renderTooltip={(row) => (
                   <ChartTip
                     title={date.format(row.ts)}
-                    rows={series.map((_, i) => {
+                    rows={visibleSeries.map((_, i) => {
                       const point = row.samples[i];
                       return {
-                        label: labels[i],
-                        color: color(i),
+                        label: visibleLabels[i],
+                        color: color(visibleColorIndices[i]),
                         value: point
                           ? t("latencyUI.sample", {
                               result: resultText(t, point),
@@ -235,7 +336,13 @@ export default function LatencyTrendModal({
                 )}
               />
             </div>
-            <TrendSummary series={series} labels={labels} />
+            <TrendSummary
+              series={allSeries}
+              labels={allLabels}
+              colorIndices={allSeries.map((_, i) => i)}
+              selectedTarget={effectiveTarget}
+              onSelectTarget={setSelectedTarget}
+            />
           </>
         )}
       </div>

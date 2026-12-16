@@ -66,17 +66,15 @@
   box-shadow: none;
 }
 .kernelControl {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 14px;
   min-width: 0;
-  padding: 16px;
   overflow-wrap: anywhere;
   font-size: 13px;
 }
-.kernelControlHead,
-.kernelControlHead h2,
+.kernelControlBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3, 12px);
+}
 .kernelActions,
 .kernelOperations,
 .kernelDiagnostics {
@@ -84,35 +82,33 @@
   align-items: center;
   flex-wrap: wrap;
 }
-.kernelControlHead {
-  justify-content: space-between;
-  gap: 8px;
+.kernelVersionRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2, 8px);
 }
-.kernelControlHead h2 {
-  gap: 8px;
-  font-size: 16px;
-}
-.kernelControlHead h2 svg {
-  color: var(--muted-foreground);
-}
-.kernelControlHead .badge {
-  border-radius: 100px;
+.kernelVersionSelect {
+  flex: 1;
 }
 .kernelMeta {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
+  margin: 0;
 }
 .kernelMeta > div {
   min-width: 0;
   padding: 9px 11px;
-  border-radius: 8px;
+  border-radius: var(--radius-sm, 6px);
   background: color-mix(in oklch, var(--muted) 62%, var(--card));
 }
 .kernelMeta dt {
   margin-bottom: 4px;
   font-size: 12px;
   color: var(--muted-foreground);
+}
+.kernelMeta dd {
+  margin: 0;
 }
 .kernelMeta code,
 .kernelHash {

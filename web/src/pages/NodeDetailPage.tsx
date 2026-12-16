@@ -1,10 +1,17 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { Boxes, Network, Radar, Route, SlidersHorizontal } from "lucide-react";
+import { useMutation } from "@tanstack/react-query";
+import {
+  Boxes,
+  LayoutGrid,
+  Network,
+  Route,
+  SlidersHorizontal,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Link,
   Navigate,
+  useLocation,
   useNavigate,
   useParams,
   useSearchParams,
@@ -21,19 +28,17 @@ import {
 import { NodeForm } from "../components/NodeForm";
 import { ConfirmDialog, ErrorState } from "../components/common";
 import { Card, Dialog, Skeleton } from "../components/ui";
+import { kernelIssues, kernelTotals } from "../features/dashboard/health";
 import { Deployment } from "../features/hosts/Deployment";
 import type { HostAction } from "../features/hosts/HostActions";
-import { HostDDNSCard } from "../features/hosts/HostDDNSCard";
+import type { DDNSFormState } from "../features/hosts/HostDDNSCard";
 import { HostDetailHeader } from "../features/hosts/HostDetailHeader";
-import { HostDetailTelemetry } from "../features/hosts/HostDetailTelemetry";
-import { HostLatencyStrip } from "../features/hosts/HostLatencyStrip";
+import { HostKpiRow } from "../features/hosts/HostDetailTelemetry";
+import { HostNetworkTab } from "../features/hosts/HostNetworkTab";
+import { HostOverviewTab } from "../features/hosts/HostOverviewTab";
 import { HostRemoveDialog } from "../features/hosts/HostRemoveDialog";
-import { HostRoutingCard } from "../features/hosts/HostRoutingCard";
-import {
-  HostTuningCard,
-  hostTuningStatusOptions,
-} from "../features/hosts/HostTuningCard";
-import { HostUnlockProbeCard } from "../features/hosts/HostUnlockProbeCard";
+import { HostTuningCard } from "../features/hosts/HostTuningCard";
+import type { RoutingDraft } from "../features/hosts/routingModel";
 import "../features/hosts/hosts.css";
 import "../features/hosts/detail.css";
 import { InboundManager } from "../features/kernels/InboundManager";
@@ -46,17 +51,23 @@ import {
 } from "../features/latency/latencyModel";
 
 const tabs = [
+  ["overview", LayoutGrid],
   ["inbounds", Network],
   ["kernels", Boxes],
-  ["routing", Route],
-  ["network", Radar],
-  ["tuning", SlidersHorizontal],
+  ["network", Route],
+  ["system", SlidersHorizontal],
 ] as const;
 type DetailTab = (typeof tabs)[number][0];
-function tabLink(params: URLSearchParams, tab: DetailTab) {
+
+const legacyTabMap: Record<string, DetailTab> = {
+  routing: "network",
+  tuning: "system",
+};
+
+function tabLink(params: URLSearchParams, tab: DetailTab, hash?: string) {
   const next = new URLSearchParams(params);
   next.set("tab", tab);
-  return { search: next.toString() };
+  return hash ? { search: next.toString(), hash } : { search: next.toString() };
 }
 
 function HostTabs({
@@ -64,42 +75,23 @@ function HostTabs({
   active,
   inboundCount,
   kernels,
+  networkDirty,
   stuck,
 }: {
   node: Node;
   active: DetailTab;
   inboundCount: number;
   kernels?: KernelCapabilities[];
+  networkDirty: boolean;
   stuck: boolean;
 }) {
   const { t } = useTranslation();
   const [params] = useSearchParams();
-  const status = useQuery(hostTuningStatusOptions(node));
-  const congestion =
-    status.isEnabled && !status.error
-      ? status.data?.snapshot?.congestion
-      : undefined;
-  const unlock = node.routing?.unlock;
-  const running = node.online
-    ? kernels?.filter((cap) =>
-        node.kernels?.some((k) => k.kernel_type === cap.type && k.running),
-      ).length
-    : 0;
-  const badges = {
-    inbounds: inboundCount,
-    kernels: kernels?.length ? `${running}/${kernels.length}` : undefined,
-    routing:
-      unlock?.enabled && unlock.type
-        ? unlock.type === "wireguard"
-          ? "WireGuard"
-          : unlock.type.toUpperCase()
-        : t("hostDetail.direct"),
-    network: node.ddns?.enabled
-      ? "DDNS"
-      : node.unlock_probe?.ipv4?.country_code || undefined,
-    tuning:
-      congestion?.toLowerCase() === "bbr" ? "BBR" : congestion || undefined,
-  };
+  const { running, installed } = kernelTotals([node]);
+  const totalKernels = installed > 0 ? installed : (kernels?.length ?? 0);
+  const kernelAlert =
+    (installed > 0 && running < installed) || kernelIssues(node).length > 0;
+
   return (
     <div className={`hostDetailTabsBar${stuck ? " isStuck" : ""}`}>
       {stuck && (
@@ -120,21 +112,36 @@ function HostTabs({
         className="hostTabs hostDetailTabs"
         aria-label={t("hostDetail.sections")}
       >
-        {tabs.map(([tab, Icon]) => (
-          <Link
-            key={tab}
-            id={`detail-tab-${tab}`}
-            to={tabLink(params, tab)}
-            preventScrollReset
-            aria-current={active === tab ? "page" : undefined}
-          >
-            <Icon size={16} aria-hidden="true" />
-            {t(`hostDetail.tabs.${tab}`)}
-            {badges[tab] != null && (
-              <span className="detailTabBadge">{badges[tab]}</span>
-            )}
-          </Link>
-        ))}
+        {tabs.map(([tab, Icon]) => {
+          const badge =
+            tab === "inbounds"
+              ? inboundCount
+              : tab === "kernels" && totalKernels > 0
+                ? `${running}/${totalKernels}`
+                : undefined;
+          const badgeWarn = tab === "kernels" && kernelAlert;
+          const showDot = tab === "network" && networkDirty;
+          return (
+            <Link
+              key={tab}
+              id={`detail-tab-${tab}`}
+              to={tabLink(params, tab)}
+              preventScrollReset
+              aria-current={active === tab ? "page" : undefined}
+            >
+              <Icon size={16} aria-hidden="true" />
+              {t(`hostDetail.tabs.${tab}`)}
+              {badge != null && (
+                <span
+                  className={`detailTabBadge${badgeWarn ? " isWarning" : ""}`}
+                >
+                  {badge}
+                </span>
+              )}
+              {showDot && <span className="detailTabDot" aria-hidden="true" />}
+            </Link>
+          );
+        })}
       </nav>
     </div>
   );
@@ -148,17 +155,27 @@ export default function NodeDetailPage() {
 function Detail({ id }: { id: number }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const location = useLocation();
   const [params, setParams] = useSearchParams();
-  const active = tabs.find(([key]) => key === params.get("tab"))?.[0];
+  const rawTab = params.get("tab") ?? "";
+  const active = tabs.find(([key]) => key === rawTab)?.[0];
+  const mappedLegacy = legacyTabMap[rawTab];
   const path = `nodes/${id}`;
   const node = useResource<Node>(path, 10000);
   const caps = useResource<KernelCapabilities[]>("kernels");
   const settings = useResource<Settings>("settings");
   const list = useResource<Inbound[]>(`${path}/inbounds`);
   const [modal, open] = useState<HostAction | null>(null);
+  const [routingDraftState, setRoutingDraftState] =
+    useState<RoutingDraft | null>(null);
+  const [ddnsDraftState, setDdnsDraftState] = useState<DDNSFormState | null>(
+    null,
+  );
+  const networkDirty = routingDraftState !== null || ddnsDraftState !== null;
   const summaryRef = useRef<HTMLDivElement>(null);
   const [summaryOut, setSummaryOut] = useState(false);
   const n = node.data;
+
   useEffect(() => {
     if (!n?.id) return;
     const el = summaryRef.current;
@@ -170,12 +187,14 @@ function Detail({ id }: { id: number }) {
     obs.observe(el);
     return () => obs.disconnect();
   }, [n?.id]);
+
   async function saved(updated: Node) {
     await updateNodeCaches(updated, () => updated);
     void client.invalidateQueries({ queryKey: ["dashboard"] });
     open(null);
     toast.success(t("saved"));
   }
+
   const mutation = useMutation({
     mutationFn: async ({
       action,
@@ -206,7 +225,16 @@ function Detail({ id }: { id: number }) {
     },
     onError: (error) => toast.error(error.message),
   });
-  if (!active) return <Navigate replace to={tabLink(params, "inbounds")} />;
+
+  if (!active) {
+    return (
+      <Navigate
+        replace
+        to={tabLink(params, mappedLegacy ?? "overview", location.hash)}
+      />
+    );
+  }
+
   const inboundCount = list.data?.length ?? n?.inbound_count ?? 0;
   const linkedDeploy = params.get("action") === "deploy";
   const close = () => {
@@ -217,6 +245,7 @@ function Detail({ id }: { id: number }) {
       setParams(next, { replace: true });
     }
   };
+
   return (
     <div className="hostDetail">
       <nav className="detailBreadcrumb" aria-label={t("hostDetail.breadcrumb")}>
@@ -238,30 +267,8 @@ function Detail({ id }: { id: number }) {
         <>
           <div ref={summaryRef}>
             <Card className="hostDetailSummary">
-              <HostDetailHeader
-                node={n}
-                targetsReady={!!settings.data}
-                onAction={open}
-              />
-              <HostDetailTelemetry node={n} inboundCount={inboundCount} />
-              {settings.data ? (
-                <HostLatencyStrip
-                  node={n}
-                  targets={settings.data.latency_targets ?? []}
-                  onConfigure={() => open("targets")}
-                />
-              ) : (
-                <div className="detailLatencyFallback">
-                  {settings.error ? (
-                    <ErrorState
-                      error={settings.error}
-                      retry={settings.refetch}
-                    />
-                  ) : (
-                    <Skeleton />
-                  )}
-                </div>
-              )}
+              <HostDetailHeader node={n} onAction={open} />
+              <HostKpiRow node={n} onDeploy={() => open("deploy")} />
             </Card>
           </div>
           <HostTabs
@@ -269,12 +276,24 @@ function Detail({ id }: { id: number }) {
             active={active}
             inboundCount={inboundCount}
             kernels={caps.data}
+            networkDirty={networkDirty}
             stuck={summaryOut}
           />
           <section
             className="detailWorkspace"
             aria-labelledby={`detail-tab-${active}`}
           >
+            {active === "overview" && (
+              <HostOverviewTab
+                node={n}
+                caps={caps.data}
+                settings={settings.data}
+                settingsError={settings.error}
+                onRetrySettings={() => void settings.refetch()}
+                onConfigureTargets={() => open("targets")}
+                params={params}
+              />
+            )}
             {active === "inbounds" &&
               (list.error ? (
                 <ErrorState error={list.error} retry={list.refetch} />
@@ -302,16 +321,16 @@ function Detail({ id }: { id: number }) {
                   ))}
                 </div>
               ))}
-            <div hidden={active !== "routing"}>
-              <HostRoutingCard node={n} />
-            </div>
             {active === "network" && (
-              <div className="hostRouting">
-                <HostUnlockProbeCard node={n} />
-                <HostDDNSCard node={n} />
-              </div>
+              <HostNetworkTab
+                node={n}
+                routingDraftState={routingDraftState}
+                setRoutingDraftState={setRoutingDraftState}
+                ddnsDraftState={ddnsDraftState}
+                setDdnsDraftState={setDdnsDraftState}
+              />
             )}
-            {active === "tuning" && <HostTuningCard node={n} />}
+            {active === "system" && <HostTuningCard node={n} />}
           </section>
           {(modal === "deploy" || linkedDeploy) && (
             <Dialog title={t("hostDetail.deploy")} onClose={close}>

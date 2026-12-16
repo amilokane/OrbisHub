@@ -5,8 +5,9 @@ import {
   Eye,
   EyeOff,
   Globe,
-  Network,
+  Layers,
   Plus,
+  Route,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -14,17 +15,16 @@ import {
 import { type ComponentProps, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { type Node, type NodeRouting, api, client } from "../../api";
-import { UnsavedBar } from "../../components/common";
-import { Button, Card, Input, Label, Switch } from "../../components/ui";
-import { updateNodeCaches } from "../latency/latencyModel";
+import { type Node, api } from "../../api";
+import { SectionCard } from "../../components/common";
+import { Badge, Button, Input, Label, Switch } from "../../components/ui";
+import { UnlockSummaryLine } from "./HostUnlockProbeCard";
 import {
   type ExtraUnlockDraft,
   type RoutingDraft,
+  type ValidationErrors,
   extraUnlockToDraft,
   parseWireGuard,
-  routingDraft,
-  routingPayload,
 } from "./routingModel";
 import "./routing.css";
 
@@ -87,7 +87,7 @@ function WireGuardPaste({
   }
   return (
     <div className="routingPaste">
-      <div className="routingPasteBar" style={{ flexWrap: "wrap", gap: 8 }}>
+      <div className="routingPasteBar">
         <Button
           className="sm primary"
           disabled={registerWarp.isPending}
@@ -196,58 +196,72 @@ type TextField = Exclude<
   | "extra_unlocks"
 >;
 
-export function HostRoutingCard({ node }: { node: Node }) {
+function extraRuleCount(item: ExtraUnlockDraft) {
+  const customCount = item.custom_domains
+    .split(/\n/)
+    .map((v) => v.trim())
+    .filter(Boolean).length;
+  return item.rule_presets.length + customCount;
+}
+
+export function HostRoutingCard({
+  node,
+  values,
+  dirty,
+  attempted,
+  errors,
+  disabled,
+  onChange,
+}: {
+  node: Node;
+  values: RoutingDraft;
+  dirty: boolean;
+  attempted: boolean;
+  errors: ValidationErrors;
+  disabled: boolean;
+  onChange: (patch: Partial<RoutingDraft>) => void;
+}) {
   const { t } = useTranslation();
   const id = useId();
-  const [draft, setDraft] = useState<RoutingDraft | null>(null);
-  const [attempted, setAttempted] = useState(false);
-  const values = draft ?? routingDraft(node.routing);
-  const { routing, errors } = routingPayload(values);
-  const change = (patch: Partial<RoutingDraft>) =>
-    setDraft((current) => ({ ...(current ?? values), ...patch }));
-  const save = useMutation({
-    mutationFn: (body: NodeRouting) =>
-      api<Node>(`nodes/${node.id}/routing`, "PUT", body),
-    onSuccess: async (updated) => {
-      await updateNodeCaches(updated, (current) => ({
-        ...current,
-        routing: updated.routing,
-      }));
-      void client.invalidateQueries({ queryKey: ["dashboard"] });
-      setDraft(null);
-      setAttempted(false);
-      toast.success(t("routingCard.saved"));
-    },
-    onError: (error) =>
-      toast.error(t("routingCard.saveError", { detail: error.message })),
-  });
+  const [expandedIds, setExpandedIds] = useState<string[]>([]);
+
+  function toggleExpanded(itemId: string) {
+    setExpandedIds((prev) =>
+      prev.includes(itemId)
+        ? prev.filter((v) => v !== itemId)
+        : [...prev, itemId],
+    );
+  }
 
   function updateExtra(index: number, patch: Partial<ExtraUnlockDraft>) {
     const next = values.extra_unlocks.map((item, i) =>
       i === index ? { ...item, ...patch } : item,
     );
-    change({ extra_unlocks: next });
+    onChange({ extra_unlocks: next });
   }
 
   function removeExtra(index: number) {
-    change({
+    const target = values.extra_unlocks[index];
+    if (target) {
+      setExpandedIds((prev) => prev.filter((v) => v !== target._id));
+    }
+    onChange({
       extra_unlocks: values.extra_unlocks.filter((_, i) => i !== index),
     });
   }
 
   function addExtra() {
     if (values.extra_unlocks.length >= 8) return;
-    change({
-      extra_unlocks: [
-        ...values.extra_unlocks,
-        extraUnlockToDraft({
-          name: `Unlock ${values.extra_unlocks.length + 1}`,
-          enabled: true,
-          type: "wireguard",
-          mode: "rules",
-          rule_presets: ["streaming"],
-        }),
-      ],
+    const item = extraUnlockToDraft({
+      name: `Unlock ${values.extra_unlocks.length + 1}`,
+      enabled: true,
+      type: "wireguard",
+      mode: "rules",
+      rule_presets: ["streaming"],
+    });
+    setExpandedIds((prev) => [...prev, item._id]);
+    onChange({
+      extra_unlocks: [...values.extra_unlocks, item],
     });
   }
 
@@ -275,7 +289,7 @@ export function HostRoutingCard({ node }: { node: Node }) {
       "aria-describedby": error ? `${inputId}-error` : undefined,
       onChange: (
         e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>,
-      ) => change({ [name]: e.target.value }),
+      ) => onChange({ [name]: e.target.value }),
     };
     return (
       <div className="routingField">
@@ -283,7 +297,7 @@ export function HostRoutingCard({ node }: { node: Node }) {
         {multiline ? (
           <textarea
             {...props}
-            rows={name === "custom_domains" || name === "block_domains" ? 4 : 2}
+            rows={name === "custom_domains" || name === "block_domains" ? 3 : 2}
           />
         ) : secret ? (
           <SecretInput {...props} />
@@ -303,6 +317,7 @@ export function HostRoutingCard({ node }: { node: Node }) {
       </div>
     );
   }
+
   function choices<K extends "type" | "mode">(
     name: K,
     options: RoutingDraft[K][],
@@ -320,7 +335,7 @@ export function HostRoutingCard({ node }: { node: Node }) {
               key={value}
               aria-pressed={values[name] === value}
               onClick={() => {
-                if (values[name] !== value) change({ [name]: value });
+                if (values[name] !== value) onChange({ [name]: value });
               }}
             >
               {t(`routingCard.${value}`)}
@@ -330,6 +345,7 @@ export function HostRoutingCard({ node }: { node: Node }) {
       </div>
     );
   }
+
   function protectionToggle(name: Protection, hint: string) {
     return (
       <Label className="routingToggle">
@@ -342,7 +358,7 @@ export function HostRoutingCard({ node }: { node: Node }) {
           aria-labelledby={`${id}-${name}`}
           aria-describedby={`${id}-${name}-hint`}
           checked={values[name]}
-          onChange={(e) => change({ [name]: e.target.checked })}
+          onChange={(e) => onChange({ [name]: e.target.checked })}
         />
       </Label>
     );
@@ -357,140 +373,109 @@ export function HostRoutingCard({ node }: { node: Node }) {
   ] as const;
 
   return (
-    <form
-      className="hostRouting"
-      aria-label={t("routingCard.title")}
-      noValidate
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (!draft || save.isPending) return;
-        setAttempted(true);
-        const invalid = Object.keys(errors)[0];
-        if (invalid) {
-          const input = e.currentTarget.elements.namedItem(invalid);
-          if (input instanceof HTMLElement) input.focus();
-          return;
+    <>
+      <div className="routingTopGrid">
+        <SectionCard
+          headingId={`${id}-outbound-net`}
+          icon={<Globe size={16} />}
+          title={t("routingCard.outboundStrategy")}
+          flush
+        >
+          <fieldset
+            disabled={disabled}
+            className="routingGroup"
+            aria-labelledby={`${id}-outbound-net`}
+          >
+            <div className="routingField">
+              <span className="routingLabel" id={`${id}-ip-strategy`}>
+                {t("routingCard.ipStrategy")}
+              </span>
+              <fieldset
+                className="segmented"
+                aria-labelledby={`${id}-ip-strategy`}
+              >
+                {ipStrategies.map(([val, labelKey]) => (
+                  <button
+                    type="button"
+                    key={val || "default"}
+                    aria-pressed={values.ip_strategy === val}
+                    onClick={() => onChange({ ip_strategy: val })}
+                  >
+                    {t(`routingCard.${labelKey}`)}
+                  </button>
+                ))}
+              </fieldset>
+            </div>
+            {field("custom_dns", {
+              multiline: true,
+              placeholder: t("routingCard.customDnsPlaceholder"),
+            })}
+            {field("block_domains", {
+              multiline: true,
+              placeholder: t("routingCard.blockDomainsPlaceholder"),
+            })}
+          </fieldset>
+        </SectionCard>
+
+        <SectionCard
+          headingId={`${id}-access`}
+          icon={<ShieldCheck size={16} />}
+          title={t("routingCard.accessControl")}
+          flush
+        >
+          <fieldset
+            disabled={disabled}
+            className="routingGroup"
+            aria-labelledby={`${id}-access`}
+          >
+            {protectionToggle("block_bt", t("hostDetail.routing.blockBtHint"))}
+            {protectionToggle(
+              "block_private",
+              t("hostDetail.routing.blockPrivateHint"),
+            )}
+            {protectionToggle("block_cn_inbound", t("routingCard.blockCnHint"))}
+            {protectionToggle(
+              "relay_whitelist_only",
+              t("routingCard.whitelistHint"),
+            )}
+            {field("allowed_source_cidrs", {
+              multiline: true,
+              placeholder: t("routingCard.sourcesPlaceholder"),
+            })}
+          </fieldset>
+        </SectionCard>
+      </div>
+
+      <SectionCard
+        headingId={`${id}-unlock`}
+        icon={<Route size={16} />}
+        title={
+          <label htmlFor={`${id}-enabled`}>{t("routingCard.enabled")}</label>
         }
-        save.mutate(routing);
-      }}
-    >
-      <Card className="routingPanel" aria-labelledby={`${id}-outbound-net`}>
-        <header className="routingPanelHead">
-          <span className="routingPanelIcon">
-            <Globe size={18} aria-hidden="true" />
-          </span>
-          <h2 id={`${id}-outbound-net`}>{t("routingCard.outboundNetwork")}</h2>
-        </header>
-        <fieldset
-          disabled={save.isPending}
-          className="routingGroup"
-          aria-labelledby={`${id}-outbound-net`}
-        >
-          <div className="routingField">
-            <span className="routingLabel" id={`${id}-ip-strategy`}>
-              {t("routingCard.ipStrategy")}
-            </span>
-            <fieldset
-              className="segmented"
-              aria-labelledby={`${id}-ip-strategy`}
-            >
-              {ipStrategies.map(([val, labelKey]) => (
-                <button
-                  type="button"
-                  key={val || "default"}
-                  aria-pressed={values.ip_strategy === val}
-                  onClick={() => change({ ip_strategy: val })}
-                >
-                  {t(`routingCard.${labelKey}`)}
-                </button>
-              ))}
-            </fieldset>
-          </div>
-          {field("custom_dns", {
-            multiline: true,
-            placeholder: t("routingCard.customDnsPlaceholder"),
-          })}
-          {field("block_domains", {
-            multiline: true,
-            placeholder: t("routingCard.blockDomainsPlaceholder"),
-          })}
-        </fieldset>
-      </Card>
-
-      <Card className="routingPanel" aria-labelledby={`${id}-protection`}>
-        <header className="routingPanelHead">
-          <span className="routingPanelIcon">
-            <ShieldCheck size={18} aria-hidden="true" />
-          </span>
-          <h2 id={`${id}-protection`}>{t("routingCard.protection")}</h2>
-        </header>
-        <fieldset
-          disabled={save.isPending}
-          className="routingGroup"
-          aria-labelledby={`${id}-protection`}
-        >
-          {protectionToggle("block_bt", t("hostDetail.routing.blockBtHint"))}
-          {protectionToggle(
-            "block_private",
-            t("hostDetail.routing.blockPrivateHint"),
-          )}
-        </fieldset>
-      </Card>
-
-      <Card className="routingPanel" aria-labelledby={`${id}-sources`}>
-        <header className="routingPanelHead">
-          <span className="routingPanelIcon">
-            <ShieldCheck size={18} aria-hidden="true" />
-          </span>
-          <h2 id={`${id}-sources`}>{t("routingCard.sources")}</h2>
-        </header>
-        <fieldset
-          disabled={save.isPending}
-          className="routingGroup"
-          aria-labelledby={`${id}-sources`}
-        >
-          {protectionToggle("block_cn_inbound", t("routingCard.blockCnHint"))}
-          {protectionToggle(
-            "relay_whitelist_only",
-            t("routingCard.whitelistHint"),
-          )}
-          {field("allowed_source_cidrs", {
-            multiline: true,
-            placeholder: t("routingCard.sourcesPlaceholder"),
-          })}
-        </fieldset>
-      </Card>
-
-      <Card className="routingPanel" aria-labelledby={`${id}-unlock`}>
-        <header className="routingPanelHead">
-          <span className="routingPanelIcon">
-            <Network size={18} aria-hidden="true" />
-          </span>
-          <div className="routingToggleCopy">
-            <h2 id={`${id}-unlock`}>
-              <label htmlFor={`${id}-enabled`}>
-                {t("routingCard.enabled")}
-              </label>
-            </h2>
-            <small id={`${id}-unlock-hint`}>
-              {t("hostDetail.routing.unlockHint")}
-            </small>
-          </div>
+        description={t("hostDetail.routing.unlockHint")}
+        actions={
           <Switch
             id={`${id}-enabled`}
             role="switch"
-            aria-describedby={`${id}-unlock-hint`}
-            disabled={save.isPending}
+            disabled={disabled}
             checked={values.enabled}
-            onChange={(e) => change({ enabled: e.target.checked })}
+            onChange={(e) => onChange({ enabled: e.target.checked })}
           />
-        </header>
+        }
+        flush
+      >
         {values.enabled && (
           <fieldset
             className="routingEditor"
-            disabled={save.isPending}
+            disabled={disabled}
             aria-labelledby={`${id}-unlock`}
           >
+            <UnlockSummaryLine
+              node={node}
+              draftType={values.type}
+              draftEnabled={values.enabled}
+              dirty={dirty}
+            />
             {choices("type", ["socks5", "http", "wireguard"])}
             <section
               className="routingEditorBlock"
@@ -501,7 +486,7 @@ export function HostRoutingCard({ node }: { node: Node }) {
               </h3>
               {values.type === "wireguard" ? (
                 <>
-                  <WireGuardPaste apply={change} />
+                  <WireGuardPaste apply={onChange} />
                   <div className="routingFields">
                     {field("wg_private_key", { secret: true })}
                     {field("wg_peer_public_key")}
@@ -541,7 +526,7 @@ export function HostRoutingCard({ node }: { node: Node }) {
                           type="checkbox"
                           checked={values.rule_presets.includes(preset)}
                           onChange={(e) =>
-                            change({
+                            onChange({
                               rule_presets: e.target.checked
                                 ? [...values.rule_presets, preset]
                                 : values.rule_presets.filter(
@@ -560,239 +545,285 @@ export function HostRoutingCard({ node }: { node: Node }) {
             </div>
           </fieldset>
         )}
-      </Card>
+      </SectionCard>
 
-      <Card className="routingPanel" aria-labelledby={`${id}-extra-unlocks`}>
-        <header className="routingPanelHead">
-          <span className="routingPanelIcon">
-            <Network size={18} aria-hidden="true" />
-          </span>
-          <div className="routingToggleCopy">
-            <h2 id={`${id}-extra-unlocks`}>
-              {t("routingCard.extraUnlocksTitle")}
-            </h2>
-            <small>{t("routingCard.extraUnlocksHint")}</small>
-          </div>
-          <div className="routingPanelActions">
-            <Button
-              className="sm subtle"
-              disabled={save.isPending || values.extra_unlocks.length >= 8}
-              onClick={addExtra}
-            >
-              <Plus size={14} aria-hidden="true" />
-              {t("routingCard.addExtraUnlock")}
-            </Button>
-          </div>
-        </header>
+      <SectionCard
+        headingId={`${id}-extra-unlocks`}
+        icon={<Layers size={16} />}
+        title={t("routingCard.extraUnlocksTitle")}
+        description={t("routingCard.extraUnlocksHint")}
+        actions={
+          <Button
+            className="sm subtle"
+            disabled={disabled || values.extra_unlocks.length >= 8}
+            onClick={addExtra}
+          >
+            <Plus size={14} aria-hidden="true" />
+            {t("routingCard.addExtraUnlock")}
+          </Button>
+        }
+      >
         {values.extra_unlocks.length > 0 && (
-          <div className="routingPanelBody">
-            {values.extra_unlocks.map((item, idx) => (
-              <div key={item._id} className="extraUnlockItem">
-                <div className="extraUnlockHead">
-                  <Input
-                    value={item.name}
-                    placeholder={`Unlock ${idx + 1}`}
-                    onChange={(e) => updateExtra(idx, { name: e.target.value })}
-                    style={{ maxWidth: 220 }}
-                  />
-                  <div className="row" style={{ alignItems: "center", gap: 8 }}>
-                    <Switch
-                      checked={item.enabled}
-                      onChange={(e) =>
-                        updateExtra(idx, { enabled: e.target.checked })
-                      }
-                    />
-                    <Button
-                      className="iconBtn ghost"
-                      aria-label={t("delete")}
-                      onClick={() => removeExtra(idx)}
-                    >
-                      <Trash2 size={14} aria-hidden="true" />
-                    </Button>
-                  </div>
-                </div>
-                <fieldset className="segmented">
-                  {(["socks5", "http", "wireguard"] as const).map((tp) => (
+          <fieldset
+            className="extraUnlockList"
+            disabled={disabled}
+            aria-labelledby={`${id}-extra-unlocks`}
+          >
+            {values.extra_unlocks.map((item, idx) => {
+              const isOpen = expandedIds.includes(item._id);
+              const count = extraRuleCount(item);
+              const displayName = item.name.trim() || `Unlock ${idx + 1}`;
+              return (
+                <div
+                  key={item._id}
+                  className={`extraUnlockItem${item.enabled ? "" : " isMuted"}`}
+                >
+                  <div className="extraUnlockSummaryRow">
                     <button
-                      key={tp}
                       type="button"
-                      aria-pressed={item.type === tp}
-                      onClick={() => updateExtra(idx, { type: tp })}
+                      className="extraUnlockToggle"
+                      aria-expanded={isOpen}
+                      aria-label={`${t(isOpen ? "routingCard.collapse" : "routingCard.expand")} ${displayName}`}
+                      onClick={() => toggleExpanded(item._id)}
                     >
-                      {t(`routingCard.${tp}`)}
+                      <ChevronRight
+                        size={15}
+                        className={isOpen ? "isExpanded" : undefined}
+                        aria-hidden="true"
+                      />
+                      <strong className="extraUnlockTitle">
+                        {displayName}
+                      </strong>
+                      <Badge>{t(`routingCard.${item.type}`)}</Badge>
+                      <small className="extraUnlockRuleMeta">
+                        {count > 0
+                          ? t("routingCard.extraRuleCount", { count })
+                          : t("routingCard.extraNoRules")}
+                      </small>
                     </button>
-                  ))}
-                </fieldset>
-                {item.type === "wireguard" ? (
-                  <>
-                    <WireGuardPaste
-                      apply={(patch) =>
-                        updateExtra(idx, {
-                          wg_private_key:
-                            patch.wg_private_key ?? item.wg_private_key,
-                          wg_peer_public_key:
-                            patch.wg_peer_public_key ?? item.wg_peer_public_key,
-                          wg_endpoint: patch.wg_endpoint ?? item.wg_endpoint,
-                          wg_local_addrs:
-                            patch.wg_local_addrs ?? item.wg_local_addrs,
-                          wg_reserved: patch.wg_reserved ?? item.wg_reserved,
-                          wg_mtu: patch.wg_mtu ?? item.wg_mtu,
-                        })
-                      }
-                    />
-                    <div className="routingFields">
-                      <div className="routingField">
-                        <Label>{t("routingCard.wg_private_key")}</Label>
-                        <SecretInput
-                          value={item.wg_private_key}
-                          onChange={(e) =>
-                            updateExtra(idx, { wg_private_key: e.target.value })
-                          }
-                        />
-                      </div>
-                      <div className="routingField">
-                        <Label>{t("routingCard.wg_peer_public_key")}</Label>
-                        <Input
-                          value={item.wg_peer_public_key}
-                          onChange={(e) =>
-                            updateExtra(idx, {
-                              wg_peer_public_key: e.target.value,
-                            })
-                          }
-                        />
-                      </div>
-                      <div className="routingField">
-                        <Label>{t("routingCard.wg_endpoint")}</Label>
-                        <Input
-                          value={item.wg_endpoint}
-                          placeholder={t("routingCard.endpointPlaceholder")}
-                          onChange={(e) =>
-                            updateExtra(idx, { wg_endpoint: e.target.value })
-                          }
-                        />
-                      </div>
-                      <div className="routingField">
-                        <Label>{t("routingCard.wg_local_addrs")}</Label>
-                        <textarea
-                          rows={2}
-                          value={item.wg_local_addrs}
-                          placeholder={t("routingCard.cidrPlaceholder")}
-                          onChange={(e) =>
-                            updateExtra(idx, { wg_local_addrs: e.target.value })
-                          }
-                        />
-                      </div>
-                      <div className="routingField">
-                        <Label>{t("routingCard.wg_reserved")}</Label>
-                        <Input
-                          value={item.wg_reserved}
-                          onChange={(e) =>
-                            updateExtra(idx, { wg_reserved: e.target.value })
-                          }
-                        />
-                      </div>
-                      <div className="routingField">
-                        <Label>{t("routingCard.wg_mtu")}</Label>
-                        <Input
-                          type="number"
-                          min={576}
-                          max={65535}
-                          value={item.wg_mtu}
-                          placeholder={t("routingCard.mtuPlaceholder")}
-                          onChange={(e) =>
-                            updateExtra(idx, { wg_mtu: e.target.value })
-                          }
-                        />
-                      </div>
-                    </div>
-                  </>
-                ) : (
-                  <div className="routingFields">
-                    <div className="routingField">
-                      <Label>{t("routingCard.server")}</Label>
-                      <Input
-                        value={item.server}
+                    <div className="extraUnlockRowActions">
+                      <Switch
+                        checked={item.enabled}
+                        aria-label={displayName}
                         onChange={(e) =>
-                          updateExtra(idx, { server: e.target.value })
+                          updateExtra(idx, { enabled: e.target.checked })
                         }
                       />
-                    </div>
-                    <div className="routingField">
-                      <Label>{t("routingCard.port")}</Label>
-                      <Input
-                        type="number"
-                        min={1}
-                        max={65535}
-                        value={item.port}
-                        onChange={(e) =>
-                          updateExtra(idx, { port: e.target.value })
-                        }
-                      />
-                    </div>
-                    <div className="routingField">
-                      <Label>{t("routingCard.username")}</Label>
-                      <Input
-                        value={item.username}
-                        onChange={(e) =>
-                          updateExtra(idx, { username: e.target.value })
-                        }
-                      />
-                    </div>
-                    <div className="routingField">
-                      <Label>{t("routingCard.password")}</Label>
-                      <SecretInput
-                        value={item.password}
-                        onChange={(e) =>
-                          updateExtra(idx, { password: e.target.value })
-                        }
-                      />
+                      <Button
+                        className="iconBtn ghost"
+                        aria-label={t("delete")}
+                        onClick={() => removeExtra(idx)}
+                      >
+                        <Trash2 size={14} aria-hidden="true" />
+                      </Button>
                     </div>
                   </div>
-                )}
-                <fieldset className="routingPresets">
-                  <legend>{t("routingCard.presets")}</legend>
-                  {(["ai", "streaming"] as const).map((preset) => (
-                    <Label key={preset}>
-                      <input
-                        type="checkbox"
-                        checked={item.rule_presets.includes(preset)}
-                        onChange={(e) =>
-                          updateExtra(idx, {
-                            rule_presets: e.target.checked
-                              ? [...item.rule_presets, preset]
-                              : item.rule_presets.filter((v) => v !== preset),
-                          })
-                        }
-                      />
-                      {t(`routingCard.${preset}`)}
-                    </Label>
-                  ))}
-                </fieldset>
-                <div className="routingField">
-                  <Label>{t("routingCard.custom_domains")}</Label>
-                  <textarea
-                    rows={3}
-                    value={item.custom_domains}
-                    onChange={(e) =>
-                      updateExtra(idx, { custom_domains: e.target.value })
-                    }
-                  />
+                  {isOpen && (
+                    <div className="extraUnlockBody">
+                      <div className="extraUnlockNameRow">
+                        <Input
+                          className="extraUnlockNameInput"
+                          value={item.name}
+                          placeholder={`Unlock ${idx + 1}`}
+                          onChange={(e) =>
+                            updateExtra(idx, { name: e.target.value })
+                          }
+                        />
+                        <fieldset className="segmented">
+                          {(["socks5", "http", "wireguard"] as const).map(
+                            (tp) => (
+                              <button
+                                key={tp}
+                                type="button"
+                                aria-pressed={item.type === tp}
+                                onClick={() => updateExtra(idx, { type: tp })}
+                              >
+                                {t(`routingCard.${tp}`)}
+                              </button>
+                            ),
+                          )}
+                        </fieldset>
+                      </div>
+                      {item.type === "wireguard" ? (
+                        <>
+                          <WireGuardPaste
+                            apply={(patch) =>
+                              updateExtra(idx, {
+                                wg_private_key:
+                                  patch.wg_private_key ?? item.wg_private_key,
+                                wg_peer_public_key:
+                                  patch.wg_peer_public_key ??
+                                  item.wg_peer_public_key,
+                                wg_endpoint:
+                                  patch.wg_endpoint ?? item.wg_endpoint,
+                                wg_local_addrs:
+                                  patch.wg_local_addrs ?? item.wg_local_addrs,
+                                wg_reserved:
+                                  patch.wg_reserved ?? item.wg_reserved,
+                                wg_mtu: patch.wg_mtu ?? item.wg_mtu,
+                              })
+                            }
+                          />
+                          <div className="routingFields">
+                            <div className="routingField">
+                              <Label>{t("routingCard.wg_private_key")}</Label>
+                              <SecretInput
+                                value={item.wg_private_key}
+                                onChange={(e) =>
+                                  updateExtra(idx, {
+                                    wg_private_key: e.target.value,
+                                  })
+                                }
+                              />
+                            </div>
+                            <div className="routingField">
+                              <Label>
+                                {t("routingCard.wg_peer_public_key")}
+                              </Label>
+                              <Input
+                                value={item.wg_peer_public_key}
+                                onChange={(e) =>
+                                  updateExtra(idx, {
+                                    wg_peer_public_key: e.target.value,
+                                  })
+                                }
+                              />
+                            </div>
+                            <div className="routingField">
+                              <Label>{t("routingCard.wg_endpoint")}</Label>
+                              <Input
+                                value={item.wg_endpoint}
+                                placeholder={t(
+                                  "routingCard.endpointPlaceholder",
+                                )}
+                                onChange={(e) =>
+                                  updateExtra(idx, {
+                                    wg_endpoint: e.target.value,
+                                  })
+                                }
+                              />
+                            </div>
+                            <div className="routingField">
+                              <Label>{t("routingCard.wg_local_addrs")}</Label>
+                              <textarea
+                                rows={2}
+                                value={item.wg_local_addrs}
+                                placeholder={t("routingCard.cidrPlaceholder")}
+                                onChange={(e) =>
+                                  updateExtra(idx, {
+                                    wg_local_addrs: e.target.value,
+                                  })
+                                }
+                              />
+                            </div>
+                            <div className="routingField">
+                              <Label>{t("routingCard.wg_reserved")}</Label>
+                              <Input
+                                value={item.wg_reserved}
+                                onChange={(e) =>
+                                  updateExtra(idx, {
+                                    wg_reserved: e.target.value,
+                                  })
+                                }
+                              />
+                            </div>
+                            <div className="routingField">
+                              <Label>{t("routingCard.wg_mtu")}</Label>
+                              <Input
+                                type="number"
+                                min={576}
+                                max={65535}
+                                value={item.wg_mtu}
+                                placeholder={t("routingCard.mtuPlaceholder")}
+                                onChange={(e) =>
+                                  updateExtra(idx, { wg_mtu: e.target.value })
+                                }
+                              />
+                            </div>
+                          </div>
+                        </>
+                      ) : (
+                        <div className="routingFields">
+                          <div className="routingField">
+                            <Label>{t("routingCard.server")}</Label>
+                            <Input
+                              value={item.server}
+                              onChange={(e) =>
+                                updateExtra(idx, { server: e.target.value })
+                              }
+                            />
+                          </div>
+                          <div className="routingField">
+                            <Label>{t("routingCard.port")}</Label>
+                            <Input
+                              type="number"
+                              min={1}
+                              max={65535}
+                              value={item.port}
+                              onChange={(e) =>
+                                updateExtra(idx, { port: e.target.value })
+                              }
+                            />
+                          </div>
+                          <div className="routingField">
+                            <Label>{t("routingCard.username")}</Label>
+                            <Input
+                              value={item.username}
+                              onChange={(e) =>
+                                updateExtra(idx, { username: e.target.value })
+                              }
+                            />
+                          </div>
+                          <div className="routingField">
+                            <Label>{t("routingCard.password")}</Label>
+                            <SecretInput
+                              value={item.password}
+                              onChange={(e) =>
+                                updateExtra(idx, { password: e.target.value })
+                              }
+                            />
+                          </div>
+                        </div>
+                      )}
+                      <fieldset className="routingPresets">
+                        <legend>{t("routingCard.presets")}</legend>
+                        {(["ai", "streaming"] as const).map((preset) => (
+                          <Label key={preset}>
+                            <input
+                              type="checkbox"
+                              checked={item.rule_presets.includes(preset)}
+                              onChange={(e) =>
+                                updateExtra(idx, {
+                                  rule_presets: e.target.checked
+                                    ? [...item.rule_presets, preset]
+                                    : item.rule_presets.filter(
+                                        (v) => v !== preset,
+                                      ),
+                                })
+                              }
+                            />
+                            {t(`routingCard.${preset}`)}
+                          </Label>
+                        ))}
+                      </fieldset>
+                      <div className="routingField">
+                        <Label>{t("routingCard.custom_domains")}</Label>
+                        <textarea
+                          rows={3}
+                          value={item.custom_domains}
+                          onChange={(e) =>
+                            updateExtra(idx, { custom_domains: e.target.value })
+                          }
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
-              </div>
-            ))}
-          </div>
+              );
+            })}
+          </fieldset>
         )}
-      </Card>
-
-      <UnsavedBar
-        dirty={Boolean(draft)}
-        busy={save.isPending}
-        saveLabel={t("routingCard.save")}
-        onDiscard={() => {
-          setDraft(null);
-          setAttempted(false);
-        }}
-      />
-    </form>
+      </SectionCard>
+    </>
   );
 }

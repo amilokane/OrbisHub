@@ -2,7 +2,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-content: start;
-  gap: 12px;
+  gap: var(--space-3, 12px);
   min-width: 0;
   container-type: inline-size;
 }
@@ -10,14 +10,11 @@
 .detailBreadcrumb,
 .detailIdentityLine,
 .detailHeaderActions,
-.detailMeta,
-.detailBillingLine,
-.detailLatencyActions,
-.detailLatencyHeading {
+.detailMeta {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--space-2, 8px);
 }
 .detailBreadcrumb {
   flex-wrap: nowrap;
@@ -35,7 +32,7 @@
 .detailBreadcrumb [aria-current],
 .detailRemark,
 .detailCopyAddress > span,
-.detailTargetName {
+.overviewLatencyName {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -46,14 +43,15 @@
 }
 .card.hostDetailSummary {
   padding: 0;
+  border-radius: var(--radius-lg, 12px);
 }
 .hostDetailHeader {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 10px 20px;
-  padding: 14px 18px 12px;
+  gap: 8px 16px;
+  padding: 12px 16px 10px;
 }
 .hostDetailIdentity {
   display: grid;
@@ -66,17 +64,13 @@
 }
 .detailIdentityLine h1 {
   margin: 0 3px 0 0;
-  font-size: clamp(20px, 2.2vw, 25px);
-  line-height: 1.18;
+  font-size: clamp(18px, 2vw, 22px);
+  line-height: 1.2;
   overflow-wrap: anywhere;
 }
 .detailIdentityLine .badge {
   max-width: 100%;
   overflow-wrap: anywhere;
-}
-.detailIdentityLine .detailTag {
-  background: transparent;
-  box-shadow: inset 0 0 0 1px var(--border);
 }
 .detailMeta {
   gap: 4px 0;
@@ -90,12 +84,32 @@
   margin-inline: 7px;
   color: var(--muted-foreground);
 }
+.detailMetaTags {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.detailMetaTags .detailTag {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--border);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 500;
+}
+.detailExtraTags {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
 .detailCopyAddress {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   max-width: 100%;
-  padding: 2px 6px;
+  padding: 1px 6px;
   border-radius: 5px;
   background: var(--muted);
   color: var(--foreground);
@@ -108,7 +122,9 @@
   color: var(--foreground);
 }
 .detailRemark {
+  margin: 0;
   font-size: 12px;
+  line-height: 1.4;
 }
 .detailHeaderActions {
   gap: 6px;
@@ -117,197 +133,91 @@
   white-space: nowrap;
 }
 .detailHeaderActions > .actionMenuTrigger {
-  width: 35px;
-  height: 35px;
-  min-height: 35px;
+  width: 30px;
+  height: 30px;
+  min-height: 30px;
 }
 
-.hostDetailFacts {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr) minmax(0, 1fr) minmax(
-      0,
-      0.94fr
-    );
-  border-top: 1px solid var(--border);
-  font-variant-numeric: tabular-nums;
-}
-.hostDetailFacts > div {
-  display: grid;
-  align-content: start;
-  gap: 6px;
-  min-width: 0;
-  padding: 11px 16px;
-}
-.hostDetailFacts > div + div {
-  border-inline-start: 1px solid var(--border);
-}
-.hostDetailFacts dt,
-.detailLatencyHeading h2 {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0;
-}
-.hostDetailFacts dt,
-.hostDetailFacts dt svg,
-.detailLatencyHeading h2 svg {
-  color: var(--muted-foreground);
-}
-.hostDetailFacts dt svg {
-  width: 15px;
-  height: 15px;
-}
-.hostDetailFacts dd {
-  display: grid;
-  gap: 6px;
-  min-width: 0;
-}
-.detailMetricValue {
-  font-size: clamp(18px, 1.65vw, 24px);
-  line-height: 1.2;
-  letter-spacing: -.045em;
-  white-space: nowrap;
-}
-.detailRateChannels,
-.detailQuotaValue,
-.detailRateChannels span {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 4px 8px;
-  min-width: 0;
-}
-.detailRateChannels span {
-  align-items: center;
-  flex-wrap: nowrap;
-  gap: 2px;
-  white-space: nowrap;
-  font-size: 11px;
-}
-.detailRateChannels span:first-child svg {
-  color: var(--chart-1);
-}
-.detailRateChannels span:last-child svg {
-  color: var(--chart-2);
-}
-.detailResources {
-  display: grid;
-  gap: 4px;
-}
-.detailResource {
-  display: grid;
-  grid-template-columns: 5ch minmax(12px, 1fr) minmax(4.5ch, auto);
-  align-items: center;
-  gap: 0 7px;
-  font-size: 11px;
-  line-height: 1.35;
-}
-.detailResource strong {
-  text-align: end;
-  font-weight: 550;
-}
-.detailResource small {
-  grid-column: 2 / -1;
-  font-size: 10px;
-  white-space: nowrap;
-}
-.detailQuotaValue span,
-.detailBillingLine span:not(.badge) {
-  color: var(--muted-foreground);
-  font-size: 12px;
-  white-space: nowrap;
-}
-.detailQuotaMeter {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 8px;
-  align-items: center;
-}
-.detailMultiplier {
-  background: color-mix(in oklch, var(--info) 9%, var(--card));
-  color: color-mix(in oklch, var(--info) 74%, var(--foreground));
-  padding: 3px 9px;
-  font-size: 16px;
-  font-weight: 650;
-}
-
-.hostLatencyStrip {
+/* Compact KPI strip */
+.detailKpiRow {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px 14px;
+  gap: 6px 18px;
   padding: 9px 16px;
   border-top: 1px solid var(--border);
-  border-radius: 0 0 12px 12px;
-  background: color-mix(in oklch, var(--muted) 24%, var(--card));
+  border-radius: 0 0 var(--radius-lg, 12px) var(--radius-lg, 12px);
+  background: color-mix(in oklch, var(--muted) 22%, var(--card));
+  font-size: 12px;
 }
-.detailLatencyReadings {
-  display: grid;
-  flex: 1 1 290px;
-  gap: 7px;
-  min-width: 0;
+.detailKpiRow.isOffline {
+  justify-content: space-between;
+  gap: 8px 16px;
 }
-.detailLatencyHeading {
-  gap: 0 10px;
-}
-.detailLatencyHeading time,
-.detailLatencyEmpty {
-  font-size: 11px;
-  color: var(--muted-foreground);
-}
-.detailLatencyEmpty a {
-  margin-inline-start: 6px;
-  color: var(--info);
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-.detailLatencyPoints {
+.detailKpiOffline {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
 }
-.detailLatencyPoints li {
+.detailKpiOfflineText {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 3px 6px;
-  max-width: 100%;
-  padding: 3px 8px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--card);
-  font-size: 11px;
+  gap: 6px;
+  color: var(--muted-foreground);
 }
-.detailLatencyPoints strong,
-.detailLatencyPoints .badge {
-  flex: none;
-  white-space: nowrap;
-}
-.detailLatencyPoints strong {
-  font-family: var(--font-mono);
+.detailKpiOfflineText strong {
+  color: var(--foreground);
   font-weight: 600;
 }
-.detailLatencyPoints .badge {
-  border-radius: 999px;
-  padding: 1px 5px;
-  font-size: 10px;
+.detailKpiTrailing {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 18px;
 }
-.detailLatencyActions {
-  gap: 2px;
-  max-width: 100%;
-}
-.detailLatencyActions .btn {
-  gap: 4px;
-  padding-inline: 7px;
+.detailKpiItem {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
   white-space: nowrap;
 }
-.detailLatencyFallback {
-  padding: 12px 20px;
-  border-top: 1px solid var(--border);
+.detailKpiLabel {
+  color: var(--muted-foreground);
+  font-size: 11.5px;
 }
+.detailKpiValue {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+.detailKpiValue.isDanger,
+.overviewQuotaHead .isDanger {
+  color: var(--destructive);
+}
+.detailKpiValue.isWarning {
+  color: color-mix(in oklch, var(--warning) 75%, var(--foreground));
+}
+.detailKpiRate {
+  gap: 10px;
+}
+.detailKpiRatePair {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.detailKpiRatePair:first-child svg {
+  color: var(--chart-1);
+}
+.detailKpiRatePair:last-child svg {
+  color: var(--chart-2);
+}
+
+/* Sticky Tabs */
 .hostDetailTabsBar {
   position: sticky;
   top: 0;
@@ -384,57 +294,359 @@
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
+.detailTabBadge.isWarning {
+  background: color-mix(in oklch, var(--warning) 18%, var(--muted));
+  color: color-mix(in oklch, var(--warning) 75%, var(--foreground));
+}
 .hostDetailTabs a[aria-current] .detailTabBadge {
   background: var(--primary);
   color: var(--primary-foreground);
 }
+.hostDetailTabs a[aria-current] .detailTabBadge.isWarning {
+  background: var(--warning);
+  color: oklch(0.16 0.02 75);
+}
+.detailTabDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warning);
+  flex: none;
+}
 .detailWorkspace {
   min-width: 0;
 }
+
+/* Overview Tab */
+.overviewLayout {
+  display: grid;
+  gap: var(--space-3, 12px);
+  min-width: 0;
+}
+.overviewGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3, 12px);
+  align-items: start;
+  min-width: 0;
+}
+.overviewCol {
+  display: grid;
+  gap: var(--space-3, 12px);
+  align-content: start;
+  min-width: 0;
+}
+@container (min-width: 820px) {
+  .overviewGrid {
+    grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
+  }
+}
+
+/* System & Quota Card */
+.overviewResourceBlock,
+.overviewQuotaBlock {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.overviewQuotaBlock {
+  padding-top: var(--space-3, 12px);
+  border-top: 1px solid var(--border);
+}
+.overviewResources {
+  display: grid;
+  gap: 8px;
+}
+.overviewResourceRow {
+  display: grid;
+  grid-template-columns: 4.5ch minmax(40px, 1fr) minmax(5ch, auto);
+  align-items: center;
+  gap: 2px 10px;
+  font-size: 12px;
+}
+.overviewResourceLabel {
+  color: var(--muted-foreground);
+}
+.overviewResourcePct {
+  text-align: end;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+}
+.overviewResourceCap {
+  grid-column: 2 / -1;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.overviewConnRow {
+  padding-top: 2px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.overviewMutedLine {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--muted-foreground);
+}
+.overviewQuotaHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.overviewQuotaNums {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-family: var(--font-mono);
+}
+.overviewQuotaNums strong {
+  font-size: 16px;
+  font-weight: 650;
+}
+.overviewQuotaNums span {
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.overviewQuotaMeta {
+  display: grid;
+  gap: 4px;
+}
+.overviewBillingMeta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.overviewMultiplierBadge {
+  padding: 1px 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  background: color-mix(in oklch, var(--info) 10%, var(--card));
+  color: color-mix(in oklch, var(--info) 74%, var(--foreground));
+}
+
+/* Latency Card */
+.overviewLatencyList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+}
+.overviewLatencyList li + li {
+  border-top: 1px solid var(--border);
+}
+.overviewLatencyRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 6px;
+  margin-inline: -6px;
+  border-radius: var(--radius-sm, 6px);
+  text-align: start;
+  font-size: 12.5px;
+  transition: background-color 120ms ease;
+}
+.overviewLatencyRow:hover {
+  background: color-mix(in oklch, var(--muted) 60%, transparent);
+}
+.overviewLatencyName {
+  min-width: 0;
+  color: var(--foreground);
+  font-weight: 500;
+}
+.overviewLatencyRight {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 5px;
+  flex: none;
+}
+.overviewLatencyVal {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.overviewLatencyRight .badge {
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-size: 10px;
+}
+.overviewLatencyChevron {
+  color: var(--muted-foreground);
+  flex: none;
+}
+.overviewCardFootNote {
+  display: block;
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.detailLatencyEmpty {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--muted-foreground);
+}
+.detailLatencyEmpty a {
+  margin-inline-start: 6px;
+  color: var(--info);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* Compact Unlock Card */
+.unlockCompactIpList {
+  display: grid;
+  gap: 6px;
+}
+.unlockCompactIpRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 6px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm, 6px);
+  background: color-mix(in oklch, var(--muted) 32%, var(--card));
+  font-size: 12px;
+}
+.unlockCompactIpLabel {
+  flex: none;
+  min-width: 32px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+.unlockCompactIpAddr {
+  font: 600 12px / 1.4 var(--font-mono);
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+}
+.unlockCompactIpMeta {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-inline-start: auto;
+  min-width: 0;
+}
+.unlockCompactIpMeta small {
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.unlockCompactSvcGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(145px, 1fr));
+  gap: 6px;
+}
+.unlockCompactSvcItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm, 6px);
+  background: color-mix(in oklch, var(--foreground) 1.5%, var(--card));
+  font-size: 12px;
+  min-width: 0;
+}
+.unlockCompactSvcName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 520;
+}
+.unlockCompactSvcItem .badge {
+  flex: none;
+  padding: 1px 6px;
+  font-size: 11px;
+}
+.unlockCompactFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+/* Lightweight Module Status Strip */
+.overviewModulesBar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg, 12px);
+  background: var(--card);
+  box-shadow: var(--shadow-card);
+}
+.overviewModulesLabel {
+  flex: none;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+.overviewModuleChips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.overviewModuleChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: color-mix(in oklch, var(--muted) 42%, var(--card));
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 500;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+.overviewModuleChip:hover {
+  border-color: color-mix(in oklch, var(--muted-foreground) 45%, var(--border));
+  background: var(--muted);
+}
+.overviewModuleDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--muted-foreground);
+}
+.overviewModuleDot[data-tone="success"] {
+  background: var(--success);
+}
+.overviewModuleDot[data-tone="warning"] {
+  background: var(--warning);
+}
+.overviewModuleDot[data-tone="danger"] {
+  background: var(--destructive);
+}
+.overviewModuleDot[data-tone="info"] {
+  background: var(--info);
+}
+
+/* Kernels grid */
 .hostDetailKernels {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-}
-@container (max-width: 819px) {
-  .hostDetailFacts {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .hostDetailFacts > div:nth-child(odd) {
-    border-inline-start: 0;
-  }
-  .hostDetailFacts > div:nth-child(n + 3) {
-    border-top: 1px solid var(--border);
-  }
+  gap: var(--space-3, 12px);
 }
 @container (max-width: 640px) {
   .hostDetailKernels {
     grid-template-columns: minmax(0, 1fr);
   }
   .hostDetailHeader,
-  .hostDetailFacts > div,
-  .hostLatencyStrip {
-    padding: 12px 14px;
-  }
-}
-@container (max-width: 360px) {
-  .detailLatencyActions {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    width: 100%;
-  }
-  .detailLatencyActions .btn {
-    flex-direction: column;
-    gap: 2px;
-    padding: 4px 1px;
-    font-size: 11px;
-    white-space: normal;
-  }
-  .hostDetailFacts {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .hostDetailFacts > div + div {
-    border-inline-start: 0;
-    border-top: 1px solid var(--border);
+  .detailKpiRow {
+    padding-inline: 14px;
   }
 }

@@ -83,14 +83,20 @@ export function InboundRow({
   );
   const edit = () => cfg && onEdit(cfg);
   const pending = toggle.isPending;
+  const enabledState = pending ? toggle.variables : item.enabled;
   const editable = !!cfg && !!kernel && !pending;
+  const dotActive = hostDetail ? enabledState : Boolean(host?.online);
+  const dotLabel = hostDetail
+    ? t(enabledState ? "enabled" : "disabled")
+    : t(host?.online ? "online" : "offline");
+  const dimmed = hostDetail && !enabledState;
   const identity = (
     <div className="inboundIdentity">
       <span
-        className={`statusDot${host?.online ? " isOnline" : ""}`}
+        className={`statusDot${dotActive ? " isOnline" : ""}`}
         role="img"
-        aria-label={t(host?.online ? "online" : "offline")}
-        title={t(host?.online ? "online" : "offline")}
+        aria-label={dotLabel}
+        title={dotLabel}
       />
       <button
         type="button"
@@ -131,13 +137,13 @@ export function InboundRow({
         role="switch"
         aria-label={t("management.enableNamed", { name: item.name })}
         disabled={pending}
-        checked={pending ? toggle.variables : item.enabled}
+        checked={enabledState}
         onChange={(e) => toggle.mutate(e.target.checked)}
       />
     </div>
   );
   return view === "cards" ? (
-    <Card className="inboundCard">
+    <Card className={`inboundCard${dimmed ? " isDisabled" : ""}`}>
       {identity}
       {hostDetail ? (
         <div className="hostInboundFingerprint">
@@ -154,7 +160,7 @@ export function InboundRow({
       {actions}
     </Card>
   ) : (
-    <tr>
+    <tr className={dimmed ? "isDisabled" : undefined}>
       <td>{identity}</td>
       <td className="fingerprint">
         {stackTags || stack.join(t("management.separator"))}

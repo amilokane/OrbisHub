@@ -20,11 +20,10 @@ import {
   useResource,
 } from "../../api";
 import { copyText } from "../../clipboard";
-import { CopyButton, ErrorState } from "../../components/common";
+import { CopyButton, ErrorState, SectionCard } from "../../components/common";
 import {
   Badge,
   Button,
-  Card,
   Dialog,
   Input,
   Label,
@@ -66,9 +65,24 @@ function Preview({ path }: { path: string }) {
   if (q.error) return <ErrorState error={q.error} retry={q.refetch} />;
   if (!q.data) return <Skeleton />;
   const text = displayJSON(q.data.config);
+  const fullHash = q.data.config_hash;
   const inSync = q.data.sync_status === "synced";
   const hasSynced =
     q.data.sync_status === "synced" || q.data.sync_status === "drifted";
+
+  async function copyFullHash() {
+    if (!fullHash) return;
+    try {
+      if (!(await copyText(fullHash))) {
+        toast.error(t("failed"));
+        return;
+      }
+      toast.success(t("copied"));
+    } catch {
+      toast.error(t("failed"));
+    }
+  }
+
   return (
     <div className="kernelDrawerStack">
       <div className="kernelDrawerToolbar">
@@ -82,9 +96,18 @@ function Preview({ path }: { path: string }) {
                   : "hostDetail.kernel.notSynced",
             )}
           </Badge>
-          <code className="kernelDrawerHash" title={q.data.config_hash}>
-            {q.data.config_hash.slice(0, 12)}
-          </code>
+          {fullHash && (
+            <button
+              type="button"
+              className="kernelHash kernelDrawerHash"
+              title={fullHash}
+              aria-label={t("hostDetail.kernel.copyHash")}
+              onClick={copyFullHash}
+            >
+              <span>{fullHash.slice(0, 12)}</span>
+              <Copy size={11} aria-hidden="true" />
+            </button>
+          )}
         </div>
         <div className="row wrap">
           <Label className="kernelRedactToggle">
@@ -195,10 +218,16 @@ function Logs({ path }: { path: string }) {
     </div>
   );
 }
+
 export function KernelCard({
   node,
   cap,
-}: { node: Node; cap: KernelCapabilities }) {
+  embedded = false,
+}: {
+  node: Node;
+  cap: KernelCapabilities;
+  embedded?: boolean;
+}) {
   const { t } = useTranslation();
   const state: NodeKernel | undefined = node.kernels?.find(
     (k) => k.kernel_type === cap.type,
@@ -240,38 +269,41 @@ export function KernelCard({
   const installLabel = t(
     state?.installed ? "install" : "hostDetail.kernel.install",
   );
-  const hash = state?.config_hash;
   const [refreshingReleases, setRefreshingReleases] = useState(false);
-  async function copyHash() {
-    if (!hash) return;
-    try {
-      if (!(await copyText(hash))) {
-        toast.error(t("failed"));
-        return;
-      }
-      toast.success(t("copied"));
-    } catch {
-      toast.error(t("failed"));
-    }
-  }
+
+  const statusBadge = (
+    <Badge className={state?.running && node.online ? "success" : ""}>
+      {(state?.installed || state?.running) && <b />}
+      {t(
+        state?.running && node.online
+          ? "running"
+          : state?.installed
+            ? "stopped"
+            : "notInstalled",
+      )}
+    </Badge>
+  );
+
+  const configBadge = state?.last_error?.trim() ? (
+    <Badge className="danger">{t("hostDetail.kernel.configError")}</Badge>
+  ) : state?.config_hash ? (
+    <Badge className="success">{t("hostDetail.kernel.configApplied")}</Badge>
+  ) : state?.installed ? (
+    <Badge>{t("hostDetail.kernel.configMissing")}</Badge>
+  ) : (
+    <span className="muted">—</span>
+  );
+
   return (
-    <Card className="kernelControl">
-      <header className="kernelControlHead">
-        <h2>
-          <Box size={18} aria-hidden="true" />
-          {cap.name}
-        </h2>
-        <Badge className={state?.running ? "success" : ""}>
-          {(state?.installed || state?.running) && <b />}
-          {t(
-            state?.running
-              ? "running"
-              : state?.installed
-                ? "stopped"
-                : "notInstalled",
-          )}
-        </Badge>
-      </header>
+    <SectionCard
+      compact
+      embedded={embedded}
+      icon={<Box size={16} />}
+      title={cap.name}
+      actions={statusBadge}
+      className="kernelControl"
+      bodyClassName="kernelControlBody"
+    >
       <dl className="kernelMeta">
         <div>
           <dt>{t("version")}</dt>
@@ -282,23 +314,8 @@ export function KernelCard({
           </dd>
         </div>
         <div>
-          <dt>{t("configHash")}</dt>
-          <dd>
-            {hash ? (
-              <button
-                type="button"
-                className="kernelHash"
-                title={hash}
-                aria-label={t("hostDetail.kernel.copyHash")}
-                onClick={copyHash}
-              >
-                <span>{hash}</span>
-                <Copy size={12} aria-hidden="true" />
-              </button>
-            ) : (
-              <code>{t("hostsUI.unknown")}</code>
-            )}
-          </dd>
+          <dt>{t("hostDetail.kernel.syncStatus")}</dt>
+          <dd>{configBadge}</dd>
         </div>
       </dl>
       {state?.last_error && (
@@ -384,9 +401,9 @@ export function KernelCard({
             >
               <Label>
                 {t("version")}
-                <div className="row" style={{ gap: "0.5rem" }}>
+                <div className="kernelVersionRow">
                   <Select
-                    style={{ flex: 1 }}
+                    className="kernelVersionSelect"
                     value={customVersion ? "__custom__" : version}
                     onChange={(e) => {
                       const val = e.target.value;
@@ -496,6 +513,6 @@ export function KernelCard({
           )}
         </Dialog>
       )}
-    </Card>
+    </SectionCard>
   );
 }

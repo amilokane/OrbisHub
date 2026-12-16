@@ -172,6 +172,15 @@
   display: grid;
   gap: 10px;
   padding: 14px;
+  transition: opacity 140ms ease;
+}
+.inboundCard.isDisabled,
+.managementTable tbody tr.isDisabled {
+  opacity: 0.58;
+}
+.inboundCard.isDisabled:is(:hover, :focus-within),
+.managementTable tbody tr.isDisabled:is(:hover, :focus-within) {
+  opacity: 0.85;
 }
 .inboundIdentity {
   min-width: 0;

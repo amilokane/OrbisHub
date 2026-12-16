@@ -50,15 +50,12 @@ function HostNetworkSummary({ node }: { node: Node }) {
     services.length > 0 && services.every((s) => s.status === "originals");
 
   return (
-    <Link
-      className="hostNetSummary"
-      to={`/hosts/${node.id}?tab=network`}
-      aria-label={t("hostDetail.tabs.network")}
-      title={fullTooltip || "DDNS"}
-    >
+    <div className="hostNetSummary">
       {ddns?.enabled && (
-        <span
+        <Link
           className={`hostNetChip ${ddns.last_error ? "isDdnsError" : "isDdns"}`}
+          to={`/hosts/${node.id}?tab=network#ddns`}
+          aria-label={t("ddns.title")}
           title={
             ddns.last_error ||
             ddns.record_domain ||
@@ -68,19 +65,24 @@ function HostNetworkSummary({ node }: { node: Node }) {
           }
         >
           {ddns.last_error ? "DDNS !" : "DDNS"}
-        </span>
+        </Link>
       )}
       {services.length > 0 && (
-        <span className="hostUnlockSummary">
+        <Link
+          className="hostUnlockSummary"
+          to={`/hosts/${node.id}?tab=overview`}
+          aria-label={t("unlockProbe.title")}
+          title={fullTooltip}
+        >
           <span
             className={`hostUnlockDot ${allOriginals ? "isOriginals" : "isUnlocked"}`}
             aria-hidden="true"
           />
           <span className="hostUnlockText">{summaryText}</span>
           {overflow > 0 && <span className="hostUnlockMore">+{overflow}</span>}
-        </span>
+        </Link>
       )}
-    </Link>
+    </div>
   );
 }
 

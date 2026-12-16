@@ -92,7 +92,7 @@ export function KernelsOverviewTab({ nodes }: { nodes: Node[] }) {
           </header>
           <div className="kernelGrid">
             {kernels.map((cap) => (
-              <KernelCard key={cap.type} node={node} cap={cap} />
+              <KernelCard key={cap.type} node={node} cap={cap} embedded />
             ))}
           </div>
         </section>

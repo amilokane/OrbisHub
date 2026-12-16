@@ -1,7 +1,9 @@
 import { queryOptions, useMutation, useQuery } from "@tanstack/react-query";
+import type { TFunction } from "i18next";
 import {
   AlertCircle,
   Cable,
+  ChevronRight,
   Cpu,
   Gauge,
   History,
@@ -11,6 +13,7 @@ import {
   Network,
   RefreshCw,
   RotateCcw,
+  Shuffle,
   SlidersHorizontal,
   Terminal,
   Unplug,
@@ -27,8 +30,8 @@ import {
   useResource,
 } from "../../api";
 import { appPath } from "../../appPath";
-import { CopyButton } from "../../components/common";
-import { Badge, Button, Card, Dialog, Skeleton } from "../../components/ui";
+import { CopyButton, SectionCard } from "../../components/common";
+import { Badge, Button, Skeleton } from "../../components/ui";
 import type { Key } from "../../i18n";
 import "./tuning.css";
 
@@ -128,72 +131,100 @@ const reasons: Record<string, Key> = {
   "Cancelled and restored the previous settings.": "tuning.cancelRestored",
 };
 
-function JobSummary({ job }: { job: Job }) {
+function formatJobMessage(message: string, t: TFunction) {
+  return message
+    .split(/(?<=\.)\s+/)
+    .map((part) => {
+      if (reasons[part]) return t(reasons[part]);
+      const measured =
+        /^Passive TCP measurements: ([\d.]+) Mbit\/s, ([\d.]+) ms RTT\.$/.exec(
+          part,
+        );
+      if (measured)
+        return t("tuning.measured", {
+          rate: measured[1],
+          rtt: measured[2],
+        });
+      const target = /^Buffer target (\d+) bytes\.$/.exec(part);
+      if (target)
+        return t("tuning.bufferTarget", {
+          size: bytes(Number(target[1])),
+        });
+      return part;
+    })
+    .join(" ");
+}
+
+function JobSummary({
+  job,
+  defaultDiffOpen = false,
+}: {
+  job: Job;
+  defaultDiffOpen?: boolean;
+}) {
   const { t, i18n } = useTranslation();
+  const [diffOpen, setDiffOpen] = useState(defaultDiffOpen);
   const formatTime = (unix: number) =>
     new Date(unix * 1000).toLocaleString(i18n.language);
+  const changeCount = job.changes?.length ?? 0;
+
   return (
     <div className="tuningJob">
-      <div className="row wrap">
+      <div className="tuningJobHead">
         <strong>{t(`tuning.action.${job.action}`)}</strong>
         <Badge className={stateTone[job.state]}>
           {t(`tuning.state.${job.state}`)}
         </Badge>
         {job.admin && <small>{job.admin}</small>}
+        <small className="tuningJobTime">
+          {t("tuning.started", { time: formatTime(job.started_at) })}
+          {!!job.finished_at &&
+            ` · ${t("tuning.finished", { time: formatTime(job.finished_at) })}`}
+        </small>
       </div>
-      <small>
-        {t("tuning.started", { time: formatTime(job.started_at) })}
-        {!!job.finished_at &&
-          ` · ${t("tuning.finished", { time: formatTime(job.finished_at) })}`}
-      </small>
-      {job.message && (
-        <p>
-          {job.message
-            .split(/(?<=\.)\s+/)
-            .map((part) => {
-              if (reasons[part]) return t(reasons[part]);
-              const measured =
-                /^Passive TCP measurements: ([\d.]+) Mbit\/s, ([\d.]+) ms RTT\.$/.exec(
-                  part,
-                );
-              if (measured)
-                return t("tuning.measured", {
-                  rate: measured[1],
-                  rtt: measured[2],
-                });
-              const target = /^Buffer target (\d+) bytes\.$/.exec(part);
-              if (target)
-                return t("tuning.bufferTarget", {
-                  size: bytes(Number(target[1])),
-                });
-              return part;
-            })
-            .join(" ")}
-        </p>
-      )}
-      {!!job.changes?.length && (
-        <table className="tuningDiff">
-          <thead>
-            <tr>
-              <th scope="col">{t("tuning.parameter")}</th>
-              <th scope="col">{t("tuning.before")}</th>
-              <th scope="col">{t("tuning.after")}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {job.changes.map((change) => (
-              <tr key={change.key}>
-                <th scope="row">{change.key}</th>
-                <td>
-                  <del>{change.before || "—"}</del>
-                </td>
-                <td>
-                  <ins>{change.after || "—"}</ins>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+      {job.message && <p>{formatJobMessage(job.message, t)}</p>}
+      {changeCount > 0 && (
+        <div className="tuningDiffWrap">
+          <button
+            type="button"
+            className="tuningDiffToggle"
+            aria-expanded={diffOpen}
+            onClick={() => setDiffOpen((open) => !open)}
+          >
+            <ChevronRight
+              size={14}
+              className={diffOpen ? "isExpanded" : undefined}
+              aria-hidden="true"
+            />
+            {diffOpen
+              ? t("hostDetail.tuning.hideDiff")
+              : t("hostDetail.tuning.showDiff", { count: changeCount })}
+          </button>
+          {diffOpen && job.changes && (
+            <table className="tuningDiff">
+              <thead>
+                <tr>
+                  <th scope="col">{t("tuning.parameter")}</th>
+                  <th scope="col">{t("tuning.before")}</th>
+                  <th scope="col">{t("tuning.after")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {job.changes.map((change) => (
+                  <tr key={change.key}>
+                    <th scope="row">{change.key}</th>
+                    <td>
+                      <del>{change.before || "—"}</del>
+                    </td>
+                    <td>
+                      <ins>{change.after || "—"}</ins>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
       )}
     </div>
   );
@@ -264,7 +295,7 @@ export function HostTuningCard({ node }: { node: Node }) {
     `${location.origin}${appPath("")}`;
   const installCommand = `curl -fsSLg '${base.replace(/'/g, "'\\''")}/install/tuning.sh' | sudo bash`;
   const { t } = useTranslation();
-  const [showHistory, setShowHistory] = useState(false);
+  const [showAllRecords, setShowAllRecords] = useState(false);
   const [syncingPortHops, setSyncingPortHops] = useState(false);
   const path = `nodes/${node.id}/tuning`;
   const historyPath = `${path}/history`;
@@ -295,53 +326,47 @@ export function HostTuningCard({ node }: { node: Node }) {
       void client.invalidateQueries({ queryKey: [path] });
     },
   });
-  const latest = history.data?.[0] ?? status.data?.current;
+
+  const records =
+    history.data ?? (status.data?.current ? [status.data.current] : []);
+  const latest = records[0] ?? status.data?.current;
   const busy =
     action.isPending || working(latest) || working(status.data?.current);
   const current = connected && !status.error ? status.data : undefined;
   const snapshot = current?.snapshot;
-  const writable = current?.supported && current.writable;
+  const writable = Boolean(current?.supported && current.writable);
   const needsHelper = current?.reason === "Host tuning helper is not connected";
   const agentVersion = node.agent_version?.replace(/^v/, "").trim();
   const helperVersion = current?.helper_version?.replace(/^v/, "").trim();
   const helperOutdated =
-    !!writable &&
+    writable &&
     !!agentVersion &&
     (!helperVersion || helperVersion !== agentVersion);
+
+  const visibleRecords = showAllRecords ? records : records.slice(0, 3);
+  const hiddenCount = Math.max(0, records.length - 3);
+
   return (
     <div className="hostTuning">
-      <Card className="tuningPanel">
-        <header className="row wrap spread">
-          <h2>{t("tuning.title")}</h2>
-          <div className="row wrap tuningActions">
-            <Button
-              className="primary sm"
-              disabled={!writable || busy}
-              onClick={() => action.mutate("apply")}
-            >
-              <SlidersHorizontal size={14} aria-hidden="true" />
-              {t("tuning.action.apply")}
-            </Button>
-            <Button
-              className="sm"
-              disabled={!connected || status.isFetching}
-              onClick={() => status.refetch()}
-            >
-              <RefreshCw size={14} aria-hidden="true" />
-              {t("refresh")}
-            </Button>
-            {current?.can_rollback && writable && (
-              <Button
-                className="sm ghost"
-                disabled={busy}
-                onClick={() => action.mutate("rollback")}
-              >
-                <RotateCcw size={14} aria-hidden="true" />
-                {t("hostDetail.tuning.rollback")}
-              </Button>
-            )}
-          </div>
-        </header>
+      <SectionCard
+        icon={<SlidersHorizontal size={16} />}
+        title={t("tuning.title")}
+        className="tuningPanel"
+        actions={
+          <Button
+            className="sm ghost"
+            disabled={!connected || status.isFetching}
+            onClick={() => status.refetch()}
+          >
+            <RefreshCw
+              size={13}
+              aria-hidden="true"
+              className={status.isFetching ? "latencySpin" : undefined}
+            />
+            {t("refresh")}
+          </Button>
+        }
+      >
         {!connected ? (
           <div className="tuningNotice">
             <Unplug size={18} aria-hidden="true" />
@@ -403,6 +428,59 @@ export function HostTuningCard({ node }: { node: Node }) {
             {snapshot && <TuningSpecs snapshot={snapshot} />}
           </>
         )}
+
+        <div className="tuningApplyBar">
+          <p className="tuningApplyHint">{t("hostDetail.tuning.applyHint")}</p>
+          <div className="tuningActions">
+            <Button
+              className="primary sm"
+              disabled={!writable || busy}
+              onClick={() => action.mutate("apply")}
+            >
+              <SlidersHorizontal size={14} aria-hidden="true" />
+              {t("tuning.action.apply")}
+            </Button>
+            {current?.can_rollback && writable && (
+              <Button
+                className="sm"
+                disabled={busy}
+                onClick={() => action.mutate("rollback")}
+              >
+                <RotateCcw size={14} aria-hidden="true" />
+                {t("hostDetail.tuning.rollback")}
+              </Button>
+            )}
+          </div>
+        </div>
+
+        {latest && working(latest) && (
+          <div className="tuningLiveJob" aria-live="polite">
+            <div className="tuningLiveJobCopy">
+              <strong>{t(`tuning.action.${latest.action}`)}</strong>
+              <Badge className={stateTone[latest.state]}>
+                {t(`tuning.state.${latest.state}`)}
+              </Badge>
+              {latest.message && (
+                <small>{formatJobMessage(latest.message, t)}</small>
+              )}
+            </div>
+            {connected && latest.action === "apply" && (
+              <Button
+                className="sm"
+                disabled={
+                  action.isPending ||
+                  (action.isSuccess &&
+                    action.variables === "cancel" &&
+                    action.data?.id === latest.id)
+                }
+                onClick={() => action.mutate("cancel")}
+              >
+                {t("tuning.action.cancel")}
+              </Button>
+            )}
+          </div>
+        )}
+
         {action.error && (
           <div role="alert" className="tuningNotice danger">
             <AlertCircle size={18} aria-hidden="true" />
@@ -411,16 +489,15 @@ export function HostTuningCard({ node }: { node: Node }) {
               : action.error.message}
           </div>
         )}
-      </Card>
-      <Card className="tuningPanel">
-        <header className="row wrap spread">
-          <div>
-            <h2>{t("tuning.portHoppingTitle")}</h2>
-            <p className="muted" style={{ margin: "4px 0 0" }}>
-              {t("tuning.portHoppingDesc")}
-            </p>
-          </div>
-          {connected && current?.writable && (
+      </SectionCard>
+
+      <SectionCard
+        icon={<Shuffle size={16} />}
+        title={t("tuning.portHoppingTitle")}
+        description={t("tuning.portHoppingDesc")}
+        className="tuningPanel"
+        actions={
+          connected && current?.writable ? (
             <Button
               className="sm subtle"
               disabled={syncingPortHops}
@@ -441,18 +518,23 @@ export function HostTuningCard({ node }: { node: Node }) {
                 }
               }}
             >
-              <RefreshCw size={14} aria-hidden="true" />
+              <RefreshCw
+                size={13}
+                aria-hidden="true"
+                className={syncingPortHops ? "latencySpin" : undefined}
+              />
               {t("tuning.syncPortHopping")}
             </Button>
-          )}
-        </header>
-        <div className="stack" style={{ gap: 8 }}>
-          <div className="row" style={{ gap: 8, alignItems: "center" }}>
+          ) : undefined
+        }
+      >
+        <div className="tuningHopStack">
+          <div className="tuningHopRow">
             <span className="muted">{t("tuning.portHopBackend")}:</span>
             <Badge>{current?.port_hop_backend || "—"}</Badge>
           </div>
           {current?.port_hops?.length ? (
-            <div className="row wrap" style={{ gap: 8 }}>
+            <div className="tuningHopBadges">
               {current.port_hops.map((rule) => (
                 <Badge key={rule.listen_port} className="success">
                   UDP {rule.port_ranges.join(", ")} → :{rule.listen_port}
@@ -460,76 +542,51 @@ export function HostTuningCard({ node }: { node: Node }) {
               ))}
             </div>
           ) : (
-            <p className="muted" style={{ margin: 0 }}>
-              {t("tuning.noPortHopRules")}
-            </p>
+            <p className="tuningHopEmpty">{t("tuning.noPortHopRules")}</p>
           )}
         </div>
-      </Card>
-      <Card className="tuningPanel">
-        <header className="row wrap spread">
-          <h2>{t("hostDetail.tuning.latest")}</h2>
-          <Button className="sm ghost" onClick={() => setShowHistory(true)}>
-            <History size={14} aria-hidden="true" />
-            {t("hostDetail.tuning.allHistory")}
-          </Button>
-        </header>
-        {latest ? (
-          <div className="tuningLast" aria-live="polite">
-            <JobSummary job={latest} />
-            {connected && latest.action === "apply" && working(latest) && (
-              <Button
-                className="sm"
-                disabled={
-                  action.isPending ||
-                  (action.isSuccess &&
-                    action.variables === "cancel" &&
-                    action.data?.id === latest.id)
-                }
-                onClick={() => action.mutate("cancel")}
-              >
-                {t("tuning.action.cancel")}
-              </Button>
-            )}
-          </div>
-        ) : history.error ? (
-          <div className="row wrap">
+      </SectionCard>
+
+      <SectionCard
+        icon={<History size={16} />}
+        title={t("hostDetail.tuning.records")}
+        className="tuningPanel"
+      >
+        {history.error && records.length === 0 ? (
+          <div className="tuningHistoryError">
             <p role="alert">{history.error.message}</p>
             <Button className="sm" onClick={() => history.refetch()}>
               {t("retry")}
             </Button>
           </div>
-        ) : history.isPending ? (
+        ) : history.isPending && records.length === 0 ? (
           <Skeleton />
-        ) : (
-          <p>{t("tuning.noHistory")}</p>
-        )}
-      </Card>
-      {showHistory && (
-        <Dialog
-          title={t("tuning.history")}
-          onClose={() => setShowHistory(false)}
-        >
-          {history.error ? (
-            <div className="stack">
-              <p role="alert">{history.error.message}</p>
-              <Button onClick={() => history.refetch()}>{t("retry")}</Button>
-            </div>
-          ) : history.isPending ? (
-            <Skeleton />
-          ) : history.data.length === 0 ? (
-            <p>{t("tuning.noHistory")}</p>
-          ) : (
-            <ol className="tuningHistory">
-              {history.data.map((job) => (
+        ) : visibleRecords.length > 0 ? (
+          <>
+            <ol className="tuningHistory" aria-live="polite">
+              {visibleRecords.map((job, idx) => (
                 <li key={job.id}>
-                  <JobSummary job={job} />
+                  <JobSummary job={job} defaultDiffOpen={idx === 0} />
                 </li>
               ))}
             </ol>
-          )}
-        </Dialog>
-      )}
+            {hiddenCount > 0 && (
+              <div className="tuningHistoryMore">
+                <Button
+                  className="sm ghost"
+                  onClick={() => setShowAllRecords((open) => !open)}
+                >
+                  {showAllRecords
+                    ? t("hostDetail.tuning.showLess")
+                    : t("hostDetail.tuning.showMore", { count: hiddenCount })}
+                </Button>
+              </div>
+            )}
+          </>
+        ) : (
+          <p className="tuningHopEmpty">{t("tuning.noHistory")}</p>
+        )}
+      </SectionCard>
     </div>
   );
 }

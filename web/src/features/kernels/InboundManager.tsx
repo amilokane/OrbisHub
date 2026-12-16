@@ -1,6 +1,6 @@
 import { useMutation } from "@tanstack/react-query";
 import { Layers, Plus } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { Link, useSearchParams } from "react-router-dom";
@@ -71,6 +71,15 @@ export function InboundManager({
   const effectiveView: ListView = narrow ? "cards" : view;
   const [modal, open] = useState<Modal | null>(null);
   const hostDetail = nodeId !== undefined;
+  const hideFilters = hostDetail && records.length < 6;
+  useEffect(() => {
+    if (hideFilters) {
+      setKernel("");
+      setProtocol("");
+    }
+  }, [hideFilters]);
+  const effectiveKernel = hideFilters ? "" : kernel;
+  const effectiveProtocol = hideFilters ? "" : protocol;
   const byId = new Map(hosts.map((h) => [h.id, h]));
   const counts = new Map<number, number>();
   for (const i of records)
@@ -78,9 +87,9 @@ export function InboundManager({
   const query = search.trim().toLowerCase();
   const items = records.filter(
     (i) =>
-      (!kernel || i.kernel_type === kernel) &&
+      (!effectiveKernel || i.kernel_type === effectiveKernel) &&
       (!owner || i.node_id === owner) &&
-      (!protocol || i.protocol === protocol) &&
+      (!effectiveProtocol || i.protocol === effectiveProtocol) &&
       [i.name, hostDetail ? "" : byId.get(i.node_id)?.name, i.port, i.protocol]
         .join(" ")
         .toLowerCase()
@@ -227,30 +236,34 @@ export function InboundManager({
           onChange={setSearch}
         />
         <div className="toolbarGroup">
-          <Select
-            aria-label={t("kernel")}
-            value={kernel}
-            onChange={(e) => setKernel(e.target.value)}
-          >
-            <option value="">{t("allKernels")}</option>
-            {kernels.map((k) => (
-              <option key={k.type} value={k.type}>
-                {stackLabel(k.type, t)}
-              </option>
-            ))}
-          </Select>
-          <Select
-            aria-label={t("protocol")}
-            value={protocol}
-            onChange={(e) => setProtocol(e.target.value)}
-          >
-            <option value="">{t("allProtocols")}</option>
-            {protocols.map((p) => (
-              <option key={p} value={p}>
-                {stackLabel(p, t)}
-              </option>
-            ))}
-          </Select>
+          {!hideFilters && (
+            <>
+              <Select
+                aria-label={t("kernel")}
+                value={kernel}
+                onChange={(e) => setKernel(e.target.value)}
+              >
+                <option value="">{t("allKernels")}</option>
+                {kernels.map((k) => (
+                  <option key={k.type} value={k.type}>
+                    {stackLabel(k.type, t)}
+                  </option>
+                ))}
+              </Select>
+              <Select
+                aria-label={t("protocol")}
+                value={protocol}
+                onChange={(e) => setProtocol(e.target.value)}
+              >
+                <option value="">{t("allProtocols")}</option>
+                {protocols.map((p) => (
+                  <option key={p} value={p}>
+                    {stackLabel(p, t)}
+                  </option>
+                ))}
+              </Select>
+            </>
+          )}
           {!narrow && (
             <ViewSwitch
               value={view}

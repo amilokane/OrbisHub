@@ -263,6 +263,9 @@ dialog:has(.latencyTrend) {
 .latencySummary tbody tr {
   border-top: 1px solid var(--border);
 }
+.latencySummary tbody tr.isFocused {
+  background: color-mix(in oklch, var(--info) 8%, var(--card));
+}
 .latencySummary td {
   white-space: nowrap;
 }
@@ -271,6 +274,44 @@ dialog:has(.latencyTrend) {
   align-items: center;
   gap: 6px;
   overflow-wrap: anywhere;
+}
+.latencySummaryBtn {
+  text-align: start;
+  color: inherit;
+  font: inherit;
+}
+.latencySummaryBtn:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.latencyTargetPills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.latencyTargetPills button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 520;
+}
+.latencyTargetPills button:hover {
+  background: var(--muted);
+  color: var(--foreground);
+}
+.latencyTargetPills button[aria-pressed="true"] {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--primary-foreground);
 }
 .latencySummaryLoss {
   color: var(--destructive);

@@ -742,6 +742,12 @@
       "h6": "Every 6 hours",
       "h12": "Every 12 hours",
       "h24": "Every 24 hours"
+    },
+    "groups": {
+      "coreTitle": "Site & runtime",
+      "coreDesc": "Configure public URL, release download proxy, default theme, retention, and scheduled checks.",
+      "portalTitle": "Subscriptions & portal",
+      "portalDesc": "Configure subscription URL prefix, automatic region groups, and user self-service portal options."
     }
   },
   "planned": "Planned module",

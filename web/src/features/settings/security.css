@@ -1,7 +1,7 @@
 .secPage {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 16px;
+  gap: var(--space-3, 12px);
   min-width: 0;
 }
 
@@ -143,8 +143,8 @@
 .secWorkbench {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-  align-items: start;
+  gap: var(--space-3, 12px);
+  align-items: stretch;
 }
 
 @container (max-width: 740px) {
@@ -153,75 +153,18 @@
   }
 }
 
-.secPanelCard {
-  display: grid;
-  align-content: start;
-  gap: 16px;
-  min-width: 0;
-}
-
-.secPanelHead {
+.secPasswordBody,
+.sec2FABody {
   display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px 14px;
-}
-
-.secPanelTitle {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  min-width: 0;
-}
-
-.secPanelTitle h2 {
-  margin: 0;
-  font-size: 15.5px;
-  line-height: 1.35;
-}
-
-.secPanelTitle p {
-  margin: 3px 0 0;
-  font-size: 12px;
-  line-height: 1.45;
-  color: var(--muted-foreground);
-}
-
-.secIconTile {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  border-radius: 9px;
-  border: 1px solid var(--border);
-  background: color-mix(in oklch, var(--muted) 75%, var(--card));
-  color: var(--foreground);
-}
-
-.secIconTile.success {
-  border-color: color-mix(in oklch, var(--success) 34%, var(--border));
-  background: color-mix(in oklch, var(--success) 12%, var(--card));
-  color: color-mix(in oklch, var(--success) 72%, var(--foreground));
-}
-
-.secIconTile.warning {
-  border-color: color-mix(in oklch, var(--warning) 34%, var(--border));
-  background: color-mix(in oklch, var(--warning) 12%, var(--card));
-  color: color-mix(in oklch, var(--warning) 74%, var(--foreground));
-}
-
-.secIconTile.info {
-  border-color: color-mix(in oklch, var(--info) 32%, var(--border));
-  background: color-mix(in oklch, var(--info) 12%, var(--card));
-  color: color-mix(in oklch, var(--info) 74%, var(--foreground));
+  flex-direction: column;
+  gap: 14px;
 }
 
 /* Clean Password Form inside half-width card */
 .secPasswordBody form {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
+  flex: 1;
   gap: 13px;
   margin: 0;
 }
@@ -237,9 +180,13 @@
   font-size: 13px;
 }
 
-.secPasswordBody form > button[type="submit"] {
-  justify-self: end;
-  margin-top: 2px;
+.secPasswordBody form > button[type="submit"],
+.secCardFooterAction {
+  display: flex;
+  justify-content: flex-end;
+  align-self: flex-end;
+  margin-top: auto;
+  padding-top: 4px;
 }
 
 /* 2FA Setup & Management */

@@ -77,16 +77,16 @@
 .settingsStack {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 16px;
+  gap: var(--space-3, 12px);
 }
-.settingsCanvas .settingsCard {
-  padding: clamp(16px, 3.4cqi, 26px);
+.settingsCanvas .settingsCard:not(.sectionCard) {
+  padding: clamp(16px, 3cqi, 22px);
 }
 .settingsCardHeader {
-  margin-bottom: 18px;
+  margin-bottom: 16px;
 }
 .settingsCardHeader h2 {
-  font-size: 17px;
+  font-size: 16px;
   line-height: 1.4;
 }
 .settingsCardHeader p {
@@ -94,24 +94,38 @@
 }
 .settingsForm {
   margin: 0;
-  gap: 0;
 }
 .settingsForm fieldset {
   min-width: 0;
 }
+.settingsRowsGroup {
+  padding-inline: var(--space-4, 16px);
+}
 .settingsRow {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(240px, 340px);
+  grid-template-columns: minmax(0, 1fr) minmax(240px, 380px);
   align-items: center;
-  gap: 8px 24px;
-  padding-block: 15px;
+  gap: 8px 32px;
+  padding-block: 14px;
   border-top: 1px solid var(--border);
+}
+.settingsRow:first-child {
+  border-top: 0;
+}
+.settingsRow.isMultiline {
+  align-items: start;
+}
+.settingsRow.isSwitch {
+  grid-template-columns: minmax(0, 1fr) auto;
 }
 .settingsRowLabel,
 .settingsField {
   display: grid;
   min-width: 0;
   gap: 4px;
+}
+.settingsField.isSwitch {
+  justify-items: end;
 }
 .settingsRowLabel,
 .settingsRowLabel :is(strong, label),
@@ -130,7 +144,9 @@
 .settingsPassword form > p[role="alert"] {
   color: var(--destructive);
 }
-.settingsField > input,
+.settingsField > input:not(.switch),
+.settingsField > select,
+.settingsField > textarea,
 .settingsPassword input {
   width: 100%;
   font-size: 13px;
@@ -240,7 +256,7 @@
   justify-self: end;
 }
 @container (max-width: 610px) {
-  .settingsRow {
+  .settingsRow:not(.isSwitch) {
     grid-template-columns: minmax(0, 1fr);
   }
 }

@@ -40,7 +40,7 @@ import {
   client,
   useResource,
 } from "../../api";
-import { UnsavedBar } from "../../components/common";
+import { SectionCard, UnsavedBar } from "../../components/common";
 import {
   Badge,
   Button,
@@ -244,19 +244,13 @@ function NotificationPreviewCard({
   const tone = active ? previewTone(active.event_type) : "info";
 
   return (
-    <Card className="settingsCard tgPanelCard tgPreviewCard">
-      <header className="tgPanelHead">
-        <div className="tgPanelTitle">
-          <span className="tgIconTile info">
-            <Sparkles size={16} aria-hidden="true" />
-          </span>
-          <div>
-            <h2 id="telegram-preview-title">
-              {t("telegramSettings.preview.title")}
-            </h2>
-            <p>{t("telegramSettings.preview.desc")}</p>
-          </div>
-        </div>
+    <SectionCard
+      headingId="telegram-preview-title"
+      icon={<Sparkles size={16} />}
+      title={t("telegramSettings.preview.title")}
+      description={t("telegramSettings.preview.desc")}
+      className="tgPreviewCard"
+      actions={
         <Button
           className="ghost sm"
           onClick={() => setShowSource((v) => !v)}
@@ -273,8 +267,8 @@ function NotificationPreviewCard({
               : "telegramSettings.preview.showSource",
           )}
         </Button>
-      </header>
-
+      }
+    >
       {previews.error && (
         <p className="settingsFieldError" role="alert">
           {t("telegramSettings.preview.error", {
@@ -364,7 +358,7 @@ function NotificationPreviewCard({
           </div>
         </div>
       )}
-    </Card>
+    </SectionCard>
   );
 }
 
@@ -390,17 +384,12 @@ function NotificationLogs() {
       : rows.filter((r) => r.status === statusFilter);
 
   return (
-    <Card className="settingsCard tgPanelCard">
-      <header className="tgPanelHead">
-        <div className="tgPanelTitle">
-          <span className="tgIconTile">
-            <History size={16} aria-hidden="true" />
-          </span>
-          <div>
-            <h2 id="telegram-log-title">{t("telegramSettings.logs")}</h2>
-            <p>{t("telegramSettings.logsHint")}</p>
-          </div>
-        </div>
+    <SectionCard
+      headingId="telegram-log-title"
+      icon={<History size={16} />}
+      title={t("telegramSettings.logs")}
+      description={t("telegramSettings.logsHint")}
+      actions={
         <div className="tgLogControls">
           {rows.length > 0 && (
             <fieldset
@@ -437,8 +426,8 @@ function NotificationLogs() {
             {t("refresh")}
           </Button>
         </div>
-      </header>
-
+      }
+    >
       {logs.error && (
         <p className="settingsFieldError" role="alert">
           {t("telegramSettings.logsError", { detail: logs.error.message })}
@@ -521,7 +510,7 @@ function NotificationLogs() {
             <p>{t("telegramSettings.empty")}</p>
           </div>
         ))}
-    </Card>
+    </SectionCard>
   );
 }
 
@@ -532,6 +521,7 @@ export function TelegramSettingsTab({
   const { t } = useTranslation();
   const [visible, setVisible] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [channelsDirty, setChannelsDirty] = useState(false);
   const {
     register,
     watch,
@@ -544,9 +534,9 @@ export function TelegramSettingsTab({
     resetOptions: { keepDirtyValues: true },
   });
   useEffect(() => {
-    onDirtyChange?.(isDirty);
+    onDirtyChange?.(isDirty || channelsDirty);
     return () => onDirtyChange?.(false);
-  }, [isDirty, onDirtyChange]);
+  }, [isDirty, channelsDirty, onDirtyChange]);
 
   const enabled = watch("enabled");
   const watchedEvents = watch("events");
@@ -646,19 +636,11 @@ export function TelegramSettingsTab({
 
         {/* Two-Column Workbench: Bot Credentials + Live Telegram Card Preview */}
         <div className="tgWorkbench">
-          <Card className="settingsCard tgPanelCard">
-            <header className="tgPanelHead">
-              <div className="tgPanelTitle">
-                <span className="tgIconTile">
-                  <Bot size={16} aria-hidden="true" />
-                </span>
-                <div>
-                  <h2>{t("telegramSettings.bot")}</h2>
-                  <p>{t("telegramSettings.botHint")}</p>
-                </div>
-              </div>
-            </header>
-
+          <SectionCard
+            icon={<Bot size={16} />}
+            title={t("telegramSettings.bot")}
+            description={t("telegramSettings.botHint")}
+          >
             <div className="tgBotFields">
               <Label className="tgEnableTile" data-enabled={enabled}>
                 <div>
@@ -765,7 +747,7 @@ export function TelegramSettingsTab({
                 />
               </Label>
             </div>
-          </Card>
+          </SectionCard>
 
           <NotificationPreviewCard
             latencyMs={watchedLatency}
@@ -775,25 +757,19 @@ export function TelegramSettingsTab({
         </div>
 
         {/* Alert Rules Matrix + Threshold Controls */}
-        <Card className="settingsCard tgPanelCard">
-          <header className="tgPanelHead">
-            <div className="tgPanelTitle">
-              <span className="tgIconTile warning">
-                <BellRing size={16} aria-hidden="true" />
-              </span>
-              <div>
-                <h2>{t("telegramSettings.rules")}</h2>
-                <p>{t("telegramSettings.rulesHint")}</p>
-              </div>
-            </div>
+        <SectionCard
+          icon={<BellRing size={16} />}
+          title={t("telegramSettings.rules")}
+          description={t("telegramSettings.rulesHint")}
+          actions={
             <Badge className="info">
               {t("telegramSettings.activeRulesCount", {
                 active: activeRuleCount,
                 total: ruleMeta.length,
               })}
             </Badge>
-          </header>
-
+          }
+        >
           <div className="tgRuleGrid">
             {ruleMeta.map(({ key, icon: Icon, tone }) => {
               const checked = !!watchedEvents?.[key];
@@ -843,52 +819,83 @@ export function TelegramSettingsTab({
             busy={isSubmitting}
             onDiscard={() => reset(settings.telegram)}
           />
-        </Card>
+        </SectionCard>
       </form>
 
-      <ExtraChannelsCard settings={settings} />
+      <ExtraChannelsCard settings={settings} onDirtyChange={setChannelsDirty} />
 
       <NotificationLogs />
     </div>
   );
 }
 
-function ExtraChannelsCard({ settings }: { settings: Settings }) {
-  const { t } = useTranslation();
-  const [webhook, setWebhook] = useState<WebhookConfig>(() => ({
-    enabled: settings.webhook?.enabled ?? false,
-    url: settings.webhook?.url ?? "",
+function initialWebhook(cfg?: WebhookConfig): WebhookConfig {
+  return {
+    enabled: cfg?.enabled ?? false,
+    url: cfg?.url ?? "",
     secret: "",
-    secret_configured: settings.webhook?.secret_configured,
-  }));
-  const [bark, setBark] = useState<BarkConfig>(() => ({
-    enabled: settings.bark?.enabled ?? false,
-    url: settings.bark?.url || "https://api.day.app",
+    secret_configured: cfg?.secret_configured,
+  };
+}
+
+function initialBark(cfg?: BarkConfig): BarkConfig {
+  return {
+    enabled: cfg?.enabled ?? false,
+    url: cfg?.url || "https://api.day.app",
     device_key: "",
-    device_key_configured: settings.bark?.device_key_configured,
-    group: settings.bark?.group || "OrbisHub",
-  }));
+    device_key_configured: cfg?.device_key_configured,
+    group: cfg?.group || "OrbisHub",
+  };
+}
+
+function ExtraChannelsCard({
+  settings,
+  onDirtyChange,
+}: {
+  settings: Settings;
+  onDirtyChange: (dirty: boolean) => void;
+}) {
+  const { t } = useTranslation();
+  const [webhook, setWebhook] = useState<WebhookConfig>(() =>
+    initialWebhook(settings.webhook),
+  );
+  const [bark, setBark] = useState<BarkConfig>(() =>
+    initialBark(settings.bark),
+  );
+  const [showWebhookSecret, setShowWebhookSecret] = useState(false);
+  const [showBarkKey, setShowBarkKey] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState<"webhook" | "bark" | null>(null);
 
+  const savedWebhook = initialWebhook(settings.webhook);
+  const savedBark = initialBark(settings.bark);
+  const dirty =
+    webhook.enabled !== savedWebhook.enabled ||
+    webhook.url !== savedWebhook.url ||
+    webhook.secret !== "" ||
+    bark.enabled !== savedBark.enabled ||
+    bark.url !== savedBark.url ||
+    bark.device_key !== "" ||
+    bark.group !== savedBark.group;
+
+  useEffect(() => {
+    onDirtyChange(dirty);
+    return () => onDirtyChange(false);
+  }, [dirty, onDirtyChange]);
+
+  function discardChannels() {
+    setWebhook(initialWebhook(settings.webhook));
+    setBark(initialBark(settings.bark));
+  }
+
   async function saveChannels() {
+    if (!dirty || saving) return;
     setSaving(true);
     try {
       const updated = await api<Settings>("settings", "PUT", { webhook, bark });
       client.setQueryData(["settings"], updated);
-      setWebhook({
-        enabled: updated.webhook?.enabled ?? false,
-        url: updated.webhook?.url ?? "",
-        secret: "",
-        secret_configured: updated.webhook?.secret_configured,
-      });
-      setBark({
-        enabled: updated.bark?.enabled ?? false,
-        url: updated.bark?.url || "https://api.day.app",
-        device_key: "",
-        device_key_configured: updated.bark?.device_key_configured,
-        group: updated.bark?.group || "OrbisHub",
-      });
+      setWebhook(initialWebhook(updated.webhook));
+      setBark(initialBark(updated.bark));
       toast.success(t("saved"));
     } catch (error) {
       toast.error((error as Error).message);
@@ -914,29 +921,23 @@ function ExtraChannelsCard({ settings }: { settings: Settings }) {
   }
 
   return (
-    <Card className="settingsCard tgPanelCard">
-      <header className="tgPanelHead">
-        <div className="tgPanelTitle">
-          <span className="tgIconTile info">
-            <Webhook size={16} aria-hidden="true" />
-          </span>
-          <div>
-            <h2>{t("telegramSettings.channels.title")}</h2>
-            <p>{t("telegramSettings.channels.desc")}</p>
-          </div>
-        </div>
+    <SectionCard
+      icon={<Webhook size={16} />}
+      title={t("telegramSettings.channels.title")}
+      description={t("telegramSettings.channels.desc")}
+      actions={
         <Button
-          className="primary sm"
-          disabled={saving}
+          className={dirty ? "primary sm" : "subtle sm"}
+          disabled={!dirty || saving}
           onClick={() => void saveChannels()}
         >
           <Save size={14} aria-hidden="true" />
           {t(saving ? "loading" : "save")}
         </Button>
-      </header>
-
-      <div className="tgWorkbench">
-        <div className="tgBotFields">
+      }
+    >
+      <div className="tgChannelsGrid">
+        <div className="tgChannelCard" data-enabled={webhook.enabled}>
           <Label className="tgEnableTile" data-enabled={webhook.enabled}>
             <div>
               <strong>Webhook (HMAC-SHA256)</strong>
@@ -944,52 +945,73 @@ function ExtraChannelsCard({ settings }: { settings: Settings }) {
             </div>
             <Switch
               checked={webhook.enabled}
+              disabled={saving}
               onChange={(e) =>
                 setWebhook({ ...webhook, enabled: e.target.checked })
               }
             />
           </Label>
-          <div className="tgFieldGroup">
-            <Label htmlFor="webhook-url">Webhook URL</Label>
-            <Input
-              id="webhook-url"
-              type="url"
-              className="font-mono"
-              placeholder="https://hooks.example.com/orbishub"
-              value={webhook.url}
-              onChange={(e) => setWebhook({ ...webhook, url: e.target.value })}
-            />
-          </div>
-          <div className="tgFieldGroup">
-            <div className="tgFieldLabelRow">
-              <Label htmlFor="webhook-secret">
-                {t("telegramSettings.channels.webhookSecret")}
-              </Label>
-              {webhook.secret_configured && (
-                <Badge className="success">
-                  {t("telegramSettings.tokenSavedBadge")}
-                </Badge>
-              )}
+          <div className="tgChannelFields">
+            <div className="tgFieldGroup">
+              <Label htmlFor="webhook-url">Webhook URL</Label>
+              <Input
+                id="webhook-url"
+                type="url"
+                className="font-mono"
+                placeholder="https://hooks.example.com/orbishub"
+                disabled={saving}
+                value={webhook.url}
+                onChange={(e) =>
+                  setWebhook({ ...webhook, url: e.target.value })
+                }
+              />
             </div>
-            <Input
-              id="webhook-secret"
-              type="password"
-              autoComplete="new-password"
-              value={webhook.secret}
-              placeholder={
-                webhook.secret_configured
-                  ? t("telegramSettings.tokenConfiguredPlaceholder")
-                  : "optional-hmac-secret"
-              }
-              onChange={(e) =>
-                setWebhook({ ...webhook, secret: e.target.value })
-              }
-            />
+            <div className="tgFieldGroup">
+              <div className="tgFieldLabelRow">
+                <Label htmlFor="webhook-secret">
+                  {t("telegramSettings.channels.webhookSecret")}
+                </Label>
+                {webhook.secret_configured && (
+                  <Badge className="success">
+                    {t("telegramSettings.tokenSavedBadge")}
+                  </Badge>
+                )}
+              </div>
+              <div className="tgTokenWrap">
+                <Input
+                  id="webhook-secret"
+                  type={showWebhookSecret ? "text" : "password"}
+                  autoComplete="new-password"
+                  disabled={saving}
+                  value={webhook.secret}
+                  placeholder={
+                    webhook.secret_configured
+                      ? t("telegramSettings.tokenConfiguredPlaceholder")
+                      : "optional-hmac-secret"
+                  }
+                  onChange={(e) =>
+                    setWebhook({ ...webhook, secret: e.target.value })
+                  }
+                />
+                <Button
+                  className="iconBtn ghost"
+                  aria-pressed={showWebhookSecret}
+                  aria-label={t(
+                    showWebhookSecret
+                      ? "telegramSettings.hide"
+                      : "telegramSettings.show",
+                  )}
+                  onClick={() => setShowWebhookSecret((v) => !v)}
+                >
+                  {showWebhookSecret ? <EyeOff size={15} /> : <Eye size={15} />}
+                </Button>
+              </div>
+            </div>
           </div>
-          <div>
+          <div className="tgChannelFoot">
             <Button
               className="subtle sm"
-              disabled={!webhook.url.trim() || testing !== null}
+              disabled={!webhook.url.trim() || testing !== null || saving}
               onClick={() => void testChannel("webhook")}
             >
               <Send size={13} aria-hidden="true" />
@@ -1002,7 +1024,7 @@ function ExtraChannelsCard({ settings }: { settings: Settings }) {
           </div>
         </div>
 
-        <div className="tgBotFields">
+        <div className="tgChannelCard" data-enabled={bark.enabled}>
           <Label className="tgEnableTile" data-enabled={bark.enabled}>
             <div>
               <strong>Bark (iOS Push)</strong>
@@ -1010,62 +1032,85 @@ function ExtraChannelsCard({ settings }: { settings: Settings }) {
             </div>
             <Switch
               checked={bark.enabled}
+              disabled={saving}
               onChange={(e) => setBark({ ...bark, enabled: e.target.checked })}
             />
           </Label>
-          <div className="tgFieldGroup">
-            <Label htmlFor="bark-server">
-              {t("telegramSettings.channels.barkServer")}
-            </Label>
-            <Input
-              id="bark-server"
-              type="url"
-              className="font-mono"
-              placeholder="https://api.day.app"
-              value={bark.url}
-              onChange={(e) => setBark({ ...bark, url: e.target.value })}
-            />
-          </div>
-          <div className="tgFieldGroup">
-            <div className="tgFieldLabelRow">
-              <Label htmlFor="bark-key">
-                {t("telegramSettings.channels.barkKey")}
+          <div className="tgChannelFields">
+            <div className="tgFieldGroup">
+              <Label htmlFor="bark-server">
+                {t("telegramSettings.channels.barkServer")}
               </Label>
-              {bark.device_key_configured && (
-                <Badge className="success">
-                  {t("telegramSettings.tokenSavedBadge")}
-                </Badge>
-              )}
+              <Input
+                id="bark-server"
+                type="url"
+                className="font-mono"
+                placeholder="https://api.day.app"
+                disabled={saving}
+                value={bark.url}
+                onChange={(e) => setBark({ ...bark, url: e.target.value })}
+              />
             </div>
-            <Input
-              id="bark-key"
-              type="password"
-              autoComplete="new-password"
-              value={bark.device_key}
-              placeholder={
-                bark.device_key_configured
-                  ? t("telegramSettings.tokenConfiguredPlaceholder")
-                  : "Bark device key"
-              }
-              onChange={(e) => setBark({ ...bark, device_key: e.target.value })}
-            />
+            <div className="tgFieldGroup">
+              <div className="tgFieldLabelRow">
+                <Label htmlFor="bark-key">
+                  {t("telegramSettings.channels.barkKey")}
+                </Label>
+                {bark.device_key_configured && (
+                  <Badge className="success">
+                    {t("telegramSettings.tokenSavedBadge")}
+                  </Badge>
+                )}
+              </div>
+              <div className="tgTokenWrap">
+                <Input
+                  id="bark-key"
+                  type={showBarkKey ? "text" : "password"}
+                  autoComplete="new-password"
+                  disabled={saving}
+                  value={bark.device_key}
+                  placeholder={
+                    bark.device_key_configured
+                      ? t("telegramSettings.tokenConfiguredPlaceholder")
+                      : "Bark device key"
+                  }
+                  onChange={(e) =>
+                    setBark({ ...bark, device_key: e.target.value })
+                  }
+                />
+                <Button
+                  className="iconBtn ghost"
+                  aria-pressed={showBarkKey}
+                  aria-label={t(
+                    showBarkKey
+                      ? "telegramSettings.hide"
+                      : "telegramSettings.show",
+                  )}
+                  onClick={() => setShowBarkKey((v) => !v)}
+                >
+                  {showBarkKey ? <EyeOff size={15} /> : <Eye size={15} />}
+                </Button>
+              </div>
+            </div>
+            <div className="tgFieldGroup">
+              <Label htmlFor="bark-group">
+                {t("telegramSettings.channels.barkGroup")}
+              </Label>
+              <Input
+                id="bark-group"
+                disabled={saving}
+                value={bark.group}
+                onChange={(e) => setBark({ ...bark, group: e.target.value })}
+              />
+            </div>
           </div>
-          <div className="tgFieldGroup">
-            <Label htmlFor="bark-group">
-              {t("telegramSettings.channels.barkGroup")}
-            </Label>
-            <Input
-              id="bark-group"
-              value={bark.group}
-              onChange={(e) => setBark({ ...bark, group: e.target.value })}
-            />
-          </div>
-          <div>
+          <div className="tgChannelFoot">
             <Button
               className="subtle sm"
               disabled={
                 (!bark.device_key.trim() && !bark.device_key_configured) ||
-                testing !== null
+                testing !== null ||
+                saving
               }
               onClick={() => void testChannel("bark")}
             >
@@ -1079,6 +1124,14 @@ function ExtraChannelsCard({ settings }: { settings: Settings }) {
           </div>
         </div>
       </div>
-    </Card>
+
+      <UnsavedBar
+        dirty={dirty}
+        busy={saving}
+        submitType="button"
+        onSave={() => void saveChannels()}
+        onDiscard={discardChannels}
+      />
+    </SectionCard>
   );
 }

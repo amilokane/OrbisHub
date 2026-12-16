@@ -26,11 +26,10 @@ import {
   useResource,
 } from "../../api";
 import { followPublicMount } from "../../appPath";
-import { UnsavedBar } from "../../components/common";
+import { SectionCard, UnsavedBar } from "../../components/common";
 import {
   Badge,
   Button,
-  Card,
   Input,
   Label,
   Select,
@@ -269,32 +268,60 @@ export function BackupSettingsTab({
 
   return (
     <div className="settingsStack">
-      <Card className="settingsCard backupExport">
-        <header className="settingsCardHeader">
-          <h2>{t("backupSettings.exportTitle")}</h2>
-          <p>{t("backupSettings.exportDescription")}</p>
-        </header>
-        <div className="backupExportControls">
-          <Input
-            type="password"
-            autoComplete="new-password"
-            placeholder={t("backupSettings.exportPassphrasePlaceholder")}
-            value={exportPassphrase}
-            onChange={(e) => setExportPassphrase(e.target.value)}
-            disabled={exporting || restoring}
-          />
-          <Button disabled={exporting || restoring} onClick={exportFile}>
-            <Download size={15} aria-hidden="true" />
-            {t(
-              exporting
-                ? "backupSettings.exporting"
-                : "backupSettings.download",
-            )}
-          </Button>
-        </div>
-      </Card>
+      <SectionCard
+        icon={<Download size={16} />}
+        title={t("backupSettings.exportTitle")}
+        description={t("backupSettings.exportDescription")}
+        actions={
+          <div className="backupExportControls">
+            <Input
+              type="password"
+              autoComplete="new-password"
+              placeholder={t("backupSettings.exportPassphrasePlaceholder")}
+              value={exportPassphrase}
+              onChange={(e) => setExportPassphrase(e.target.value)}
+              disabled={exporting || restoring}
+            />
+            <Button
+              className="sm"
+              disabled={exporting || restoring}
+              onClick={exportFile}
+            >
+              <Download size={14} aria-hidden="true" />
+              {t(
+                exporting
+                  ? "backupSettings.exporting"
+                  : "backupSettings.download",
+              )}
+            </Button>
+          </div>
+        }
+      />
 
-      <Card className="settingsCard">
+      <SectionCard
+        icon={<Clock size={16} />}
+        title={t("backupSettings.schedule.title")}
+        description={t("backupSettings.schedule.desc")}
+        actions={
+          <div className="row wrap">
+            <Button
+              className="subtle sm"
+              disabled={runNow.isPending || saveSchedule.isPending}
+              onClick={() => runNow.mutate()}
+            >
+              <Play size={13} aria-hidden="true" />
+              {t(
+                runNow.isPending ? "loading" : "backupSettings.schedule.runNow",
+              )}
+            </Button>
+            <Switch
+              aria-label={t("backupSettings.schedule.enable")}
+              checked={schedule.enabled}
+              onChange={(e) => patchSchedule({ enabled: e.target.checked })}
+            />
+          </div>
+        }
+      >
         <form
           className="backupScheduleForm"
           onSubmit={(e) => {
@@ -302,32 +329,6 @@ export function BackupSettingsTab({
             saveSchedule.mutate();
           }}
         >
-          <header className="backupScheduleHead">
-            <div>
-              <h2>{t("backupSettings.schedule.title")}</h2>
-              <p>{t("backupSettings.schedule.desc")}</p>
-            </div>
-            <div className="row wrap">
-              <Button
-                className="subtle sm"
-                disabled={runNow.isPending || saveSchedule.isPending}
-                onClick={() => runNow.mutate()}
-              >
-                <Play size={13} aria-hidden="true" />
-                {t(
-                  runNow.isPending
-                    ? "loading"
-                    : "backupSettings.schedule.runNow",
-                )}
-              </Button>
-              <Switch
-                aria-label={t("backupSettings.schedule.enable")}
-                checked={schedule.enabled}
-                onChange={(e) => patchSchedule({ enabled: e.target.checked })}
-              />
-            </div>
-          </header>
-
           {savedStatus?.last_run_at ? (
             <div className="backupRunMeta">
               <Clock size={13} aria-hidden="true" />
@@ -490,14 +491,13 @@ export function BackupSettingsTab({
             onDiscard={() => setSchedDraft(null)}
           />
         </form>
-      </Card>
+      </SectionCard>
 
-      <Card className="settingsCard">
-        <header className="backupScheduleHead">
-          <div>
-            <h2>{t("backupSettings.snapshots.title")}</h2>
-            <p>{t("backupSettings.snapshots.desc")}</p>
-          </div>
+      <SectionCard
+        icon={<HardDrive size={16} />}
+        title={t("backupSettings.snapshots.title")}
+        description={t("backupSettings.snapshots.desc")}
+        actions={
           <Button
             className="subtle sm"
             disabled={snapshots.isFetching}
@@ -506,7 +506,8 @@ export function BackupSettingsTab({
             <RefreshCw size={13} aria-hidden="true" />
             {t("refresh")}
           </Button>
-        </header>
+        }
+      >
         {snapshots.data && snapshots.data.length > 0 ? (
           <ul className="backupSnapshotList">
             {snapshots.data.map((snap) => (
@@ -544,13 +545,13 @@ export function BackupSettingsTab({
         ) : (
           <p className="muted">{t("backupSettings.snapshots.empty")}</p>
         )}
-      </Card>
+      </SectionCard>
 
-      <Card className="settingsCard">
-        <header className="settingsCardHeader">
-          <h2>{t("backupSettings.restoreTitle")}</h2>
-          <p>{t("backupSettings.restoreDescription")}</p>
-        </header>
+      <SectionCard
+        icon={<FileUp size={16} />}
+        title={t("backupSettings.restoreTitle")}
+        description={t("backupSettings.restoreDescription")}
+      >
         <label className="backupPicker" data-dragging={dragging}>
           <FileUp size={21} aria-hidden="true" />
           <span>
@@ -670,7 +671,7 @@ export function BackupSettingsTab({
             )}
           </Button>
         </div>
-      </Card>
+      </SectionCard>
     </div>
   );
 }

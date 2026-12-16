@@ -152,7 +152,8 @@ label {
 .btn,
 summary,
 input,
-select {
+select,
+textarea {
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: 7px;
@@ -160,6 +161,12 @@ select {
   min-height: 35px;
   padding: 6px 11px;
   font: inherit;
+}
+textarea {
+  padding: 8px 11px;
+  line-height: 1.5;
+  resize: vertical;
+  min-width: 0;
 }
 .btn {
   justify-content: center;
@@ -1070,13 +1077,28 @@ form span[role="alert"] {
   line-height: 1.4;
 }
 .credentialsInput {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 6px;
 }
 .credentialsInput input {
+  width: 100%;
   flex: 1;
   min-width: 0;
+}
+.credentialsInput:has(.iconBtn) input {
+  padding-inline-end: 36px;
+}
+.credentialsInput .iconBtn {
+  position: absolute;
+  inset-inline-end: 3px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted-foreground);
+}
+.credentialsInput .iconBtn:hover {
+  background: var(--muted);
+  color: var(--foreground);
 }
 @media (max-width: 760px) {
   .btn.iconBtn,

@@ -17,7 +17,7 @@ import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { type Admin, api, client, useResource } from "../../api";
 import { Credentials } from "../../components/Credentials";
-import { CopyButton } from "../../components/common";
+import { CopyButton, SectionCard } from "../../components/common";
 import { QRCodeSvg } from "../../components/common/QRCodeSvg";
 import {
   Badge,
@@ -264,46 +264,24 @@ export function SecuritySettingsTab() {
 
       {/* Two-Column Workbench: Password Management + TOTP 2FA */}
       <div className="secWorkbench">
-        <Card
-          className="settingsCard secPanelCard"
-          aria-labelledby="settings-password-title"
+        <SectionCard
+          headingId="settings-password-title"
+          icon={<Lock size={16} />}
+          title={t("change")}
+          description={t("settingsUI.passwordHint")}
+          bodyClassName="secPasswordBody"
         >
-          <header className="secPanelHead">
-            <div className="secPanelTitle">
-              <span className="secIconTile info">
-                <Lock size={16} aria-hidden="true" />
-              </span>
-              <div>
-                <h2 id="settings-password-title">{t("change")}</h2>
-                <p>{t("settingsUI.passwordHint")}</p>
-              </div>
-            </div>
-          </header>
-          <div className="secPasswordBody">
-            <Credentials />
-          </div>
-        </Card>
+          <Credentials />
+        </SectionCard>
 
-        <Card
-          className="settingsCard secPanelCard"
-          aria-labelledby="settings-2fa-title"
-        >
-          <header className="secPanelHead">
-            <div className="secPanelTitle">
-              <span
-                className={`secIconTile ${totpEnabled ? "success" : "warning"}`}
-              >
-                {totpEnabled ? (
-                  <ShieldCheck size={16} aria-hidden="true" />
-                ) : (
-                  <ShieldOff size={16} aria-hidden="true" />
-                )}
-              </span>
-              <div>
-                <h2 id="settings-2fa-title">{t("security2fa.title")}</h2>
-                <p>{t("security2fa.desc")}</p>
-              </div>
-            </div>
+        <SectionCard
+          headingId="settings-2fa-title"
+          icon={
+            totpEnabled ? <ShieldCheck size={16} /> : <ShieldOff size={16} />
+          }
+          title={t("security2fa.title")}
+          description={t("security2fa.desc")}
+          actions={
             <Badge className={totpEnabled ? "success" : ""}>
               {t(
                 totpEnabled
@@ -311,8 +289,9 @@ export function SecuritySettingsTab() {
                   : "security2fa.statusDisabled",
               )}
             </Badge>
-          </header>
-
+          }
+          bodyClassName="sec2FABody"
+        >
           {recoveryCodes && (
             <section
               className="secRecoveryPanel"
@@ -373,7 +352,7 @@ export function SecuritySettingsTab() {
                   <span>{t("securityUI.stepBackup")}</span>
                 </li>
               </ol>
-              <div>
+              <div className="secCardFooterAction">
                 <Button
                   className="primary"
                   disabled={startSetup.isPending}
@@ -557,20 +536,14 @@ export function SecuritySettingsTab() {
               )}
             </>
           )}
-        </Card>
+        </SectionCard>
       </div>
 
-      <Card className="settingsCard secPanelCard">
-        <header className="secPanelHead">
-          <div className="secPanelTitle">
-            <span className="secIconTile warning">
-              <LogOut size={16} aria-hidden="true" />
-            </span>
-            <div>
-              <h2>{t("securityUI.sessionsTitle")}</h2>
-              <p>{t("securityUI.sessionsDesc")}</p>
-            </div>
-          </div>
+      <SectionCard
+        icon={<LogOut size={16} />}
+        title={t("securityUI.sessionsTitle")}
+        description={t("securityUI.sessionsDesc")}
+        actions={
           <div className="row wrap">
             <Badge>v{admin.data?.session_version ?? 1}</Badge>
             <Button
@@ -586,8 +559,8 @@ export function SecuritySettingsTab() {
               )}
             </Button>
           </div>
-        </header>
-      </Card>
+        }
+      />
     </div>
   );
 }

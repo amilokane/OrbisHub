@@ -1,4 +1,5 @@
 import {
+  Activity,
   ArrowDown,
   ArrowUp,
   Check,
@@ -13,8 +14,9 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { z } from "zod";
 import { type LatencyTarget, type Settings, api, client } from "../../api";
+import { SectionCard } from "../../components/common";
 import { ActionMenu } from "../../components/common/ManagementTools";
-import { Button, Card, Input, Switch } from "../../components/ui";
+import { Button, Input, Switch } from "../../components/ui";
 import {
   LATENCY_PRESETS,
   RECOMMENDED_PRESET_NAMES,
@@ -175,16 +177,17 @@ export function LatencySettingsCard({
   }
 
   return (
-    <Card className="settingsCard latencySettingsCard">
-      <header className="settingsCardHeader latencySettingsHead">
-        <div>
-          <h2>{t("latencySettings.title")}</h2>
-          <p>{t("latencySettings.description")}</p>
-        </div>
+    <SectionCard
+      icon={<Activity size={16} />}
+      title={t("latencySettings.title")}
+      description={t("latencySettings.description")}
+      className="latencySettingsCard"
+      actions={
         <span className="latencySettingsCount">
           {t("latencySettings.count", { used: rows.length, limit: maxTargets })}
         </span>
-      </header>
+      }
+    >
       <form
         ref={formRef}
         className="latencySettingsForm"
@@ -417,6 +420,6 @@ export function LatencySettingsCard({
           </div>
         </footer>
       </form>
-    </Card>
+    </SectionCard>
   );
 }

@@ -18,10 +18,9 @@
   align-items: center;
   justify-content: center;
   gap: 12px;
-  margin-block: 0 18px;
-  padding: 24px 16px;
+  padding: 22px 16px;
   border: 1px dashed var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-md, 9px);
   background: color-mix(in oklch, var(--foreground) 2%, transparent);
   cursor: pointer;
 }
@@ -154,11 +153,15 @@
   gap: 8px;
 }
 .backupExportControls input {
-  width: 220px;
+  width: 210px;
+  min-height: 30px;
+  padding: 4px 9px;
+  font-size: 12.5px;
 }
 .backupScheduleForm {
   display: grid;
   gap: 14px;
+  margin: 0;
 }
 .backupScheduleHead {
   display: flex;
@@ -211,7 +214,8 @@
   list-style: none;
   display: grid;
   gap: 8px;
-  margin-top: 10px;
+  margin: 0;
+  padding: 0;
 }
 .backupSnapshotItem {
   display: flex;

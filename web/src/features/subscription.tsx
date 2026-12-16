@@ -50,11 +50,13 @@ export function Confirm({
 export function status(u: User): PublicSubInfo["status"] {
   return !u.enabled
     ? "disabled"
-    : u.expire_at > 0 && u.expire_at <= Date.now() / 1000
-      ? "expired"
-      : u.traffic_limit > 0 && u.traffic_used >= u.traffic_limit
-        ? "exhausted"
-        : "active";
+    : u.suspended_until && u.suspended_until > Date.now() / 1000
+      ? "suspended"
+      : u.expire_at > 0 && u.expire_at <= Date.now() / 1000
+        ? "expired"
+        : u.traffic_limit > 0 && u.traffic_used >= u.traffic_limit
+          ? "exhausted"
+          : "active";
 }
 export function AccountBadge({ value }: { value: PublicSubInfo["status"] }) {
   const { t } = useTranslation();

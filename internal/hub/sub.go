@@ -280,7 +280,24 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request, token stri
 			}
 			out = append(out, item)
 		}
-		reply(w, 200, map[string]any{"username": u.Username, "status": status, "upload_used": u.UploadUsed, "download_used": u.DownloadUsed, "traffic_used": u.TrafficUsed, "traffic_limit": u.TrafficLimit, "reset_day": u.ResetDay, "expire_at": u.ExpireAt, "sub_url": auto, "urls": urls, "endpoints": out})
+		dailyTraffic := s.userDailyTraffic7d(u.ID, now)
+		reply(w, 200, map[string]any{
+			"username":          u.Username,
+			"status":            status,
+			"upload_used":       u.UploadUsed,
+			"download_used":     u.DownloadUsed,
+			"traffic_used":      u.TrafficUsed,
+			"traffic_limit":     u.TrafficLimit,
+			"reset_day":         u.ResetDay,
+			"expire_at":         u.ExpireAt,
+			"suspended_until":   u.SuspendedUntil,
+			"announcement":      settings.PortalAnnouncement,
+			"allow_token_reset": settings.PortalAllowTokenReset,
+			"daily_traffic":     dailyTraffic,
+			"sub_url":           auto,
+			"urls":              urls,
+			"endpoints":         out,
+		})
 		return
 	}
 	f := sub.DetectFormat(r.UserAgent(), q.Get("format"))
@@ -289,16 +306,14 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request, token stri
 			eps[i] = eps[i].WithRelay(relay)
 		}
 	}
-	var tmpl string
-	if f == "singbox" || f == "mihomo" {
-		t, e := s.store.DefaultTemplate(f)
-		if e != nil && !errors.Is(e, sql.ErrNoRows) {
-			result(w, nil, e)
-			return
-		}
-		tmpl = t.Content
+	tmpl, e := s.resolveSubscriptionTemplate(f, u, strings.TrimSpace(q.Get("template")))
+	if e != nil {
+		result(w, nil, e)
+		return
 	}
-	b, count, e := sub.RenderWithCount(f, eps, tmpl)
+	b, count, e := sub.RenderWithOptions(f, eps, tmpl, sub.RenderOptions{
+		AutoRegionGroups: settings.SubAutoRegionGroups,
+	})
 	if e != nil {
 		result(w, nil, e)
 		return
@@ -322,4 +337,122 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request, token stri
 	h.Set("Profile-Update-Interval", "24")
 	h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": unsafeFilename.ReplaceAllString(u.Username, "_") + suffix}))
 	w.Write(b)
+}
+
+func (s *Server) resolveSubscriptionTemplate(format string, u model.User, requested string) (string, error) {
+	switch format {
+	case "mihomo", "singbox", "egern", "surge", "loon":
+	default:
+		return "", nil
+	}
+	if requested != "" {
+		if id, err := strconv.ParseInt(requested, 10, 64); err == nil && id > 0 {
+			if t, err := s.store.GetTemplate(id); err == nil && t.Format == format {
+				return t.Content, nil
+			}
+		}
+		if list, err := s.store.ListTemplates(); err == nil {
+			for _, t := range list {
+				if t.Format == format && strings.EqualFold(t.Name, requested) {
+					return t.Content, nil
+				}
+			}
+		}
+	}
+	if len(u.Policy.TemplateIDs) > 0 {
+		if tid := u.Policy.TemplateIDs[format]; tid > 0 {
+			if t, err := s.store.GetTemplate(tid); err == nil && t.Format == format {
+				return t.Content, nil
+			}
+		}
+	}
+	t, err := s.store.DefaultTemplate(format)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", nil
+		}
+		return "", err
+	}
+	return t.Content, nil
+}
+
+type portalDailyTraffic struct {
+	Day      string `json:"day"`
+	Upload   int64  `json:"upload"`
+	Download int64  `json:"download"`
+}
+
+func (s *Server) userDailyTraffic7d(userID int64, now time.Time) []portalDailyTraffic {
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	start := today.AddDate(0, 0, -6)
+	buckets := make([]portalDailyTraffic, 7)
+	index := make(map[string]int, 7)
+	for i := 0; i < 7; i++ {
+		day := start.AddDate(0, 0, i).Format("2006-01-02")
+		buckets[i] = portalDailyTraffic{Day: day}
+		index[day] = i
+	}
+	rows, err := s.store.Reader().Query(`SELECT bucket_hour, COALESCE(SUM(upload),0), COALESCE(SUM(download),0)
+		FROM traffic_hourly WHERE user_id=? AND bucket_hour>=? GROUP BY bucket_hour`, userID, start.Unix())
+	if err != nil {
+		return buckets
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var h, up, down int64
+		if rows.Scan(&h, &up, &down) == nil {
+			day := time.Unix(h, 0).UTC().Format("2006-01-02")
+			if i, ok := index[day]; ok {
+				buckets[i].Upload += up
+				buckets[i].Download += down
+			}
+		}
+	}
+	return buckets
+}
+
+func (s *Server) publicResetSubToken(w http.ResponseWriter, r *http.Request) {
+	if s.subLimiter != nil {
+		if ok, retry := s.subLimiter.allow(s.subscriptionClientIP(r), time.Now()); !ok {
+			writeRateLimited(w, retry)
+			return
+		}
+	}
+	settings, err := s.cachedSettings()
+	if err != nil {
+		result(w, nil, err)
+		return
+	}
+	if !settings.PortalAllowTokenReset {
+		fail(w, http.StatusForbidden, "self-service token reset is disabled")
+		return
+	}
+	token := chi.URLParam(r, "token")
+	u, err := s.store.UserByToken(token)
+	if err != nil {
+		result(w, nil, err)
+		return
+	}
+	if !u.Enabled {
+		fail(w, http.StatusForbidden, "account disabled")
+		return
+	}
+	if err := s.store.ResetUserToken(u.ID); err != nil {
+		result(w, nil, err)
+		return
+	}
+	updated, err := s.store.GetUser(u.ID)
+	if err != nil {
+		result(w, nil, err)
+		return
+	}
+	s.recordUserActivity(r, updated.ID, updated.Username, "sub", "self_reset_token", "user rotated subscription token via self-service portal")
+	base, ok := s.publicURL(w, r, settings)
+	if !ok {
+		return
+	}
+	reply(w, http.StatusOK, map[string]string{
+		"sub_token":  updated.SubToken,
+		"portal_url": base + "/" + settings.SubPath + "/" + updated.SubToken,
+	})
 }

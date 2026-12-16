@@ -18,6 +18,7 @@ import (
 	"golang.org/x/crypto/curve25519"
 	"math/big"
 	"net"
+	"strconv"
 	"time"
 )
 
@@ -55,6 +56,16 @@ const PurposeTwoFAChallenge = "2fa_challenge"
 func PasswordSession(secret, hash string) string {
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write([]byte("admin-session/v1:" + hash))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+// AdminSession binds a session to both password hash and revocable session version.
+func AdminSession(secret, hash string, version int64) string {
+	if version <= 1 {
+		return PasswordSession(secret, hash)
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte("admin-session/v1:" + hash + ":v" + strconv.FormatInt(version, 10)))
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 

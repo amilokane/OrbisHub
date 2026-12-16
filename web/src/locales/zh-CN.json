@@ -50,7 +50,8 @@
       "expiring": "临期（≤14 天）",
       "disabled": "已停用",
       "expired": "已过期",
-      "exhausted": "已超额"
+      "exhausted": "已超额",
+      "suspended": "临时熔断"
     },
     "empty": "暂无用户",
     "emptyHint": "创建首位用户，为其分配订阅、流量配额和节点访问权限。",
@@ -88,7 +89,9 @@
       "credentialsReset": "已重置 {{name}} 的连接凭据。",
       "copyUuid": "复制 UUID",
       "copyPassword": "复制密码",
-      "exclusions": "排除规则（黑名单）"
+      "exclusions": "排除规则（黑名单）",
+      "templateOverrides": "按客户端格式指定订阅模板",
+      "templateDefault": "使用系统默认模板"
     },
     "actions": {
       "copy": "复制订阅",
@@ -142,7 +145,8 @@
     },
     "tabs": {
       "list": "用户列表",
-      "logs": "用户日志"
+      "logs": "用户日志",
+      "groups": "策略预设组"
     },
     "logs": {
       "activityTab": "活动与操作日志",
@@ -211,6 +215,21 @@
       "loadMore": "加载更多",
       "exported": "用户日志已导出",
       "viewFullLogs": "完整用户日志"
+    },
+    "ipGuard": {
+      "title": "并发在线 IP 风控守卫",
+      "hint": "5 分钟滑动窗口统计（IPv6 自动按 /64 归并，托管主机 IP 自动豁免）；设为 0 表示不限制。",
+      "limitBadge": "上限 {{count}} IP",
+      "maxOnlineIps": "最大并发源 IP 数",
+      "action": "越界动作",
+      "alertOnly": "仅告警记录",
+      "tempSuspend": "临时熔断（不轮换订阅链接）",
+      "suspendMinutes": "临时熔断时长",
+      "onlineCountHint": "当前 5 分钟活跃源 IP 数",
+      "onlineListTitle": "当前活跃源 IP（5 分钟窗口）",
+      "noActiveIps": "近期暂无活跃连接来源记录。",
+      "unsuspend": "立即解除熔断",
+      "unsuspended": "已解除该用户的临时熔断并同步放行"
     }
   },
   "hostAccess": {
@@ -358,7 +377,19 @@
     "enable": "启用链路「{{name}}」",
     "defaultTransport": "默认",
     "tagHint": "多个标签用逗号分隔",
-    "changeError": "中转链路更新失败。{{reason}}"
+    "changeError": "中转链路更新失败。{{reason}}",
+    "port_forward": "L4 端口转发",
+    "portForwardHint": "在入口主机开放独立监听端口，将 TCP/UDP 流量透明转发至出口主机端口，无需客户端支持链式代理。",
+    "listenPort": "入口监听端口",
+    "backupExits": "容灾备选出口（HA）",
+    "addBackupExit": "添加备选出口",
+    "failoverStrategy": "切换策略",
+    "strategyFailover": "主备自动故障转移",
+    "strategyUrlTest": "测速择优（URL-Test）",
+    "backupBadge": "+{{count}} 备选",
+    "probe": "链路探测",
+    "probeOk": "链路可达：{{ms}} ms（丢包 {{loss}}%）",
+    "probeFailed": "链路探测不可达"
   },
   "errorBoundary": {
     "title": "页面渲染出现异常",
@@ -455,7 +486,9 @@
       "quota_alert": "流量配额预警与耗尽",
       "expiry_alert": "7 天到期预警",
       "ddns_alert": "家宽 DDNS 变动与异常",
-      "cert_alert": "证书自动续签失败"
+      "cert_alert": "证书自动续签失败",
+      "ip_burst_alert": "用户并发 IP 风控告警",
+      "unlock_alert": "流媒体/AI 解锁降级告警"
     },
     "ruleHints": {
       "host_offline": "Agent 断连超 30s 触发离线告警，重连后附带离线时长通知恢复。",
@@ -463,7 +496,9 @@
       "quota_alert": "节点或用户流量达到预警比例及 100% 耗尽时推送进度卡片。",
       "expiry_alert": "主机、用户账号及 TLS 证书到期前 7 天内每日提醒。",
       "ddns_alert": "动态公网 IP 变更自动同步或 DNS 接口报错时推送。",
-      "cert_alert": "ACME 证书自动续签失败时附带错误详情推送。"
+      "cert_alert": "ACME 证书自动续签失败时附带错误详情推送。",
+      "ip_burst_alert": "单用户 5 分钟内活跃源 IP 超过策略阈值时告警或自动临时熔断。",
+      "unlock_alert": "定时巡检检测到原已解锁的服务降级为受限或仅自制剧时触发通知。"
     },
     "thresholds": {
       "cooldown_minutes": "冷却时间",
@@ -497,7 +532,9 @@
       "ddns_change": "DDNS 变动",
       "ddns_error": "DDNS 异常",
       "cert_renew_failed": "证书续签失败",
-      "test": "测试消息"
+      "test": "测试消息",
+      "ip_burst_alert": "并发 IP 越界",
+      "unlock_alert": "解锁状态降级"
     },
     "sent": "已发送",
     "failed": "失败",
@@ -509,6 +546,21 @@
       "showSource": "源码",
       "hideSource": "气泡",
       "error": "加载预览失败：{{detail}}"
+    },
+    "botCommands": "启用交互式 Bot 指令（ChatOps）",
+    "botCommandsDesc": "仅响应当前已配置 Chat ID 发来的指令：/status、/nodes、/user、/reset、/backup。",
+    "channels": {
+      "title": "多渠道告警（Webhook / Bark）",
+      "desc": "所有告警事件将同步投递至已启用的附加渠道，内置公网地址防 SSRF 校验。",
+      "webhookDesc": "向自定义 HTTPS 地址推送 JSON 事件，可选 HMAC-SHA256 签名。",
+      "webhookSecret": "签名密钥（X-OrbisHub-Signature）",
+      "testWebhook": "测试 Webhook",
+      "barkDesc": "通过 Bark 服务向 iOS 设备推送实时告警。",
+      "barkServer": "Bark 服务地址",
+      "barkKey": "设备 Key",
+      "barkGroup": "推送分组",
+      "testBark": "测试 Bark",
+      "tested": "测试通知已发送"
     }
   },
   "backupSettings": {
@@ -542,7 +594,42 @@
       "sub_templates": "订阅模板",
       "external_nodes": "外部节点",
       "relays": "链式中转",
-      "external_subscriptions": "外部订阅"
+      "external_subscriptions": "外部订阅",
+      "policy_groups": "策略预设组"
+    },
+    "exportPassphrasePlaceholder": "可选加密口令（留空为明文）",
+    "passphraseRequired": "请输入此加密备份的解密口令",
+    "encryptedPreviewTitle": "已加密备份文件（AES-256-GCM）",
+    "restorePassphrase": "解密口令",
+    "restorePassphrasePlaceholder": "输入导出时设置的口令",
+    "schedule": {
+      "title": "定时自动备份与异地推送",
+      "desc": "自动滚动保留本地快照，并支持加密推送至 Telegram 或 WebDAV。",
+      "enable": "启用定时备份",
+      "runNow": "立即备份",
+      "runSuccess": "备份完成：{{file}}（已投递：{{targets}}）",
+      "lastRun": "上次备份：{{time}}",
+      "statusOk": "成功",
+      "statusFailed": "失败",
+      "interval": "备份周期",
+      "daily": "每天",
+      "weekly": "每周",
+      "retention": "本地保留份数",
+      "passphrase": "自动加密口令",
+      "encrypted": "已加密",
+      "passphraseKeep": "留空保持现有口令",
+      "targetLocal": "本地滚动快照",
+      "targetTelegram": "推送至 Telegram",
+      "targetWebdav": "上传至 WebDAV",
+      "webdavUrl": "WebDAV 目录 URL",
+      "webdavUser": "WebDAV 用户名",
+      "webdavPass": "WebDAV 密码"
+    },
+    "snapshots": {
+      "title": "本地备份快照",
+      "desc": "保存在 Hub 数据目录 backups/ 下的近期历史备份。",
+      "download": "下载",
+      "empty": "暂无本地备份快照，点击上方“立即备份”即可生成。"
     }
   },
   "console": "运维控制台",
@@ -584,7 +671,11 @@
     "lines": "{{count}} 行",
     "setDefault": "设为默认",
     "clone": "克隆模板",
-    "copySuffix": "副本"
+    "copySuffix": "副本",
+    "livePreview": "实时渲染预览",
+    "previewEndpoints": "{{count}} 个节点",
+    "previewUser": "预览用户",
+    "previewAutoUser": "自动（首个活跃用户）"
   },
   "workspace": "工作空间",
   "platform": "基础设施",
@@ -622,18 +713,29 @@
       "sub_path": "订阅链接中的路径前缀。修改后需向用户分发新链接。",
       "github_proxy": "下载 GitHub 发布文件时使用的 HTTPS 代理基址，留空时直连。",
       "default_theme": "浏览器首次使用控制台时采用此外观。在本机切换外观后，优先使用本机选择。",
-      "traffic_retention_days": "按天保留历史流量记录，设为 0 表示永久保留。"
+      "traffic_retention_days": "按天保留历史流量记录，设为 0 表示永久保留。",
+      "sub_auto_region_groups": "开启后，Mihomo 与 sing-box 默认订阅将自动按地区旗帜/名称归类策略组并生成测速分组。",
+      "unlock_probe_schedule_hours": "定期对在线且支持解锁探测的主机自动巡检，流媒体或 AI 解锁降级时自动触发告警。",
+      "portal_allow_token_reset": "允许用户在自助订阅门户中自行旋转订阅链接（不影响账号 UUID/密码）。",
+      "portal_announcement": "展示在自助订阅门户顶部的全局公告，留空则隐藏。"
     },
     "examples": {
       "hub_public_url": "https://hub.example.com",
-      "github_proxy": "https://proxy.example.com"
+      "github_proxy": "https://proxy.example.com",
+      "portal_announcement": "例如：节点维护通知、推荐客户端版本说明…"
     },
     "probeLibrary": "测试点配置",
     "currentAdmin": "当前登录管理员",
     "created": "账号创建于 {{date}}",
     "passwordHint": "输入当前密码，并设置至少 8 位的新密码。",
     "unsaved": "有未保存的更改",
-    "discardPrompt": "放弃未保存的更改并切换标签页？"
+    "discardPrompt": "放弃未保存的更改并切换标签页？",
+    "unlockSchedule": {
+      "off": "关闭",
+      "h6": "每 6 小时",
+      "h12": "每 12 小时",
+      "h24": "每 24 小时"
+    }
   },
   "planned": "规划中",
   "certificatesDesc": "集中管理证书清单、续签与到期提醒。",
@@ -777,7 +879,14 @@
       "customVersion": "自定义版本号…",
       "customVersionInput": "输入版本号（例如 v1.12.0 或 v25.3.6）",
       "loadingVersions": "正在从 GitHub 拉取版本列表…",
-      "versionsUnavailable": "无法拉取版本列表（{{detail}}），可选择 latest 或自定义输入。"
+      "versionsUnavailable": "无法拉取版本列表（{{detail}}），可选择 latest 或自定义输入。",
+      "inSync": "已同步",
+      "drifted": "配置漂移",
+      "notSynced": "未同步",
+      "redactSecrets": "敏感凭据脱敏",
+      "logLevel": "日志级别",
+      "filterLogs": "过滤日志关键词…",
+      "autoRefresh": "自动刷新"
     },
     "routing": {
       "blockBtHint": "拦截此主机入站中的 BitTorrent 流量。",
@@ -1105,7 +1214,8 @@
     "inactiveReasons": {
       "disabled": "此账户已停用，节点下发与配置下载已暂停。请联系管理员恢复订阅。",
       "expired": "订阅已到期，节点下发与配置下载已暂停。请联系管理员续期。",
-      "exhausted": "本期流量配额已用尽，节点下发与配置下载已暂停。请联系管理员增容或重置用量。"
+      "exhausted": "本期流量配额已用尽，节点下发与配置下载已暂停。请联系管理员增容或重置用量。",
+      "suspended": "检测到短时多 IP 并发异常，账号已临时熔断保护，稍后自动恢复或联系管理员提前解除。"
     },
     "inactiveEndpointsTitle": "当前订阅已暂停提供节点",
     "relayPlaceholderToken": "<你的前置中转名称>",
@@ -1130,7 +1240,13 @@
     "qrRocketHint": "支持系统相机或 Shadowrocket 直接扫码导入。",
     "copyAllUris": "复制全部节点 URI",
     "adminFallbackHint": "你已以管理员身份登录，可返回控制台管理节点与订阅。",
-    "backToConsole": "返回控制台"
+    "backToConsole": "返回控制台",
+    "announcement": "系统公告",
+    "dailyTraffic7d": "近 7 天每日流量趋势",
+    "resetTokenButton": "重置订阅链接",
+    "resetTokenTitle": "确认重置订阅链接？",
+    "resetTokenConfirm": "重置后旧订阅链接将立即失效，并自动跳转至新的门户链接，请在客户端重新导入。",
+    "tokenResetSuccess": "订阅链接已重置，正在跳转至新链接…"
   },
   "inactiveNotice": "账户状态：{{status}}。请联系分享者恢复订阅。",
   "subscribe": "一键导入客户端",
@@ -1803,7 +1919,11 @@
     "stepScan": "使用 Authenticator / 1Password 扫描二维码绑定密钥",
     "stepVerify": "输入当前密码与 6 位动态验证码完成激活",
     "stepBackup": "妥善保存系统生成的 8 组一次性应急恢复码",
-    "totpActiveTitle": "TOTP 动态口令保护运行中"
+    "totpActiveTitle": "TOTP 动态口令保护运行中",
+    "sessionsTitle": "管理员登录会话",
+    "sessionsDesc": "立即使所有历史签发的管理员 JWT 令牌失效，同时为当前浏览器刷新令牌。",
+    "revokeSessions": "注销其他所有会话",
+    "sessionsRevoked": "已注销所有其他设备会话"
   },
   "auditLogs": {
     "title": "管理操作审计日志",
@@ -1943,5 +2063,32 @@
         "desc": "专为住宅 IP 与中转落地机设计的免证书协议栈。"
       }
     }
+  },
+  "suspended": "临时熔断",
+  "porkbun": "Porkbun DNS-01",
+  "desec": "deSEC DNS-01",
+  "PORKBUN_API_KEY": "Porkbun API Key",
+  "PORKBUN_SECRET_API_KEY": "Porkbun Secret API Key",
+  "DESEC_TOKEN": "deSEC API Token",
+  "egern": "Egern",
+  "surge": "Surge",
+  "loon": "Loon",
+  "sub_auto_region_groups": "自动地区策略组",
+  "unlock_probe_schedule_hours": "定时解锁巡检",
+  "portal_allow_token_reset": "允许用户自助重置订阅链接",
+  "portal_announcement": "订阅门户公告",
+  "policyGroups": {
+    "subtitle": "定义标准化套餐/权限预设组，支持新建用户自动套用及一键同步至组内全部成员。",
+    "create": "新建策略预设组",
+    "edit": "编辑策略预设组",
+    "empty": "暂无策略预设组",
+    "emptyHint": "创建如“标准版 / 专线版 / 家宽解锁版”等预设组，统一维护流量与节点权限。",
+    "namePlaceholder": "例如：旗舰专线套餐",
+    "descPlaceholder": "套餐说明与适用人群",
+    "members": "{{count}} 位成员",
+    "syncMembers": "同步至成员",
+    "applied": "已将该预设组策略同步至 {{count}} 位成员",
+    "assignLabel": "归属策略预设组",
+    "none": "无（独立配置）"
   }
 }

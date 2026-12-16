@@ -28,6 +28,7 @@ type Admin struct {
 	TOTPRecoveryHashes     []string  `json:"-"`
 	TOTPRecoveryHashesRaw  string    `json:"-"`
 	TOTPLastStep           int64     `json:"-"`
+	SessionVersion         int64     `json:"session_version,omitempty"`
 	RecoveryCodesRemaining int       `json:"recovery_codes_remaining"`
 	CreatedAt              time.Time `json:"created_at"`
 }
@@ -223,19 +224,22 @@ type ExternalNodeConfig struct {
 }
 
 type Relay struct {
-	ID             int64     `json:"id"`
-	Name           string    `json:"name"`
-	Mode           string    `json:"mode"`
-	EntryInboundID int64     `json:"entry_inbound_id"`
-	ExitType       string    `json:"exit_type"`
-	ExitInboundID  *int64    `json:"exit_inbound_id"`
-	ExitExternalID *int64    `json:"exit_external_id"`
-	Tags           []string  `json:"tags"`
-	Enabled        bool      `json:"enabled"`
-	SortOrder      int       `json:"sort_order"`
-	Remark         string    `json:"remark"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	ID               int64          `json:"id"`
+	Name             string         `json:"name"`
+	Mode             string         `json:"mode"`
+	EntryInboundID   int64          `json:"entry_inbound_id"`
+	ListenPort       int            `json:"listen_port,omitempty"`
+	ExitType         string         `json:"exit_type"`
+	ExitInboundID    *int64         `json:"exit_inbound_id"`
+	ExitExternalID   *int64         `json:"exit_external_id"`
+	BackupExits      []RelayExitRef `json:"backup_exits,omitempty"`
+	FailoverStrategy string         `json:"failover_strategy,omitempty"`
+	Tags             []string       `json:"tags"`
+	Enabled          bool           `json:"enabled"`
+	SortOrder        int            `json:"sort_order"`
+	Remark           string         `json:"remark"`
+	CreatedAt        time.Time      `json:"created_at"`
+	UpdatedAt        time.Time      `json:"updated_at"`
 }
 
 type NodeDDNSConfig struct {
@@ -366,6 +370,9 @@ type User struct {
 	ResetDay       int          `json:"reset_day"`
 	LastResetAt    *time.Time   `json:"last_reset_at"`
 	ExpireAt       int64        `json:"expire_at"`
+	SuspendedUntil int64        `json:"suspended_until,omitempty"`
+	PolicyGroupID  *int64       `json:"policy_group_id,omitempty"`
+	OnlineIPs      int          `json:"online_ips,omitempty"`
 	Policy         AccessPolicy `json:"policy"`
 	Remark         string       `json:"remark"`
 	CreatedAt      time.Time    `json:"created_at"`
@@ -395,8 +402,12 @@ type AccessPolicy struct {
 	RequireInboundID bool `json:"require_inbound_id,omitempty"`
 	// ExternalMode controls external / airport node visibility independently of
 	// managed nodes: "" / "none" (default private isolation), "all", or "subscriptions".
-	ExternalMode   string  `json:"external_mode,omitempty"`
-	ExternalSubIDs []int64 `json:"external_sub_ids,omitempty"`
+	ExternalMode   string           `json:"external_mode,omitempty"`
+	ExternalSubIDs []int64          `json:"external_sub_ids,omitempty"`
+	MaxOnlineIPs   int              `json:"max_online_ips,omitempty"`
+	IPBurstAction  string           `json:"ip_burst_action,omitempty"` // "" | "alert_only" | "temp_suspend"
+	IPBurstMinutes int              `json:"ip_burst_minutes,omitempty"`
+	TemplateIDs    map[string]int64 `json:"template_ids,omitempty"`
 }
 type SubTemplate struct {
 	ID        int64     `json:"id"`
@@ -502,14 +513,21 @@ type InstallInfo struct {
 	DockerCompose string `json:"docker_compose"`
 }
 type SystemSettings struct {
-	Telegram             TelegramConfig  `json:"telegram"`
-	HubPublicURL         string          `json:"hub_public_url"`
-	SubPath              string          `json:"sub_path"`
-	GitHubProxy          string          `json:"github_proxy"`
-	DefaultTheme         string          `json:"default_theme"`
-	TrafficRetentionDays int             `json:"traffic_retention_days"`
-	LatencyTargets       []LatencyTarget `json:"latency_targets"`
-	Version              string          `json:"version"`
+	Telegram                 TelegramConfig       `json:"telegram"`
+	Webhook                  WebhookConfig        `json:"webhook"`
+	Bark                     BarkConfig           `json:"bark"`
+	BackupSchedule           BackupScheduleConfig `json:"backup_schedule"`
+	HubPublicURL             string               `json:"hub_public_url"`
+	SubPath                  string               `json:"sub_path"`
+	SubAutoRegionGroups      bool                 `json:"sub_auto_region_groups"`
+	UnlockProbeScheduleHours int                  `json:"unlock_probe_schedule_hours"`
+	PortalAnnouncement       string               `json:"portal_announcement"`
+	PortalAllowTokenReset    bool                 `json:"portal_allow_token_reset"`
+	GitHubProxy              string               `json:"github_proxy"`
+	DefaultTheme             string               `json:"default_theme"`
+	TrafficRetentionDays     int                  `json:"traffic_retention_days"`
+	LatencyTargets           []LatencyTarget      `json:"latency_targets"`
+	Version                  string               `json:"version"`
 }
 
 func (s SystemSettings) MarshalJSON() ([]byte, error) {
@@ -618,6 +636,8 @@ func (u User) Status(now int64) string {
 	switch {
 	case !u.Enabled:
 		return "disabled"
+	case u.SuspendedUntil > now:
+		return "suspended"
 	case u.ExpireAt != 0 && u.ExpireAt <= now:
 		return "expired"
 	case u.TrafficLimit != 0 && u.TrafficUsed >= u.TrafficLimit:

@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Layers,
   ListFilter,
   Plus,
   ScrollText,
@@ -40,6 +41,7 @@ import { Button, Skeleton } from "../components/ui";
 import { MULTI_IP_ALERT_THRESHOLD } from "../features/clientDetect";
 import type { Inbound } from "../features/kernels/types";
 import { status } from "../features/subscription";
+import { PolicyGroupsTab } from "../features/users/PolicyGroupsTab";
 import type { UserConfirmAction } from "../features/users/UserActions";
 import { type BatchChange, UserBatchBar } from "../features/users/UserBatchBar";
 import UserForm from "../features/users/UserForm";
@@ -60,6 +62,7 @@ import "../features/users/users.css";
 const filters = [
   "all",
   "active",
+  "suspended",
   "sharing",
   "expiring",
   "disabled",
@@ -89,7 +92,9 @@ function compareUsers(a: User, b: User, sort: Sort) {
 export default function UsersPage() {
   const { t } = useTranslation();
   const [params, setParams] = useSearchParams();
-  const activeTab = params.get("tab") === "logs" ? "logs" : "list";
+  const rawTab = params.get("tab");
+  const activeTab: "list" | "logs" | "groups" =
+    rawTab === "logs" ? "logs" : rawTab === "groups" ? "groups" : "list";
   const isList = activeTab === "list";
   const users = useResource<User[]>("users", {
     refetchInterval: isList ? 30000 : undefined,
@@ -261,11 +266,15 @@ export default function UsersPage() {
     if (key) next.set(key, String(user?.id ?? 1));
     setParams(next, { replace: true });
   }
-  function switchTab(tab: "list" | "logs") {
+  function switchTab(tab: "list" | "logs" | "groups") {
     const next = new URLSearchParams(params);
     for (const name of ["create", "edit", "audit", "user"]) next.delete(name);
     if (tab === "logs") {
       next.set("tab", "logs");
+    } else if (tab === "groups") {
+      next.set("tab", "groups");
+      next.delete("log_view");
+      next.delete("user_id");
     } else {
       next.delete("tab");
       next.delete("log_view");
@@ -308,6 +317,7 @@ export default function UsersPage() {
   const counts = {
     all: 0,
     active: 0,
+    suspended: 0,
     sharing: 0,
     expiring: 0,
     disabled: 0,
@@ -410,6 +420,14 @@ export default function UsersPage() {
         </button>
         <button
           type="button"
+          aria-current={activeTab === "groups" ? "page" : undefined}
+          onClick={() => switchTab("groups")}
+        >
+          <Layers size={15} aria-hidden="true" />
+          {t("usersUI.tabs.groups")}
+        </button>
+        <button
+          type="button"
           aria-current={activeTab === "logs" ? "page" : undefined}
           onClick={() => switchTab("logs")}
         >
@@ -417,7 +435,9 @@ export default function UsersPage() {
           {t("usersUI.tabs.logs")}
         </button>
       </nav>
-      {activeTab === "logs" ? (
+      {activeTab === "groups" ? (
+        <PolicyGroupsTab />
+      ) : activeTab === "logs" ? (
         <UserLogsTab
           users={allUsers}
           nodes={nodes.data ?? []}

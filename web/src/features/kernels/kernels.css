@@ -159,6 +159,75 @@
   flex: none;
   margin-top: 2px;
 }
+.kernelDrawerStack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  height: 100%;
+  min-height: 0;
+}
+.kernelDrawerToolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.kernelDrawerHash {
+  font-size: 11px;
+  padding: 2px 6px;
+}
+.kernelRedactToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 520;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+.kernelCodeBlock {
+  flex: 1;
+  min-height: 360px;
+  max-height: calc(100dvh - 180px);
+  margin: 0;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.kernelLogSearch {
+  width: min(210px, 100%);
+  min-height: 32px;
+  font-size: 12px;
+}
+.kernelLogViewer {
+  flex: 1;
+  min-height: 360px;
+  max-height: calc(100dvh - 190px);
+  padding: 10px 12px;
+  border-radius: 8px;
+  font: 12px / 1.55 var(--font-mono);
+  overflow: auto;
+}
+.kernelLogLine {
+  white-space: pre-wrap;
+  word-break: break-all;
+  padding: 1px 4px;
+  border-radius: 3px;
+}
+.kernelLogLine.is-error {
+  color: oklch(0.82 0.16 25);
+  background: rgb(239 68 68 / 12%);
+}
+.kernelLogLine.is-warn {
+  color: oklch(0.86 0.14 82);
+  background: rgb(245 158 11 / 10%);
+}
+.kernelLogEmpty {
+  color: oklch(0.7 0 0);
+  text-align: center;
+  padding: 24px 0;
+}
 .kernelActions {
   margin-top: auto;
   gap: 6px 12px;

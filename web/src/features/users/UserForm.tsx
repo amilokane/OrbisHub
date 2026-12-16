@@ -1,5 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
-import { Check, Eye, EyeOff, Lock, Sparkles } from "lucide-react";
+import { Check, Eye, EyeOff, Lock, Shield, Sparkles } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -8,13 +8,25 @@ import {
   type ExternalNode,
   type ExternalSubscription,
   type Node,
+  type PolicyGroup,
+  type StructuredSubFormat,
+  type SubTemplate,
   type User,
   api,
   client,
   useResource,
 } from "../../api";
 import { CopyButton, ErrorState } from "../../components/common";
-import { Badge, Button, Dialog, Skeleton, Switch } from "../../components/ui";
+import {
+  Badge,
+  Button,
+  Dialog,
+  Input,
+  Label,
+  Select,
+  Skeleton,
+  Switch,
+} from "../../components/ui";
 import type { Inbound } from "../kernels/types";
 import { useWrite } from "../subscription";
 import {
@@ -98,6 +110,10 @@ export function policyDraft(policy?: AccessPolicy) {
     external_mode: extMode,
     external_sub_ids:
       extMode === "subscriptions" ? (policy?.external_sub_ids ?? []) : [],
+    max_online_ips: policy?.max_online_ips ?? 0,
+    ip_burst_action: policy?.ip_burst_action || "alert_only",
+    ip_burst_minutes: policy?.ip_burst_minutes ?? 15,
+    template_ids: { ...(policy?.template_ids ?? {}) },
   };
 }
 
@@ -163,8 +179,13 @@ export function PolicyFields({
   const externalSubs = useResource<ExternalSubscription[]>(
     "external-subscriptions",
   );
+  const templates = useResource<SubTemplate[]>("templates");
   const exclusionCount = policy.deny_nodes.length + policy.deny_inbounds.length;
+  const templateOverrideCount = Object.values(policy.template_ids ?? {}).filter(
+    (v) => Number(v) > 0,
+  ).length;
   const [exclusionsOpen, setExclusionsOpen] = useState(exclusionCount > 0);
+  const [templatesOpen, setTemplatesOpen] = useState(templateOverrideCount > 0);
   const tags = [
     ...new Set([
       ...(nodes.data ?? []).flatMap((n) => n.tags ?? []),
@@ -415,6 +436,148 @@ export function PolicyFields({
           </div>
         )}
       </div>
+
+      <div
+        className={`userExternalPolicyCard${(policy.max_online_ips ?? 0) > 0 ? " enabled" : ""}`}
+      >
+        <div className="userExternalPolicyHead">
+          <div className="userExternalPolicyTitle">
+            <Shield size={14} aria-hidden="true" />
+            <strong>{t("usersUI.ipGuard.title")}</strong>
+            {(policy.max_online_ips ?? 0) > 0 && (
+              <Badge className="info">
+                {t("usersUI.ipGuard.limitBadge", {
+                  count: policy.max_online_ips,
+                })}
+              </Badge>
+            )}
+          </div>
+        </div>
+        <small className="userExternalPolicyHint">
+          {t("usersUI.ipGuard.hint")}
+        </small>
+        <div className="formGrid">
+          <div className="userFormField">
+            <Label>
+              {t("usersUI.ipGuard.maxOnlineIps")}
+              <Input
+                type="number"
+                min={0}
+                max={1000}
+                value={policy.max_online_ips ?? 0}
+                onChange={(e) =>
+                  set({
+                    ...policy,
+                    max_online_ips: Math.max(0, Number(e.target.value) || 0),
+                  })
+                }
+              />
+            </Label>
+          </div>
+          {(policy.max_online_ips ?? 0) > 0 && (
+            <>
+              <div className="userFormField">
+                <Label>
+                  {t("usersUI.ipGuard.action")}
+                  <Select
+                    value={policy.ip_burst_action || "alert_only"}
+                    onChange={(e) =>
+                      set({
+                        ...policy,
+                        ip_burst_action: e.target.value as
+                          | "alert_only"
+                          | "temp_suspend",
+                      })
+                    }
+                  >
+                    <option value="alert_only">
+                      {t("usersUI.ipGuard.alertOnly")}
+                    </option>
+                    <option value="temp_suspend">
+                      {t("usersUI.ipGuard.tempSuspend")}
+                    </option>
+                  </Select>
+                </Label>
+              </div>
+              {policy.ip_burst_action === "temp_suspend" && (
+                <div className="userFormField">
+                  <Label>
+                    {t("usersUI.ipGuard.suspendMinutes")}
+                    <Select
+                      value={String(policy.ip_burst_minutes || 15)}
+                      onChange={(e) =>
+                        set({
+                          ...policy,
+                          ip_burst_minutes: Number(e.target.value) || 15,
+                        })
+                      }
+                    >
+                      <option value="15">15 min</option>
+                      <option value="30">30 min</option>
+                      <option value="60">60 min</option>
+                      <option value="180">3 h</option>
+                    </Select>
+                  </Label>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+
+      <details
+        className="userPolicyExclusions"
+        open={templatesOpen}
+        onToggle={(e) => setTemplatesOpen(e.currentTarget.open)}
+      >
+        <summary>
+          {t("usersUI.form.templateOverrides")}{" "}
+          <Badge>{templateOverrideCount}</Badge>
+        </summary>
+        <div className="formGrid">
+          {(
+            [
+              "mihomo",
+              "singbox",
+              "egern",
+              "surge",
+              "loon",
+            ] as StructuredSubFormat[]
+          ).map((fmt) => {
+            const choices = (templates.data ?? []).filter(
+              (tpl) => tpl.format === fmt,
+            );
+            const current = policy.template_ids?.[fmt] ?? 0;
+            return (
+              <div key={fmt} className="userFormField">
+                <Label>
+                  {t(fmt)}
+                  <Select
+                    value={current ? String(current) : ""}
+                    onChange={(e) => {
+                      const next = { ...(policy.template_ids ?? {}) };
+                      const val = Number(e.target.value);
+                      if (val > 0) next[fmt] = val;
+                      else delete next[fmt];
+                      set({ ...policy, template_ids: next });
+                    }}
+                  >
+                    <option value="">
+                      {t("usersUI.form.templateDefault")}
+                    </option>
+                    {choices.map((tpl) => (
+                      <option key={tpl.id} value={String(tpl.id)}>
+                        {tpl.name}
+                        {tpl.is_default ? ` (${t("defaultTemplate")})` : ""}
+                      </option>
+                    ))}
+                  </Select>
+                </Label>
+              </div>
+            );
+          })}
+        </div>
+      </details>
     </>
   );
 }
@@ -520,10 +683,15 @@ export default function UserForm({
 }: { user?: User; onClose: () => void }) {
   const { t } = useTranslation();
   const write = useWrite("users", onClose);
+  const groups = useResource<PolicyGroup[]>("policy-groups");
   const [initialDate] = useState(() => localDate(u?.expire_at ?? 0));
   const [expiry, setExpiry] = useState(initialDate);
   const [limitGb, setLimitGb] = useState(() =>
     String((u?.traffic_limit ?? 0) / 1024 ** 3),
+  );
+  const [resetDay, setResetDay] = useState(() => String(u?.reset_day ?? 1));
+  const [policyGroupId, setPolicyGroupId] = useState<string>(() =>
+    u?.policy_group_id ? String(u.policy_group_id) : "",
   );
   const [policy, set] = useState(() => policyDraft(u?.policy));
   function applyExpiry(preset: RenewalTerm) {
@@ -541,7 +709,12 @@ export default function UserForm({
     setExpiry(localDate(date.getTime() / 1000));
   }
   return (
-    <Dialog title={t(u ? "editUser" : "newUser")} onClose={onClose}>
+    <Dialog
+      variant="drawer"
+      size="lg"
+      title={t(u ? "editUser" : "newUser")}
+      onClose={onClose}
+    >
       <form
         className="userForm"
         onSubmit={(e) => {
@@ -564,8 +737,10 @@ export default function UserForm({
               username: str("username").trim(),
               enabled: f.has("enabled"),
               traffic_limit: Math.round(Number(str("limit")) * 1024 ** 3),
-              reset_day: Number(str("day")),
+              reset_day: Number(resetDay),
               expire_at: expireAt,
+              policy_group_id: policyGroupId ? Number(policyGroupId) : 0,
+              clear_policy_group: !policyGroupId,
               remark: str("remark"),
               policy,
             },
@@ -598,6 +773,33 @@ export default function UserForm({
               {t("remark")}
               <input name="remark" defaultValue={u?.remark} />
             </label>
+            {(groups.data?.length ?? 0) > 0 && (
+              <div className="userFormField">
+                <Label>
+                  {t("policyGroups.assignLabel")}
+                  <Select
+                    value={policyGroupId}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setPolicyGroupId(val);
+                      const pg = groups.data?.find((g) => String(g.id) === val);
+                      if (pg && !u) {
+                        setLimitGb(String(pg.traffic_limit / 1024 ** 3));
+                        setResetDay(String(pg.reset_day));
+                        set(policyDraft(pg.policy));
+                      }
+                    }}
+                  >
+                    <option value="">{t("policyGroups.none")}</option>
+                    {groups.data?.map((pg) => (
+                      <option key={pg.id} value={String(pg.id)}>
+                        {pg.name}
+                      </option>
+                    ))}
+                  </Select>
+                </Label>
+              </div>
+            )}
           </section>
           <section className="userFormSection">
             <h3>{t("usersUI.form.quota")}</h3>
@@ -647,7 +849,8 @@ export default function UserForm({
                     required
                     min="0"
                     max="31"
-                    defaultValue={u?.reset_day ?? 1}
+                    value={resetDay}
+                    onChange={(e) => setResetDay(e.target.value)}
                     aria-describedby="user-day-help"
                   />
                 </label>

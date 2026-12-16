@@ -74,8 +74,16 @@ func validateDDNSConfig(cfg model.NodeDDNSConfig, creds map[string]string) error
 			if creds["login_token"] == "" {
 				return errors.New("dnspod DDNS requires login_token or a bound DNSPod certificate")
 			}
+		case "porkbun":
+			if creds["api_key"] == "" || creds["secret_api_key"] == "" {
+				return errors.New("porkbun DDNS requires api_key and secret_api_key or a bound Porkbun certificate")
+			}
+		case "desec":
+			if creds["api_token"] == "" {
+				return errors.New("desec DDNS requires api_token or a bound deSEC certificate")
+			}
 		default:
-			return errors.New("ddns dns_provider must be cloudflare, alidns, or dnspod")
+			return errors.New("ddns dns_provider must be cloudflare, alidns, dnspod, porkbun, or desec")
 		}
 	}
 	return nil

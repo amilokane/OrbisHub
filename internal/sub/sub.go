@@ -67,7 +67,7 @@ func parseCachedTemplate(format, tmpl string) (obj, error) {
 	var parsed obj
 	var err error
 	switch format {
-	case "mihomo":
+	case "mihomo", "egern":
 		err = yaml.Unmarshal([]byte(tmpl), &parsed)
 	case "singbox":
 		err = json.Unmarshal([]byte(tmpl), &parsed)
@@ -87,20 +87,27 @@ func parseCachedTemplate(format, tmpl string) (obj, error) {
 }
 
 func ValidateTemplate(format, content string) error {
-	var config obj
-	var err error
 	switch format {
-	case "mihomo":
-		err = yaml.Unmarshal([]byte(content), &config)
+	case "mihomo", "egern":
+		var config obj
+		if err := yaml.Unmarshal([]byte(content), &config); err != nil || config == nil {
+			return errors.New("template must be a valid YAML object")
+		}
+		return nil
 	case "singbox":
-		err = json.Unmarshal([]byte(content), &config)
+		var config obj
+		if err := json.Unmarshal([]byte(content), &config); err != nil || config == nil {
+			return errors.New("template must be a valid JSON object")
+		}
+		return nil
+	case "surge", "loon":
+		if strings.TrimSpace(content) == "" {
+			return errors.New("template content cannot be empty")
+		}
+		return nil
 	default:
 		return errors.New("invalid format")
 	}
-	if err != nil || config == nil {
-		return errors.New("template must be a configuration object")
-	}
-	return nil
 }
 
 type Endpoint struct {
@@ -189,22 +196,60 @@ func ExportAll(u model.User, ns []model.Node, ins []model.Inbound, exts []model.
 	}
 	for _, r := range relays {
 		entry, ok := managed[r.EntryInboundID]
-		if !ok || entry.AccessMode == "managed_relay_only" || !r.Enabled || r.Mode != "client_chain" {
+		if !ok || !r.Enabled {
 			continue
 		}
-		var exit Endpoint
-		switch {
-		case r.ExitType == "inbound" && r.ExitInboundID != nil:
-			exit, ok = managed[*r.ExitInboundID]
-		case r.ExitType == "external" && r.ExitExternalID != nil:
-			exit, ok = external[*r.ExitExternalID]
-		default:
+		if r.Mode == "port_forward" {
+			if r.ListenPort <= 0 || r.ListenPort > 65535 {
+				continue
+			}
+			var exit Endpoint
+			switch {
+			case r.ExitType == "inbound" && r.ExitInboundID != nil:
+				exit, ok = managed[*r.ExitInboundID]
+			case r.ExitType == "external" && r.ExitExternalID != nil:
+				exit, ok = external[*r.ExitExternalID]
+			default:
+				continue
+			}
+			if !ok {
+				continue
+			}
+			exit.Host = entry.Node.Host
+			exit.Port = r.ListenPort
+			exit.DialerProxy = ""
+			exit.RelayRequired = false
+			exit.Source = "relay"
+			exit.Node.Tags = r.Tags
+			add(exit, r.Name)
 			continue
 		}
-		if ok {
+		if entry.AccessMode == "managed_relay_only" || r.Mode != "client_chain" {
+			continue
+		}
+		resolveExit := func(exitType string, inID, extID *int64) (Endpoint, bool) {
+			switch {
+			case exitType == "inbound" && inID != nil:
+				ep, ok := managed[*inID]
+				return ep, ok
+			case exitType == "external" && extID != nil:
+				ep, ok := external[*extID]
+				return ep, ok
+			default:
+				return Endpoint{}, false
+			}
+		}
+		if exit, ok := resolveExit(r.ExitType, r.ExitInboundID, r.ExitExternalID); ok {
 			exit.DialerProxy, exit.Source = entry.Name, "relay"
 			exit.Node.Tags = r.Tags
 			add(exit, r.Name)
+		}
+		for idx, backup := range r.BackupExits {
+			if exit, ok := resolveExit(backup.ExitType, backup.ExitInboundID, backup.ExitExternalID); ok {
+				exit.DialerProxy, exit.Source = entry.Name, "relay"
+				exit.Node.Tags = r.Tags
+				add(exit, fmt.Sprintf("%s-B%d", r.Name, idx+1))
+			}
 		}
 	}
 	return out, nil
@@ -454,6 +499,10 @@ func mergeNamed(generated []obj, existing any, key string) []obj {
 // RenderWithCount reports the number of authorized endpoints represented in
 // the output. Generated groups and custom template outbounds are excluded.
 func RenderWithCount(format string, eps []Endpoint, tmpl string) ([]byte, int, error) {
+	return RenderWithOptions(format, eps, tmpl, RenderOptions{})
+}
+
+func RenderWithOptions(format string, eps []Endpoint, tmpl string, opts RenderOptions) ([]byte, int, error) {
 	if format == "uri" || format == "base64" {
 		lines := make([]string, 0, len(eps))
 		for _, e := range eps {
@@ -473,8 +522,24 @@ func RenderWithCount(format string, eps []Endpoint, tmpl string) ([]byte, int, e
 		return nil, 0, errors.New("unknown format")
 	}
 	rendered, groups := clientNodes(format, eps)
+	var regions []regionGroup
+	if opts.AutoRegionGroups {
+		regions = buildRegionGroups(rendered)
+		if len(regions) > 0 {
+			regionNames := make([]string, len(regions))
+			for i, rg := range regions {
+				regionNames[i] = rg.Name
+			}
+			// Insert region groups immediately after Auto in PROXY selector.
+			if len(groups.selector) > 0 && groups.selector[0] == "Auto" {
+				groups.selector = append(append([]string{"Auto"}, regionNames...), groups.selector[1:]...)
+			} else {
+				groups.selector = append(regionNames, groups.selector...)
+			}
+		}
+	}
 	if format == "surge" || format == "loon" {
-		return renderProfile(format, rendered), len(rendered), nil
+		return renderProfileWithTemplate(format, rendered, regions, tmpl), len(rendered), nil
 	}
 	cfg := obj{}
 	nodes := make([]obj, 0, len(rendered))
@@ -483,15 +548,28 @@ func RenderWithCount(format string, eps []Endpoint, tmpl string) ([]byte, int, e
 	}
 	const testURL = "https://www.gstatic.com/generate_204"
 	if format == "egern" {
+		cfg["rules"] = []obj{{"default": obj{"policy": "PROXY"}}}
+		if strings.TrimSpace(tmpl) != "" {
+			parsed, err := parseCachedTemplate("egern", tmpl)
+			if err != nil {
+				return nil, 0, err
+			}
+			for k, v := range parsed {
+				cfg[k] = v
+			}
+		}
 		policies := []obj{
 			{"select": obj{"name": "PROXY", "policies": groups.selector}},
 			{"auto_test": obj{"name": "Auto", "policies": groups.auto}},
 		}
+		for _, rg := range regions {
+			policies = append(policies, obj{"auto_test": obj{"name": rg.Name, "policies": rg.Members}})
+		}
 		if len(groups.residential) > 0 {
 			policies = append(policies, obj{"select": obj{"name": residentialGroup, "policies": groups.residential}})
 		}
-		cfg["proxies"], cfg["policy_groups"] = nodes, policies
-		cfg["rules"] = []obj{{"default": obj{"policy": "PROXY"}}}
+		cfg["proxies"] = nodes
+		cfg["policy_groups"] = mergeEgernGroups(policies, cfg["policy_groups"])
 		data, err := yaml.Marshal(cfg)
 		return data, len(nodes), err
 	}
@@ -499,7 +577,7 @@ func RenderWithCount(format string, eps []Endpoint, tmpl string) ([]byte, int, e
 		cfg["mixed-port"] = 7890
 		cfg["mode"] = "rule"
 		cfg["rules"] = []string{"MATCH,PROXY"}
-		if tmpl != "" {
+		if strings.TrimSpace(tmpl) != "" {
 			parsed, err := parseCachedTemplate("mihomo", tmpl)
 			if err != nil {
 				return nil, 0, err
@@ -513,6 +591,9 @@ func RenderWithCount(format string, eps []Endpoint, tmpl string) ([]byte, int, e
 			{"name": "PROXY", "type": "select", "proxies": groups.selector},
 			{"name": "Auto", "type": "url-test", "proxies": groups.auto, "url": testURL, "interval": 300},
 		}
+		for _, rg := range regions {
+			generated = append(generated, obj{"name": rg.Name, "type": "url-test", "proxies": rg.Members, "url": testURL, "interval": 300})
+		}
 		if len(groups.residential) > 0 {
 			generated = append(generated, obj{"name": residentialGroup, "type": "select", "proxies": groups.residential})
 		}
@@ -522,7 +603,7 @@ func RenderWithCount(format string, eps []Endpoint, tmpl string) ([]byte, int, e
 	}
 	cfg["inbounds"] = []obj{{"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 2080}}
 	cfg["route"] = obj{"final": "PROXY"}
-	if tmpl != "" {
+	if strings.TrimSpace(tmpl) != "" {
 		parsed, err := parseCachedTemplate("singbox", tmpl)
 		if err != nil {
 			return nil, 0, err
@@ -535,6 +616,9 @@ func RenderWithCount(format string, eps []Endpoint, tmpl string) ([]byte, int, e
 		{"type": "selector", "tag": "PROXY", "outbounds": groups.selector},
 		{"type": "urltest", "tag": "Auto", "url": testURL, "interval": "5m", "outbounds": groups.auto},
 	}
+	for _, rg := range regions {
+		out = append(out, obj{"type": "urltest", "tag": rg.Name, "url": testURL, "interval": "5m", "outbounds": rg.Members})
+	}
 	if len(groups.residential) > 0 {
 		out = append(out, obj{"type": "selector", "tag": residentialGroup, "outbounds": groups.residential})
 	}
@@ -542,4 +626,35 @@ func RenderWithCount(format string, eps []Endpoint, tmpl string) ([]byte, int, e
 	cfg["outbounds"] = mergeNamed(out, cfg["outbounds"], "tag")
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	return data, len(nodes), err
+}
+
+func mergeEgernGroups(generated []obj, existing any) []obj {
+	extractName := func(item obj) string {
+		for _, raw := range item {
+			if m, ok := raw.(obj); ok {
+				if name, ok := m["name"].(string); ok {
+					return name
+				}
+			}
+		}
+		return ""
+	}
+	used := make(map[string]bool)
+	for _, entry := range generated {
+		if n := extractName(entry); n != "" {
+			used[n] = true
+		}
+	}
+	entries, _ := existing.([]any)
+	for _, v := range entries {
+		entry, ok := v.(obj)
+		if !ok {
+			continue
+		}
+		if n := extractName(entry); n != "" && !used[n] {
+			used[n] = true
+			generated = append(generated, entry)
+		}
+	}
+	return generated
 }

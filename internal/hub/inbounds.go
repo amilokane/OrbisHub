@@ -361,6 +361,10 @@ func (s *Server) desired(id int64, t string) (v p.PushKernelConfigPayload, e err
 		if e != nil {
 			return v, e
 		}
+		render.PortForwards, e = s.relayPortForwards(id, t)
+		if e != nil {
+			return v, e
+		}
 	}
 	cfg, e := a.RenderServerConfig(render)
 	if e != nil {
@@ -538,7 +542,51 @@ func (s *Server) kernelAction(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:] {
 	case "preview":
 		v, e := s.desired(id, t)
-		result(w, map[string]string{"kernel_type": t, "config": string(v.Config), "config_hash": v.ConfigHash}, e)
+		if e != nil {
+			result(w, nil, e)
+			return
+		}
+		redact := r.URL.Query().Get("redact") == "1" || strings.EqualFold(r.URL.Query().Get("redact"), "true")
+		cfgText := string(v.Config)
+		if redact {
+			cfgText = redactKernelConfigJSON(v.Config)
+		}
+		syncedHash := ""
+		if ks, kerr := s.store.ListKernels(id); kerr == nil {
+			for _, k := range ks {
+				if k.KernelType == t {
+					syncedHash = k.ConfigHash
+					break
+				}
+			}
+		}
+		if session != nil {
+			s.WS.mu.Lock()
+			if rt, ok := session.reported[t]; ok && rt.ConfigHash != "" {
+				syncedHash = rt.ConfigHash
+			}
+			s.WS.mu.Unlock()
+		}
+		syncStatus := "not_synced"
+		if syncedHash != "" {
+			if syncedHash == v.ConfigHash {
+				syncStatus = "synced"
+			} else {
+				syncStatus = "drifted"
+			}
+		}
+		redactedStr := "0"
+		if redact {
+			redactedStr = "1"
+		}
+		reply(w, 200, map[string]string{
+			"kernel_type": t,
+			"config":      cfgText,
+			"config_hash": v.ConfigHash,
+			"synced_hash": syncedHash,
+			"sync_status": syncStatus,
+			"redacted":    redactedStr,
+		})
 		return
 	case "sync":
 		hash, e := s.SyncNodeKernelConfig(ctx, id, t)
@@ -622,4 +670,57 @@ func (s *Server) kernelAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reply(w, 200, ok)
+}
+
+func redactKernelConfigJSON(raw []byte) string {
+	var parsed any
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return string(raw)
+	}
+	redacted := redactConfigValue("", parsed)
+	out, err := json.MarshalIndent(redacted, "", "  ")
+	if err != nil {
+		return string(raw)
+	}
+	return string(out)
+}
+
+func isSensitiveConfigKey(k string) bool {
+	switch strings.ToLower(k) {
+	case "private_key", "privatekey", "password", "server_password", "uuid", "secret", "pass", "auth", "obfs_password", "key_pem", "certificate_key":
+		return true
+	}
+	return false
+}
+
+func redactConfigValue(key string, v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			out[k] = redactConfigValue(k, val)
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i, val := range x {
+			out[i] = redactConfigValue("", val)
+		}
+		return out
+	case string:
+		if x == "" {
+			return x
+		}
+		if isSensitiveConfigKey(key) {
+			return "***redacted***"
+		}
+		if strings.EqualFold(key, "id") {
+			if _, err := uuid.Parse(x); err == nil {
+				return "***redacted***"
+			}
+		}
+		return x
+	default:
+		return v
+	}
 }

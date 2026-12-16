@@ -55,11 +55,17 @@ export function Dialog({
   onClose,
   children,
   className,
+  size = "md",
+  variant = "modal",
+  footer,
 }: {
   title: string;
   onClose: () => void;
   children: ReactNode;
   className?: string;
+  size?: "sm" | "md" | "lg" | "xl";
+  variant?: "modal" | "drawer";
+  footer?: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const close = useRef(onClose);
@@ -111,6 +117,14 @@ export function Dialog({
         previous.focus();
     };
   }, [titleId]);
+  const classes = [
+    "uiDialog",
+    `uiDialog-${size}`,
+    variant === "drawer" ? "uiDrawer" : "",
+    className ?? "",
+  ]
+    .filter(Boolean)
+    .join(" ");
   return createPortal(
     <div className="modalBackdrop" role="presentation">
       <dialog
@@ -118,16 +132,21 @@ export function Dialog({
         open
         aria-modal="true"
         aria-labelledby={titleId}
-        className={className}
+        className={classes}
         tabIndex={-1}
       >
-        <div className="row spread">
+        <div className="row spread uiDialogHead">
           <h2 id={titleId}>{title}</h2>
-          <Button aria-label={t("close")} onClick={onClose}>
+          <Button
+            className="ghost iconBtn"
+            aria-label={t("close")}
+            onClick={onClose}
+          >
             <X size={16} />
           </Button>
         </div>
-        {children}
+        <div className="uiDialogBody">{children}</div>
+        {footer && <footer className="uiDialogFoot">{footer}</footer>}
       </dialog>
     </div>,
     document.body,

@@ -1,5 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
-import { ArrowRight, Pencil, Plus, Trash2 } from "lucide-react";
+import { Activity, ArrowRight, Pencil, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -8,6 +8,7 @@ import {
   type ExternalNode,
   type Node,
   type Relay,
+  type RelayProbeResult,
   api,
   client,
   useResource,
@@ -85,11 +86,32 @@ export function RelaysTab({
   const [search, setSearch] = useState("");
   const [mode, setMode] = useState("");
   const [modal, open] = useState<Modal | null>(null);
+  const [probeMap, setProbeMap] = useState<Record<number, RelayProbeResult>>(
+    {},
+  );
   const relays = useResource<Relay[]>("relays");
   const hosts = useResource<Node[]>("nodes", 10000);
   const inbounds = useResource<Inbound[]>("inbounds");
   const external = useResource<ExternalNode[]>("external-nodes");
   const kernels = useResource<KernelCapabilities[]>("kernels");
+  const probe = useMutation({
+    mutationFn: (id: number) =>
+      api<RelayProbeResult>(`relays/${id}/probe`, "POST"),
+    onSuccess: (res) => {
+      setProbeMap((cur) => ({ ...cur, [res.relay_id]: res }));
+      if (res.ok) {
+        toast.success(
+          t("relayUI.probeOk", {
+            ms: res.latency_ms,
+            loss: Math.round(res.loss_pct),
+          }),
+        );
+      } else {
+        toast.error(res.error || t("relayUI.probeFailed"));
+      }
+    },
+    onError: (err) => toast.error(err.message),
+  });
   const toggle = useMutation({
     mutationFn: (relay: Relay) =>
       api<Relay>(`relays/${relay.id}`, "PUT", { enabled: !relay.enabled }),
@@ -180,11 +202,13 @@ export function RelaysTab({
             onChange={(e) => setMode(e.target.value)}
           >
             <option value="">{t("management.all")}</option>
-            {(["client_chain", "server_detour"] as const).map((type) => (
-              <option key={type} value={type}>
-                {t(`relayUI.${type}`)}
-              </option>
-            ))}
+            {(["client_chain", "server_detour", "port_forward"] as const).map(
+              (type) => (
+                <option key={type} value={type}>
+                  {t(`relayUI.${type}`)}
+                </option>
+              ),
+            )}
           </Select>
           {!headerActions && createButton}
         </div>
@@ -214,9 +238,30 @@ export function RelaysTab({
                   {t(
                     relay.mode === "client_chain"
                       ? "relayUI.client_chain"
-                      : "relayUI.shortServer",
+                      : relay.mode === "port_forward"
+                        ? "relayUI.port_forward"
+                        : "relayUI.shortServer",
                   )}
                 </Badge>
+                {relay.mode === "port_forward" && relay.listen_port ? (
+                  <Badge className="info">:{relay.listen_port}</Badge>
+                ) : null}
+                {(relay.backup_exits?.length ?? 0) > 0 && (
+                  <Badge className="info">
+                    {t("relayUI.backupBadge", {
+                      count: relay.backup_exits?.length ?? 0,
+                    })}
+                  </Badge>
+                )}
+                {probeMap[relay.id] && (
+                  <Badge
+                    className={probeMap[relay.id].ok ? "success" : "danger"}
+                  >
+                    {probeMap[relay.id].ok
+                      ? `${probeMap[relay.id].latency_ms} ms · ${Math.round(probeMap[relay.id].loss_pct)}%`
+                      : probeMap[relay.id].error || t("relayUI.probeFailed")}
+                  </Badge>
+                )}
               </div>
               <Switch
                 aria-label={t("relayUI.enable", { name: relay.name })}
@@ -242,6 +287,17 @@ export function RelaysTab({
                 {relay.remark && <p>{relay.remark}</p>}
               </div>
               <div className="compactActions">
+                <Button
+                  className="subtle"
+                  disabled={
+                    !entryHost?.online ||
+                    (probe.isPending && probe.variables === relay.id)
+                  }
+                  onClick={() => probe.mutate(relay.id)}
+                >
+                  <Activity size={13} />
+                  {t("relayUI.probe")}
+                </Button>
                 <Button onClick={() => open({ type: "form", relay })}>
                   <Pencil size={13} />
                   {t("relayUI.edit")}

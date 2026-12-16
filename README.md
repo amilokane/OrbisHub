@@ -5,7 +5,7 @@
 <p><strong>轻量、单二进制、控制面与数据面分离的自托管代理节点与订阅管理平台</strong></p>
 
 <p>
-  <a href="internal/version/version.go"><img src="https://img.shields.io/badge/version-1.3.8-2563eb?style=flat-square" alt="Version" /></a>
+  <a href="internal/version/version.go"><img src="https://img.shields.io/badge/version-1.3.9-2563eb?style=flat-square" alt="Version" /></a>
   <a href="go.mod"><img src="https://img.shields.io/badge/Go-1.27+-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go" /></a>
   <a href="web/package.json"><img src="https://img.shields.io/badge/React_19-TypeScript-3178C6?style=flat-square&logo=react&logoColor=white" alt="Frontend" /></a>
   <a href="internal/db"><img src="https://img.shields.io/badge/SQLite-WAL-003B57?style=flat-square&logo=sqlite&logoColor=white" alt="SQLite" /></a>
@@ -29,11 +29,11 @@
 
 ## 核心特性
 
-- **双内核与机群编排**：统一管理 `sing-box` 与 `Xray` 双内核，支持入站套装一键部署、Reality SNI 自动优选、Hysteria2 UDP 端口跳跃，以及多节点并发升级/同步/重启/探测。
-- **全链路观测与解锁探测**：实时监控在线状态、CPU/内存/磁盘、吞吐速率、多目标 TCP 延迟、ICMP 回程路由，以及节点直连/落地出口 IP 质量与 AI/流媒体解锁探测。
-- **精细分流与家宽 DDNS**：支持出站 IP 策略、自定义 DNS、域名屏蔽、多组解锁分流、一键注册 Cloudflare WARP，以及家宽动态公网 IP 自动 DDNS（Cloudflare / AliDNS / DNSPod）。
-- **多端订阅与精准计量**：原生渲染 Mihomo / sing-box / Egern / Surge / Loon / URI / Base64 订阅，内置用户订阅门户、拉取审计、内核 gRPC 逐用户流量计量与月度自动重置。
-- **安全治理与自动运维**：内置 TOTP 两步验证（防重放 + 一次性恢复码）、可筛选导出的管理审计日志、ACME 自动证书（HTTP-01 / DNS-01）、一键 JSON 备份恢复与 Telegram 全事件告警。
+- **双内核与机群编排**：统一管理 `sing-box` 与 `Xray` 双内核，支持入站套装一键部署、Reality SNI 自动优选、Hysteria2 UDP 端口跳跃、L4 端口转发与中继高可用备选出口，以及多节点并发升级/同步/重启/探测。
+- **全链路观测与解锁探测**：实时监控在线状态、CPU/内存/磁盘、吞吐速率、多目标 TCP 延迟、ICMP 回程路由，以及节点直连/落地出口 IP 质量、AI/流媒体定时解锁巡检与降级告警。
+- **精细分流与家宽 DDNS**：支持出站 IP 策略、自定义 DNS、域名屏蔽、多组解锁分流、一键注册 Cloudflare WARP，以及家宽动态公网 IP 自动 DDNS（Cloudflare / AliDNS / DNSPod / Porkbun / deSEC）。
+- **多端订阅与风控计量**：原生渲染 Mihomo / sing-box / Egern / Surge / Loon / URI / Base64 订阅（支持自动地区分组与五端实时模板预览），内置策略预设组、并发 IP 守卫、自助订阅门户（7 天流量图/公告/自助重置链接）、内核 gRPC 逐用户流量计量与月度自动重置。
+- **安全治理与自动运维**：内置 TOTP 两步验证、管理员全局会话撤销、可筛选导出的管理审计日志、ACME 自动证书（HTTP-01 / DNS-01）、Argon2id + AES-256-GCM 加密定时备份（本地滚动 / Telegram / WebDAV），以及 Telegram 交互式 Bot（ChatOps）、Webhook 与 Bark 多渠道告警。
 
 ## 系统架构
 
@@ -84,7 +84,7 @@ curl -fsSL https://raw.githubusercontent.com/amilokane/OrbisHub/main/deploy/inst
 
 # 指定版本或使用 GitHub 加速代理
 curl -fsSL https://raw.githubusercontent.com/amilokane/OrbisHub/main/deploy/install.sh \
-  | sudo bash -s -- --mode systemd --version v1.3.8 --github-proxy https://ghproxy.example hub.example.com
+  | sudo bash -s -- --mode systemd --version v1.3.9 --github-proxy https://ghproxy.example hub.example.com
 ```
 
 **手动 Docker Compose 部署（配合已有反代）**：

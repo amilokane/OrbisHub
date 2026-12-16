@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-const userCols = `id,username,sub_token,uuid,password,enabled,traffic_limit,traffic_used,upload_used,download_used,reset_day,last_reset_at,expire_at,policy_json,remark,created_at,updated_at`
+const userCols = `id,username,sub_token,uuid,password,enabled,traffic_limit,traffic_used,upload_used,download_used,reset_day,last_reset_at,expire_at,suspended_until,policy_group_id,policy_json,remark,created_at,updated_at`
 
 const pullSummaryCols = `SELECT users.` + userCols + `, count(p.user_id), count(DISTINCT p.client_ip), latest.pulled_at`
 
@@ -24,7 +24,7 @@ type scanner interface{ Scan(...any) error }
 
 func scanUser(r scanner, withPullDetails bool) (u model.User, e error) {
 	var p string
-	cols := []any{&u.ID, &u.Username, &u.SubToken, &u.UUID, &u.Password, &u.Enabled, &u.TrafficLimit, &u.TrafficUsed, &u.UploadUsed, &u.DownloadUsed, &u.ResetDay, &u.LastResetAt, &u.ExpireAt, &p, &u.Remark, &u.CreatedAt, &u.UpdatedAt, &u.PullCount24h, &u.UniqueIPs24h, &u.LastPullAt}
+	cols := []any{&u.ID, &u.Username, &u.SubToken, &u.UUID, &u.Password, &u.Enabled, &u.TrafficLimit, &u.TrafficUsed, &u.UploadUsed, &u.DownloadUsed, &u.ResetDay, &u.LastResetAt, &u.ExpireAt, &u.SuspendedUntil, &u.PolicyGroupID, &p, &u.Remark, &u.CreatedAt, &u.UpdatedAt, &u.PullCount24h, &u.UniqueIPs24h, &u.LastPullAt}
 	if withPullDetails {
 		cols = append(cols, &u.LastPullUA, &u.LastPullFormat)
 	}
@@ -66,13 +66,15 @@ func (s *Store) queryUserRows(query string, withPullDetails bool) ([]model.User,
 // A nil field leaves the corresponding stored value intact, including when
 // another writer changes that value after the handler validates the patch.
 type UserPatch struct {
-	Username     *string             `json:"username"`
-	Enabled      *bool               `json:"enabled"`
-	TrafficLimit *int64              `json:"traffic_limit"`
-	ResetDay     *int                `json:"reset_day"`
-	ExpireAt     *int64              `json:"expire_at"`
-	Policy       *model.AccessPolicy `json:"policy"`
-	Remark       *string             `json:"remark"`
+	Username      *string             `json:"username"`
+	Enabled       *bool               `json:"enabled"`
+	TrafficLimit  *int64              `json:"traffic_limit"`
+	ResetDay      *int                `json:"reset_day"`
+	ExpireAt      *int64              `json:"expire_at"`
+	PolicyGroupID *int64              `json:"policy_group_id"`
+	ClearGroup    bool                `json:"clear_policy_group,omitempty"`
+	Policy        *model.AccessPolicy `json:"policy"`
+	Remark        *string             `json:"remark"`
 }
 
 func setUserField[T any](dst *T, value *T) {
@@ -87,6 +89,16 @@ func (p UserPatch) Apply(u *model.User) {
 	setUserField(&u.TrafficLimit, p.TrafficLimit)
 	setUserField(&u.ResetDay, p.ResetDay)
 	setUserField(&u.ExpireAt, p.ExpireAt)
+	if p.ClearGroup {
+		u.PolicyGroupID = nil
+	} else if p.PolicyGroupID != nil {
+		if *p.PolicyGroupID <= 0 {
+			u.PolicyGroupID = nil
+		} else {
+			v := *p.PolicyGroupID
+			u.PolicyGroupID = &v
+		}
+	}
 	setUserField(&u.Policy, p.Policy)
 	setUserField(&u.Remark, p.Remark)
 }
@@ -101,14 +113,43 @@ func (s *Store) PatchUser(id int64, p UserPatch) (model.User, error) {
 		encoded := string(b)
 		policy = &encoded
 	}
-	err := affected(s.DB.Exec(`UPDATE users SET username=coalesce(?,username),enabled=coalesce(?,enabled),
-		traffic_limit=coalesce(?,traffic_limit),reset_day=coalesce(?,reset_day),expire_at=coalesce(?,expire_at),
-		policy_json=coalesce(?,policy_json),remark=coalesce(?,remark),updated_at=? WHERE id=?`,
-		p.Username, p.Enabled, p.TrafficLimit, p.ResetDay, p.ExpireAt, policy, p.Remark, time.Now().UTC(), id))
+	var err error
+	if p.ClearGroup || (p.PolicyGroupID != nil && *p.PolicyGroupID <= 0) {
+		err = affected(s.DB.Exec(`UPDATE users SET username=coalesce(?,username),enabled=coalesce(?,enabled),
+			traffic_limit=coalesce(?,traffic_limit),reset_day=coalesce(?,reset_day),expire_at=coalesce(?,expire_at),
+			policy_group_id=NULL,policy_json=coalesce(?,policy_json),remark=coalesce(?,remark),updated_at=? WHERE id=?`,
+			p.Username, p.Enabled, p.TrafficLimit, p.ResetDay, p.ExpireAt, policy, p.Remark, time.Now().UTC(), id))
+	} else {
+		err = affected(s.DB.Exec(`UPDATE users SET username=coalesce(?,username),enabled=coalesce(?,enabled),
+			traffic_limit=coalesce(?,traffic_limit),reset_day=coalesce(?,reset_day),expire_at=coalesce(?,expire_at),
+			policy_group_id=coalesce(?,policy_group_id),policy_json=coalesce(?,policy_json),remark=coalesce(?,remark),updated_at=? WHERE id=?`,
+			p.Username, p.Enabled, p.TrafficLimit, p.ResetDay, p.ExpireAt, p.PolicyGroupID, policy, p.Remark, time.Now().UTC(), id))
+	}
 	if err != nil {
 		return model.User{}, err
 	}
 	return s.GetUser(id)
+}
+
+func (s *Store) SetUserSuspendedUntil(id int64, until int64) error {
+	return affected(s.DB.Exec(`UPDATE users SET suspended_until=?,updated_at=? WHERE id=?`, until, time.Now().UTC(), id))
+}
+
+func (s *Store) ClearExpiredSuspensions(now int64) ([]int64, error) {
+	rows, err := s.DB.Query(`UPDATE users SET suspended_until=0,updated_at=? WHERE suspended_until>0 AND suspended_until<=? RETURNING id`, time.Now().UTC(), now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 func (s *Store) CreateUser(u model.User) (model.User, error) {
@@ -123,7 +164,8 @@ func (s *Store) CreateUser(u model.User) (model.User, error) {
 	if u.Password == "" {
 		u.Password = crypto.RandomHex(16)
 	}
-	r, e := s.DB.Exec(`INSERT INTO users(username,sub_token,uuid,password,enabled,traffic_limit,reset_day,expire_at,policy_json,remark,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, u.Username, crypto.RandomHex(32), u.UUID, u.Password, u.Enabled, u.TrafficLimit, u.ResetDay, u.ExpireAt, string(p), u.Remark, now, now)
+	r, e := s.DB.Exec(`INSERT INTO users(username,sub_token,uuid,password,enabled,traffic_limit,reset_day,expire_at,suspended_until,policy_group_id,policy_json,remark,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		u.Username, crypto.RandomHex(32), u.UUID, u.Password, u.Enabled, u.TrafficLimit, u.ResetDay, u.ExpireAt, u.SuspendedUntil, u.PolicyGroupID, string(p), u.Remark, now, now)
 	if e != nil {
 		return u, e
 	}

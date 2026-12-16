@@ -56,7 +56,16 @@ export default function TemplatesPage() {
           onChange={setSearch}
         />
         <fieldset className="segmented" aria-label={t("format")}>
-          {(["allFormats", "mihomo", "singbox"] as const).map((value) => (
+          {(
+            [
+              "allFormats",
+              "mihomo",
+              "singbox",
+              "egern",
+              "surge",
+              "loon",
+            ] as const
+          ).map((value) => (
             <button
               type="button"
               key={value}

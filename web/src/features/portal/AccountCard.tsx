@@ -4,13 +4,14 @@ import {
   CalendarDays,
   CircleAlert,
   CirclePause,
+  KeyRound,
   Radio,
   RotateCcw,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { type PublicSubInfo, bytes } from "../../api";
 import { TrafficBar } from "../../components/common";
-import { Badge, Card } from "../../components/ui";
+import { Badge, Button, Card } from "../../components/ui";
 import { AccountBadge } from "../subscription";
 
 function daysUntilReset(resetDay: number, now: Date) {
@@ -32,10 +33,12 @@ export function AccountCard({
   info,
   online,
   total,
+  onResetToken,
 }: {
   info: PublicSubInfo;
   online: number;
   total: number;
+  onResetToken?: () => void;
 }) {
   const { t, i18n } = useTranslation();
   const {
@@ -157,8 +160,54 @@ export function AccountCard({
               </Badge>
             </div>
           )}
+          {onResetToken && (
+            <div className="portalSelfReset">
+              <Button className="subtle sm" onClick={onResetToken}>
+                <KeyRound size={13} aria-hidden="true" />
+                {t("portalUI.resetTokenButton")}
+              </Button>
+            </div>
+          )}
         </div>
       </div>
+      {info.daily_traffic?.some((d) => d.upload + d.download > 0) && (
+        <div className="portalDailyChart">
+          <div className="row spread">
+            <small className="muted">{t("portalUI.dailyTraffic7d")}</small>
+          </div>
+          <div className="portalDailyBars">
+            {(() => {
+              const daysList = info.daily_traffic ?? [];
+              const maxVal = Math.max(
+                1,
+                ...daysList.map((d) => d.upload + d.download),
+              );
+              return daysList.map((d) => {
+                const totalDay = d.upload + d.download;
+                const pct = Math.max(
+                  totalDay > 0 ? 6 : 2,
+                  Math.round((totalDay / maxVal) * 100),
+                );
+                return (
+                  <div
+                    key={d.day}
+                    className="portalDailyBarCol"
+                    title={`${d.day}: ${bytes(totalDay)}`}
+                  >
+                    <div className="portalDailyBarTrack">
+                      <div
+                        className="portalDailyBarFill"
+                        style={{ height: `${pct}%` }}
+                      />
+                    </div>
+                    <small>{d.day.slice(5)}</small>
+                  </div>
+                );
+              });
+            })()}
+          </div>
+        </div>
+      )}
     </Card>
   );
 }

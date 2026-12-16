@@ -242,17 +242,51 @@
   display: grid;
   align-content: start;
   grid-template-columns: minmax(0, 1fr);
-  gap: 9px;
-  padding: 14px 16px;
+  gap: 12px;
+  padding: 15px 16px 13px;
   border-radius: 12px;
-  transition: border-color 150ms ease;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
 }
 .hostCard:hover,
 .hostCard:focus-within {
-  border-color: color-mix(in oklch, var(--muted-foreground) 52%, var(--border));
+  border-color: color-mix(in oklch, var(--muted-foreground) 48%, var(--border));
 }
-.hostCard .hostMetadata {
-  margin-top: -6px;
+.hostCardHeader {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.hostCardHeadRight {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.hostMetaRow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  padding-inline-start: 16px;
+}
+.hostAgentVer {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: color-mix(in oklch, var(--muted-foreground) 72%, transparent);
+}
+.hostCardMetrics {
+  display: grid;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in oklch, var(--border) 72%, transparent);
+  background: color-mix(in oklch, var(--muted) 42%, transparent);
+}
+.hostCardMetrics .hostTraffic {
+  padding-top: 9px;
+  border-top: 1px solid color-mix(in oklch, var(--border) 68%, transparent);
 }
 .hostCardLink::after {
   content: "";
@@ -269,51 +303,76 @@
   outline-offset: 2px;
 }
 .hostActions,
+.hostExpiry,
 .hostInboundLink,
-.hostNetRow,
+.hostNetSummary,
 .hostFootLatency {
   position: relative;
   z-index: 2;
 }
-.hostNetRow {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px;
-  margin-top: -2px;
-}
-.hostNetPill {
+.hostNetSummary {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  padding: 1px 6px;
-  border-radius: 5px;
-  border: 1px solid var(--border);
-  background: color-mix(in oklch, var(--muted) 75%, var(--card));
+  gap: 6px;
+  min-width: 0;
   color: var(--muted-foreground);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.hostNetSummary:hover .hostUnlockSummary {
+  color: var(--foreground);
+}
+.hostUnlockSummary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: color-mix(in oklch, var(--muted) 65%, transparent);
+  color: var(--muted-foreground);
+  transition: color 120ms ease, background-color 120ms ease;
+}
+.hostUnlockDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+.hostUnlockDot.isUnlocked {
+  background: var(--success);
+}
+.hostUnlockDot.isOriginals {
+  background: var(--warning);
+}
+.hostUnlockText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 520;
+}
+.hostUnlockMore {
+  flex: none;
+  font-family: var(--font-mono);
   font-size: 10.5px;
-  font-weight: 540;
-  line-height: 1.5;
+  opacity: 0.78;
+}
+.hostNetChip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 560;
+  line-height: 1.4;
   white-space: nowrap;
 }
-.hostNetPill.isUnlocked {
-  border-color: color-mix(in oklch, var(--success) 26%, var(--border));
-  background: color-mix(in oklch, var(--success) 9%, var(--card));
-  color: color-mix(in oklch, var(--success) 75%, var(--foreground));
+.hostNetChip.isDdns {
+  background: color-mix(in oklch, var(--info) 12%, transparent);
+  color: color-mix(in oklch, var(--info) 80%, var(--foreground));
 }
-.hostNetPill.isOriginals {
-  border-color: color-mix(in oklch, var(--warning) 28%, var(--border));
-  background: color-mix(in oklch, var(--warning) 9%, var(--card));
-  color: color-mix(in oklch, var(--warning) 72%, var(--foreground));
-}
-.hostNetPill.isDdns {
-  border-color: color-mix(in oklch, var(--info) 28%, var(--border));
-  background: color-mix(in oklch, var(--info) 9%, var(--card));
-  color: color-mix(in oklch, var(--info) 78%, var(--foreground));
-}
-.hostNetPill.isDdnsError {
-  border-color: color-mix(in oklch, var(--destructive) 34%, var(--border));
-  background: color-mix(in oklch, var(--destructive) 10%, var(--card));
+.hostNetChip.isDdnsError {
+  background: color-mix(in oklch, var(--destructive) 12%, transparent);
   color: var(--destructive);
 }
 .fleetHostGrid {
@@ -371,21 +430,22 @@
 }
 .hostCardFoot {
   justify-content: space-between;
-  gap: 6px;
-  padding-top: 8px;
-  border-top: 1px solid var(--border);
+  gap: 8px;
+  padding-top: 2px;
 }
 .hostFootLinks {
-  flex: none;
-  gap: 4px;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 6px;
 }
 .hostInboundLink,
 .hostExpiry {
   display: inline-flex;
   align-items: center;
-  border-radius: 5px;
-  padding: 2px 6px;
-  font-size: 11px;
+  border-radius: 6px;
+  padding: 2px 7px;
+  font-size: 11.5px;
+  font-weight: 520;
   white-space: nowrap;
 }
 .hostInboundLink {
@@ -400,6 +460,7 @@
   background: color-mix(in oklch, currentColor 8%, var(--card));
 }
 .hostFootLatency {
+  flex: none;
   min-width: 0;
   max-width: 100%;
 }

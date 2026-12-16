@@ -14,6 +14,8 @@ type TelegramEvents struct {
 	ExpiryAlert  bool `json:"expiry_alert"`
 	DDNSAlert    bool `json:"ddns_alert"`
 	CertAlert    bool `json:"cert_alert"`
+	IPBurstAlert bool `json:"ip_burst_alert"`
+	UnlockAlert  bool `json:"unlock_alert"`
 }
 
 type TelegramConfig struct {
@@ -22,6 +24,7 @@ type TelegramConfig struct {
 	BotTokenConfigured bool           `json:"bot_token_configured,omitempty"`
 	ChatID             string         `json:"chat_id"`
 	APIBase            string         `json:"api_base"`
+	BotCommandsEnabled bool           `json:"bot_commands_enabled,omitempty"`
 	CooldownMinutes    int            `json:"cooldown_minutes"`
 	LatencyThresholdMs int            `json:"latency_threshold_ms"`
 	LossThresholdPct   int            `json:"loss_threshold_pct"`
@@ -31,7 +34,7 @@ type TelegramConfig struct {
 
 func DefaultTelegramConfig() TelegramConfig {
 	return TelegramConfig{CooldownMinutes: 30, LatencyThresholdMs: 300, LossThresholdPct: 30, QuotaThresholdPct: 80,
-		Events: TelegramEvents{HostOffline: true, LatencyAlert: true, QuotaAlert: true, ExpiryAlert: true, DDNSAlert: true, CertAlert: true}}
+		Events: TelegramEvents{HostOffline: true, LatencyAlert: true, QuotaAlert: true, ExpiryAlert: true, DDNSAlert: true, CertAlert: true, IPBurstAlert: true, UnlockAlert: true}}
 }
 
 func (c TelegramConfig) Validate() error {

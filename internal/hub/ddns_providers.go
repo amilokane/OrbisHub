@@ -24,6 +24,8 @@ type ddnsEndpoints struct {
 	Cloudflare string
 	AliDNS     string
 	DNSPod     string
+	Porkbun    string
+	DESEC      string
 }
 
 func defaultDDNSEndpoints() ddnsEndpoints {
@@ -31,16 +33,21 @@ func defaultDDNSEndpoints() ddnsEndpoints {
 		Cloudflare: "https://api.cloudflare.com/client/v4",
 		AliDNS:     "https://alidns.aliyuncs.com/",
 		DNSPod:     "https://dnsapi.cn",
+		Porkbun:    "https://api.porkbun.com/api/json/v3/dns",
+		DESEC:      "https://desec.io/api/v1/domains",
 	}
 }
 
 func normalizeDDNSCreds(raw map[string]string) map[string]string {
 	out := make(map[string]string, len(raw))
 	aliases := map[string]string{
-		"CF_DNS_API_TOKEN":    "api_token",
-		"ALICLOUD_ACCESS_KEY": "access_key_id",
-		"ALICLOUD_SECRET_KEY": "access_key_secret",
-		"DNSPOD_API_KEY":      "login_token",
+		"CF_DNS_API_TOKEN":       "api_token",
+		"ALICLOUD_ACCESS_KEY":    "access_key_id",
+		"ALICLOUD_SECRET_KEY":    "access_key_secret",
+		"DNSPOD_API_KEY":         "login_token",
+		"PORKBUN_API_KEY":        "api_key",
+		"PORKBUN_SECRET_API_KEY": "secret_api_key",
+		"DESEC_TOKEN":            "api_token",
 	}
 	for k, v := range raw {
 		v = strings.TrimSpace(v)
@@ -71,6 +78,10 @@ func upsertDNSRecord(ctx context.Context, client *http.Client, ep ddnsEndpoints,
 		return upsertAliDNSRecord(ctx, client, ep.AliDNS, creds["access_key_id"], creds["access_key_secret"], fqdn, recordType, ip)
 	case "dnspod":
 		return upsertDNSPodRecord(ctx, client, ep.DNSPod, creds["login_token"], fqdn, recordType, ip)
+	case "porkbun":
+		return upsertPorkbunRecord(ctx, client, ep.Porkbun, creds["api_key"], creds["secret_api_key"], fqdn, recordType, ip)
+	case "desec":
+		return upsertDESECRecord(ctx, client, ep.DESEC, creds["api_token"], fqdn, recordType, ip)
 	default:
 		return fmt.Errorf("unsupported DDNS provider %q", provider)
 	}
@@ -484,4 +495,120 @@ func upsertDNSPodRecord(ctx context.Context, client *http.Client, baseURL, login
 		return errors.New("DNSPod Record.Create: " + writeResp.Status.Message)
 	}
 	return nil
+}
+
+func upsertPorkbunRecord(ctx context.Context, client *http.Client, baseURL, apiKey, secretKey, fqdn, recordType, ip string) error {
+	if apiKey == "" || secretKey == "" {
+		return errors.New("missing Porkbun api_key or secret_api_key")
+	}
+	baseURL = strings.TrimRight(baseURL, "/")
+	callPB := func(path string, payload map[string]any, out any) error {
+		payload["apikey"] = apiKey
+		payload["secretapikey"] = secretKey
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+path, bytes.NewReader(raw))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
+		if err != nil {
+			return err
+		}
+		var status struct {
+			Status  string `json:"status"`
+			Message string `json:"message"`
+		}
+		_ = json.Unmarshal(body, &status)
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 || !strings.EqualFold(status.Status, "SUCCESS") {
+			if status.Message != "" {
+				return fmt.Errorf("Porkbun API: %s", status.Message)
+			}
+			return fmt.Errorf("Porkbun API HTTP %d", resp.StatusCode)
+		}
+		if out != nil {
+			return json.Unmarshal(body, out)
+		}
+		return nil
+	}
+	var lastErr error
+	zones := candidateParentZones(fqdn)
+	for i := len(zones) - 1; i >= 0; i-- {
+		zone := zones[i]
+		sub := strings.TrimSuffix(fqdn, "."+zone)
+		if sub == fqdn {
+			sub = ""
+		}
+		path := "/editByNameType/" + zone + "/" + recordType
+		if sub != "" {
+			path += "/" + sub
+		}
+		err := callPB(path, map[string]any{"content": ip, "ttl": "600"}, nil)
+		if err == nil {
+			return nil
+		}
+		errCreate := callPB("/create/"+zone, map[string]any{"name": sub, "type": recordType, "content": ip, "ttl": "600"}, nil)
+		if errCreate == nil {
+			return nil
+		}
+		lastErr = errCreate
+	}
+	if lastErr == nil {
+		lastErr = errors.New("no valid zone found for Porkbun DDNS")
+	}
+	return lastErr
+}
+
+func upsertDESECRecord(ctx context.Context, client *http.Client, baseURL, token, fqdn, recordType, ip string) error {
+	if token == "" {
+		return errors.New("missing deSEC api_token")
+	}
+	baseURL = strings.TrimRight(baseURL, "/")
+	var lastErr error
+	zones := candidateParentZones(fqdn)
+	for i := len(zones) - 1; i >= 0; i-- {
+		zone := zones[i]
+		sub := strings.TrimSuffix(fqdn, "."+zone)
+		if sub == fqdn {
+			sub = ""
+		}
+		raw, err := json.Marshal([]map[string]any{{
+			"subname": sub,
+			"type":    recordType,
+			"ttl":     3600,
+			"records": []string{ip},
+		}})
+		if err != nil {
+			return err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPut, baseURL+"/"+zone+"/rrsets/", bytes.NewReader(raw))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Token "+token)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 32<<10))
+		resp.Body.Close()
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			return nil
+		}
+		lastErr = fmt.Errorf("deSEC API HTTP %d", resp.StatusCode)
+	}
+	if lastErr == nil {
+		lastErr = errors.New("no valid zone found for deSEC DDNS")
+	}
+	return lastErr
 }

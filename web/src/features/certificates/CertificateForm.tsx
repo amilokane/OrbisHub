@@ -10,6 +10,8 @@ const credentials = {
   cloudflare: ["CF_DNS_API_TOKEN"],
   alidns: ["ALICLOUD_ACCESS_KEY", "ALICLOUD_SECRET_KEY"],
   dnspod: ["DNSPOD_API_KEY"],
+  porkbun: ["PORKBUN_API_KEY", "PORKBUN_SECRET_API_KEY"],
+  desec: ["DESEC_TOKEN"],
 } as const;
 type Challenge = keyof typeof credentials;
 export function CertificateForm({

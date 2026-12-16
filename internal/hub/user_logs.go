@@ -52,6 +52,7 @@ func (s *Server) recordAccessLogs(nodeID int64, raw json.RawMessage) bool {
 	if err := s.store.RecordUserAccessLogs(nodeID, inserts); err != nil {
 		log.Printf("record access log batch (node %d): %v", nodeID, err)
 	}
+	s.goBackground(func() { s.processIPGuardBatch(nodeID, inserts) })
 	return true
 }
 

@@ -15,7 +15,9 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/orbishub/orbishub/internal/model"
+	"github.com/orbishub/orbishub/internal/notify"
 	p "github.com/orbishub/orbishub/internal/protocol"
+	"golang.org/x/sync/errgroup"
 )
 
 func (m *WSManager) unlockProbeSupport(id int64) (online, supported bool) {
@@ -166,4 +168,86 @@ func (s *Server) probeNodeUnlock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reply(w, http.StatusOK, res)
+}
+
+func (m *WSManager) snapshotUnlockProbe(id int64) (model.NodeUnlockProbe, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.getUnlockProbe(id)
+}
+
+func (s *Server) runScheduledUnlockProbes(ctx context.Context, now time.Time) error {
+	settings, err := s.cachedSettings()
+	if err != nil || settings.UnlockProbeScheduleHours <= 0 {
+		return err
+	}
+	intervalSec := int64(settings.UnlockProbeScheduleHours) * 3600
+	nodes, err := s.store.ListNodes()
+	if err != nil {
+		return err
+	}
+	var group errgroup.Group
+	group.SetLimit(4)
+	for _, node := range nodes {
+		if ctx.Err() != nil {
+			break
+		}
+		if !node.Enabled {
+			continue
+		}
+		online, supported := s.WS.unlockProbeSupport(node.ID)
+		if !online || !supported {
+			continue
+		}
+		prev, hasPrev := s.WS.snapshotUnlockProbe(node.ID)
+		if hasPrev && now.Unix()-prev.CheckedAt < intervalSec {
+			continue
+		}
+		n := node
+		prevProbe := prev
+		hadPrev := hasPrev
+		via := "direct"
+		if hadPrev && (prevProbe.Via == "direct" || prevProbe.Via == "unlock") {
+			via = prevProbe.Via
+		}
+		group.Go(func() error {
+			res, _, err := s.runNodeUnlockProbe(ctx, n, via)
+			if err != nil {
+				return nil
+			}
+			if !hadPrev {
+				return nil
+			}
+			prevUnlocked := make(map[string]string, len(prevProbe.Services))
+			for _, svc := range prevProbe.Services {
+				if svc.Status == "unlocked" {
+					prevUnlocked[svc.Key] = svc.Name
+				}
+			}
+			var degraded []string
+			for _, svc := range res.Services {
+				if prevName, wasUnlocked := prevUnlocked[svc.Key]; wasUnlocked && (svc.Status == "blocked" || svc.Status == "originals") {
+					label := svc.Name
+					if label == "" {
+						label = prevName
+					}
+					degraded = append(degraded, fmt.Sprintf("%s (%s)", label, svc.Status))
+				}
+			}
+			if len(degraded) > 0 {
+				nodeCopy := n
+				degCopy := degraded
+				s.notifyRendered(
+					"unlock_alert",
+					fmt.Sprintf("unlock:%d", nodeCopy.ID),
+					func(st model.SystemSettings, ts time.Time) notify.Message {
+						return notify.BuildUnlockDegraded(nodeCopy.ID, nodeCopy.Name, degCopy, st.HubPublicURL, ts)
+					},
+					6*time.Hour,
+				)
+			}
+			return nil
+		})
+	}
+	return group.Wait()
 }

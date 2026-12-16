@@ -7,7 +7,6 @@ import {
   Globe,
   Network,
   Plus,
-  Save,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -16,6 +15,7 @@ import { type ComponentProps, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { type Node, type NodeRouting, api, client } from "../../api";
+import { UnsavedBar } from "../../components/common";
 import { Button, Card, Input, Label, Switch } from "../../components/ui";
 import { updateNodeCaches } from "../latency/latencyModel";
 import {
@@ -784,33 +784,15 @@ export function HostRoutingCard({ node }: { node: Node }) {
         )}
       </Card>
 
-      <footer className="routingFooter">
-        {draft && (
-          <>
-            <output className="routingDirty">
-              {t("hostDetail.routing.unsaved")}
-            </output>
-            <Button
-              className="ghost sm"
-              disabled={save.isPending}
-              onClick={() => {
-                setDraft(null);
-                setAttempted(false);
-              }}
-            >
-              {t("hostDetail.routing.discard")}
-            </Button>
-          </>
-        )}
-        <Button
-          type="submit"
-          className={draft ? "primary sm" : "subtle sm"}
-          disabled={!draft || save.isPending}
-        >
-          <Save size={14} aria-hidden="true" />
-          {t(save.isPending ? "loading" : "routingCard.save")}
-        </Button>
-      </footer>
+      <UnsavedBar
+        dirty={Boolean(draft)}
+        busy={save.isPending}
+        saveLabel={t("routingCard.save")}
+        onDiscard={() => {
+          setDraft(null);
+          setAttempted(false);
+        }}
+      />
     </form>
   );
 }

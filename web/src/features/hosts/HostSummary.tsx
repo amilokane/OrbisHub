@@ -54,7 +54,10 @@ export function HostIdentity({
   );
 }
 
-export function HostMetadata({ node }: { node: Node }) {
+export function HostMetadata({
+  node,
+  compact = false,
+}: { node: Node; compact?: boolean }) {
   const { t, i18n } = useTranslation();
   const platform = [node.os, node.arch].filter(Boolean).join("/");
   const version = node.agent_version?.replace(/^v/i, "");
@@ -62,6 +65,47 @@ export function HostMetadata({ node }: { node: Node }) {
     version && platform
       ? t("hostViews.agentPlatform", { version, platform })
       : version || platform;
+  const formatUptime = (seconds: number) => {
+    const [unit, divisor] =
+      seconds >= 86400
+        ? (["day", 86400] as const)
+        : seconds >= 3600
+          ? (["hour", 3600] as const)
+          : seconds >= 60
+            ? (["minute", 60] as const)
+            : (["second", 1] as const);
+    return new Intl.NumberFormat(i18n.language, {
+      style: "unit",
+      unit,
+      unitDisplay: "narrow",
+    }).format(Math.floor(seconds / divisor));
+  };
+
+  if (compact) {
+    const leftParts = [node.host];
+    if (!node.online && !node.last_seen_at) {
+      leftParts.push(t("hostsUI.neverConnected"));
+    } else if (!node.online) {
+      leftParts.push(t("offline"));
+    } else if (node.uptime_sec > 0) {
+      leftParts.push(formatUptime(node.uptime_sec));
+    }
+    const leftText = leftParts.filter(Boolean).join(t("management.separator"));
+    const fullTip = [leftText, agent]
+      .filter(Boolean)
+      .join(t("management.separator"));
+    return (
+      <div className="hostMetaRow" title={fullTip}>
+        <small className="hostMetadata">{leftText}</small>
+        {version && (
+          <small className="hostAgentVer" title={agent}>
+            v{version}
+          </small>
+        )}
+      </div>
+    );
+  }
+
   const fields = [node.host];
   if (!node.online && !node.last_seen_at) {
     fields.push(t("hostsUI.neverConnected"));
@@ -69,22 +113,7 @@ export function HostMetadata({ node }: { node: Node }) {
     if (!node.online) fields.push(t("offline"));
     if (agent) fields.push(agent);
     if (node.online && node.uptime_sec > 0) {
-      const seconds = node.uptime_sec;
-      const [unit, divisor] =
-        seconds >= 86400
-          ? (["day", 86400] as const)
-          : seconds >= 3600
-            ? (["hour", 3600] as const)
-            : seconds >= 60
-              ? (["minute", 60] as const)
-              : (["second", 1] as const);
-      fields.push(
-        new Intl.NumberFormat(i18n.language, {
-          style: "unit",
-          unit,
-          unitDisplay: "narrow",
-        }).format(Math.floor(seconds / divisor)),
-      );
+      fields.push(formatUptime(node.uptime_sec));
     }
   }
   const description = fields.filter(Boolean).join(t("management.separator"));

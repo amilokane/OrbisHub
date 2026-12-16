@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/netip"
@@ -176,6 +177,64 @@ func sendTelegram(ctx context.Context, client *http.Client, c model.TelegramConf
 			}
 		}
 		return fmt.Errorf("Telegram rejected message (HTTP %d): %s", resp.StatusCode, description)
+	}
+	return nil
+}
+
+// SendTelegramDocument uploads a file (e.g., encrypted JSON backup) to the configured Telegram chat.
+func SendTelegramDocument(ctx context.Context, client *http.Client, c model.TelegramConfig, filename string, data []byte, caption string) error {
+	base := strings.TrimRight(c.APIBase, "/")
+	if base == "" {
+		base = "https://api.telegram.org"
+	}
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	_ = mw.WriteField("chat_id", c.ChatID)
+	if caption != "" {
+		_ = mw.WriteField("caption", caption)
+	}
+	part, err := mw.CreateFormFile("document", filename)
+	if err != nil {
+		return errors.New("failed to build Telegram document payload")
+	}
+	if _, err := part.Write(data); err != nil {
+		return errors.New("failed to write Telegram document payload")
+	}
+	if err := mw.Close(); err != nil {
+		return errors.New("failed to finalize Telegram document payload")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/bot"+url.PathEscape(c.BotToken)+"/sendDocument", &body)
+	if err != nil {
+		return errors.New("invalid Telegram document request")
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	if client == nil {
+		client = defaultSafeClient
+	}
+	sender := *client
+	sender.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := sender.Do(req)
+	if err != nil {
+		return errors.New("Telegram document upload failed")
+	}
+	defer resp.Body.Close()
+	var result struct {
+		OK          bool   `json:"ok"`
+		Description string `json:"description"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&result); err != nil {
+		return fmt.Errorf("invalid Telegram response (HTTP %d)", resp.StatusCode)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 || !result.OK {
+		description := result.Description
+		if c.BotToken != "" {
+			for _, secret := range []string{c.BotToken, url.PathEscape(c.BotToken), url.QueryEscape(c.BotToken)} {
+				description = strings.ReplaceAll(description, secret, "[redacted]")
+			}
+		}
+		return fmt.Errorf("Telegram rejected document (HTTP %d): %s", resp.StatusCode, description)
 	}
 	return nil
 }

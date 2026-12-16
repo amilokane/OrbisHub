@@ -1,10 +1,41 @@
-import { Download, FileUp, Info, RotateCcw } from "lucide-react";
-import { useRef, useState } from "react";
+import { useMutation } from "@tanstack/react-query";
+import {
+  Clock,
+  Download,
+  FileUp,
+  HardDrive,
+  Info,
+  Lock,
+  Play,
+  RefreshCw,
+  RotateCcw,
+} from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { client, downloadBackup, restoreBackup } from "../../api";
+import {
+  type BackupScheduleConfig,
+  type BackupSnapshot,
+  type Settings,
+  api,
+  bytes,
+  client,
+  downloadBackup,
+  downloadBackupSnapshot,
+  restoreBackup,
+  useResource,
+} from "../../api";
 import { followPublicMount } from "../../appPath";
-import { Button, Card } from "../../components/ui";
+import { UnsavedBar } from "../../components/common";
+import {
+  Badge,
+  Button,
+  Card,
+  Input,
+  Label,
+  Select,
+  Switch,
+} from "../../components/ui";
 import "./backup.css";
 
 const tables = [
@@ -17,6 +48,7 @@ const tables = [
   "external_nodes",
   "external_subscriptions",
   "relays",
+  "policy_groups",
 ] as const;
 
 type Table = (typeof tables)[number];
@@ -24,6 +56,7 @@ type FileError = "extension" | "size" | "format";
 
 interface BackupPreview {
   file: File;
+  encrypted?: boolean;
   hubPublicURL: string;
   exportedAt?: Date;
   version?: string;
@@ -39,13 +72,22 @@ async function previewBackup(file: File): Promise<BackupPreview | FileError> {
   if (file.size > 64 * 1024 * 1024) return "size";
   try {
     const backup: unknown = JSON.parse(await file.text());
+    if (!isRecord(backup)) return "format";
+    if (backup.format === "orbishub-backup-encrypted") {
+      return {
+        file,
+        encrypted: true,
+        hubPublicURL: "",
+        counts: [],
+      };
+    }
+    const ver =
+      typeof backup.schema_version === "number" ? backup.schema_version : 0;
     if (
-      !isRecord(backup) ||
       (backup.format !== "orbishub-backup" &&
         backup.format !== "nodahub-backup") ||
-      (backup.schema_version !== 5 &&
-        backup.schema_version !== 6 &&
-        backup.schema_version !== 7) ||
+      ver < 5 ||
+      ver > 9 ||
       !isRecord(backup.data) ||
       !isRecord(backup.data.settings)
     )
@@ -53,13 +95,12 @@ async function previewBackup(file: File): Promise<BackupPreview | FileError> {
     const counts: BackupPreview["counts"] = [];
     for (const table of tables) {
       const rows = backup.data[table];
+      if (ver === 5 && table === "node_routes" && rows == null) continue;
       if (
-        backup.schema_version === 5 &&
-        table === "node_routes" &&
+        (table === "external_subscriptions" || table === "policy_groups") &&
         rows == null
       )
         continue;
-      if (table === "external_subscriptions" && rows == null) continue;
       if (!Array.isArray(rows)) return "format";
       counts.push({ table, total: rows.length });
     }
@@ -83,7 +124,35 @@ async function previewBackup(file: File): Promise<BackupPreview | FileError> {
   }
 }
 
-export function BackupSettingsTab({ hubPublicURL }: { hubPublicURL?: string }) {
+function defaultSchedule(cfg?: BackupScheduleConfig): BackupScheduleConfig {
+  return {
+    enabled: cfg?.enabled ?? false,
+    interval: cfg?.interval === "weekly" ? "weekly" : "daily",
+    retention: cfg?.retention || 7,
+    passphrase: "",
+    passphrase_configured: cfg?.passphrase_configured,
+    target_local: cfg?.target_local ?? true,
+    target_telegram: cfg?.target_telegram ?? false,
+    target_webdav: cfg?.target_webdav ?? false,
+    webdav_url: cfg?.webdav_url ?? "",
+    webdav_username: cfg?.webdav_username ?? "",
+    webdav_password: "",
+    webdav_password_configured: cfg?.webdav_password_configured,
+    last_run_at: cfg?.last_run_at,
+    last_status: cfg?.last_status,
+    last_error: cfg?.last_error,
+  };
+}
+
+export function BackupSettingsTab({
+  hubPublicURL,
+  settings,
+  onDirtyChange,
+}: {
+  hubPublicURL?: string;
+  settings?: Settings;
+  onDirtyChange?: (dirty: boolean) => void;
+}) {
   const { t, i18n } = useTranslation();
   const selectedFile = useRef<File | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -91,8 +160,57 @@ export function BackupSettingsTab({ hubPublicURL }: { hubPublicURL?: string }) {
   const [error, setError] = useState<FileError | null>(null);
   const [filename, setFilename] = useState("");
   const [confirmed, setConfirmed] = useState(false);
+  const [exportPassphrase, setExportPassphrase] = useState("");
+  const [restorePassphrase, setRestorePassphrase] = useState("");
   const [exporting, setExporting] = useState(false);
   const [restoring, setRestoring] = useState(false);
+
+  const [schedDraft, setSchedDraft] = useState<BackupScheduleConfig | null>(
+    null,
+  );
+  const schedule = schedDraft ?? defaultSchedule(settings?.backup_schedule);
+  const schedDirty = schedDraft !== null;
+  const patchSchedule = (p: Partial<BackupScheduleConfig>) =>
+    setSchedDraft((cur) => ({ ...(cur ?? schedule), ...p }));
+
+  useEffect(() => {
+    onDirtyChange?.(schedDirty);
+    return () => onDirtyChange?.(false);
+  }, [schedDirty, onDirtyChange]);
+
+  const snapshots = useResource<BackupSnapshot[]>("backup/snapshots");
+
+  const saveSchedule = useMutation({
+    mutationFn: () =>
+      api<Settings>("settings", "PUT", { backup_schedule: schedule }),
+    onSuccess: (updated) => {
+      client.setQueryData(["settings"], updated);
+      setSchedDraft(null);
+      toast.success(t("saved"));
+    },
+    onError: (e) => toast.error(e.message),
+  });
+
+  const runNow = useMutation({
+    mutationFn: () =>
+      api<{ filename: string; encrypted: boolean; delivered: string[] }>(
+        "backup/run",
+        "POST",
+      ),
+    onSuccess: async (res) => {
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ["backup/snapshots"] }),
+        client.invalidateQueries({ queryKey: ["settings"] }),
+      ]);
+      toast.success(
+        t("backupSettings.schedule.runSuccess", {
+          file: res.filename,
+          targets: res.delivered.join(", "),
+        }),
+      );
+    },
+    onError: (e) => toast.error(e.message),
+  });
 
   async function selectFile(file: File) {
     selectedFile.current = file;
@@ -109,9 +227,9 @@ export function BackupSettingsTab({ hubPublicURL }: { hubPublicURL?: string }) {
   async function exportFile() {
     setExporting(true);
     try {
-      await downloadBackup();
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : t("failed"));
+      await downloadBackup(exportPassphrase);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("failed"));
     } finally {
       setExporting(false);
     }
@@ -119,24 +237,35 @@ export function BackupSettingsTab({ hubPublicURL }: { hubPublicURL?: string }) {
 
   async function restore() {
     if (!preview || !confirmed || restoring) return;
+    if (preview.encrypted && !restorePassphrase.trim()) {
+      toast.error(t("backupSettings.passphraseRequired"));
+      return;
+    }
     setRestoring(true);
     try {
-      await restoreBackup(preview.file);
-      if (followPublicMount(hubPublicURL, preview.hubPublicURL)) return;
+      await restoreBackup(preview.file, restorePassphrase);
+      if (
+        !preview.encrypted &&
+        followPublicMount(hubPublicURL, preview.hubPublicURL)
+      )
+        return;
       selectedFile.current = null;
       setFilename("");
       setPreview(null);
       setConfirmed(false);
+      setRestorePassphrase("");
       await client.resetQueries({
         predicate: (query) => query.queryKey[0] !== "auth/me",
       });
       toast.success(t("backupSettings.restored"));
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : t("failed"));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("failed"));
     } finally {
       setRestoring(false);
     }
   }
+
+  const savedStatus = settings?.backup_schedule;
 
   return (
     <div className="settingsStack">
@@ -145,13 +274,278 @@ export function BackupSettingsTab({ hubPublicURL }: { hubPublicURL?: string }) {
           <h2>{t("backupSettings.exportTitle")}</h2>
           <p>{t("backupSettings.exportDescription")}</p>
         </header>
-        <Button disabled={exporting || restoring} onClick={exportFile}>
-          <Download size={15} aria-hidden="true" />
-          {t(
-            exporting ? "backupSettings.exporting" : "backupSettings.download",
-          )}
-        </Button>
+        <div className="backupExportControls">
+          <Input
+            type="password"
+            autoComplete="new-password"
+            placeholder={t("backupSettings.exportPassphrasePlaceholder")}
+            value={exportPassphrase}
+            onChange={(e) => setExportPassphrase(e.target.value)}
+            disabled={exporting || restoring}
+          />
+          <Button disabled={exporting || restoring} onClick={exportFile}>
+            <Download size={15} aria-hidden="true" />
+            {t(
+              exporting
+                ? "backupSettings.exporting"
+                : "backupSettings.download",
+            )}
+          </Button>
+        </div>
       </Card>
+
+      <Card className="settingsCard">
+        <form
+          className="backupScheduleForm"
+          onSubmit={(e) => {
+            e.preventDefault();
+            saveSchedule.mutate();
+          }}
+        >
+          <header className="backupScheduleHead">
+            <div>
+              <h2>{t("backupSettings.schedule.title")}</h2>
+              <p>{t("backupSettings.schedule.desc")}</p>
+            </div>
+            <div className="row wrap">
+              <Button
+                className="subtle sm"
+                disabled={runNow.isPending || saveSchedule.isPending}
+                onClick={() => runNow.mutate()}
+              >
+                <Play size={13} aria-hidden="true" />
+                {t(
+                  runNow.isPending
+                    ? "loading"
+                    : "backupSettings.schedule.runNow",
+                )}
+              </Button>
+              <Switch
+                aria-label={t("backupSettings.schedule.enable")}
+                checked={schedule.enabled}
+                onChange={(e) => patchSchedule({ enabled: e.target.checked })}
+              />
+            </div>
+          </header>
+
+          {savedStatus?.last_run_at ? (
+            <div className="backupRunMeta">
+              <Clock size={13} aria-hidden="true" />
+              <span>
+                {t("backupSettings.schedule.lastRun", {
+                  time: new Date(savedStatus.last_run_at * 1000).toLocaleString(
+                    i18n.language,
+                  ),
+                })}
+              </span>
+              <Badge
+                className={
+                  savedStatus.last_status === "ok" ? "success" : "danger"
+                }
+              >
+                {savedStatus.last_status === "ok"
+                  ? t("backupSettings.schedule.statusOk")
+                  : t("backupSettings.schedule.statusFailed")}
+              </Badge>
+              {savedStatus.last_error && (
+                <small className="backupErrorInline">
+                  {savedStatus.last_error}
+                </small>
+              )}
+            </div>
+          ) : null}
+
+          <div className="backupScheduleGrid">
+            <Label>
+              {t("backupSettings.schedule.interval")}
+              <Select
+                value={schedule.interval}
+                onChange={(e) =>
+                  patchSchedule({
+                    interval: e.target.value as "daily" | "weekly",
+                  })
+                }
+              >
+                <option value="daily">
+                  {t("backupSettings.schedule.daily")}
+                </option>
+                <option value="weekly">
+                  {t("backupSettings.schedule.weekly")}
+                </option>
+              </Select>
+            </Label>
+            <Label>
+              {t("backupSettings.schedule.retention")}
+              <Input
+                type="number"
+                min={1}
+                max={90}
+                value={schedule.retention}
+                onChange={(e) =>
+                  patchSchedule({
+                    retention: Math.max(1, Number(e.target.value) || 7),
+                  })
+                }
+              />
+            </Label>
+            <Label>
+              <span className="row spread">
+                <span>{t("backupSettings.schedule.passphrase")}</span>
+                {schedule.passphrase_configured && (
+                  <Badge className="success">
+                    <Lock size={11} aria-hidden="true" />
+                    {t("backupSettings.schedule.encrypted")}
+                  </Badge>
+                )}
+              </span>
+              <Input
+                type="password"
+                autoComplete="new-password"
+                value={schedule.passphrase}
+                placeholder={
+                  schedule.passphrase_configured
+                    ? t("backupSettings.schedule.passphraseKeep")
+                    : t("backupSettings.exportPassphrasePlaceholder")
+                }
+                onChange={(e) => patchSchedule({ passphrase: e.target.value })}
+              />
+            </Label>
+          </div>
+
+          <div className="backupTargetsRow">
+            <Label className="backupTargetToggle">
+              <Switch
+                checked={schedule.target_local}
+                onChange={(e) =>
+                  patchSchedule({ target_local: e.target.checked })
+                }
+              />
+              <span>{t("backupSettings.schedule.targetLocal")}</span>
+            </Label>
+            <Label className="backupTargetToggle">
+              <Switch
+                checked={schedule.target_telegram}
+                onChange={(e) =>
+                  patchSchedule({ target_telegram: e.target.checked })
+                }
+              />
+              <span>{t("backupSettings.schedule.targetTelegram")}</span>
+            </Label>
+            <Label className="backupTargetToggle">
+              <Switch
+                checked={schedule.target_webdav}
+                onChange={(e) =>
+                  patchSchedule({ target_webdav: e.target.checked })
+                }
+              />
+              <span>{t("backupSettings.schedule.targetWebdav")}</span>
+            </Label>
+          </div>
+
+          {schedule.target_webdav && (
+            <div className="backupScheduleGrid">
+              <Label>
+                {t("backupSettings.schedule.webdavUrl")}
+                <Input
+                  type="url"
+                  className="font-mono"
+                  placeholder="https://dav.example.com/orbishub/"
+                  value={schedule.webdav_url}
+                  onChange={(e) =>
+                    patchSchedule({ webdav_url: e.target.value })
+                  }
+                />
+              </Label>
+              <Label>
+                {t("backupSettings.schedule.webdavUser")}
+                <Input
+                  value={schedule.webdav_username}
+                  onChange={(e) =>
+                    patchSchedule({ webdav_username: e.target.value })
+                  }
+                />
+              </Label>
+              <Label>
+                {t("backupSettings.schedule.webdavPass")}
+                <Input
+                  type="password"
+                  autoComplete="new-password"
+                  value={schedule.webdav_password}
+                  placeholder={
+                    schedule.webdav_password_configured
+                      ? t("backupSettings.schedule.passphraseKeep")
+                      : ""
+                  }
+                  onChange={(e) =>
+                    patchSchedule({ webdav_password: e.target.value })
+                  }
+                />
+              </Label>
+            </div>
+          )}
+
+          <UnsavedBar
+            dirty={schedDirty}
+            busy={saveSchedule.isPending}
+            onDiscard={() => setSchedDraft(null)}
+          />
+        </form>
+      </Card>
+
+      <Card className="settingsCard">
+        <header className="backupScheduleHead">
+          <div>
+            <h2>{t("backupSettings.snapshots.title")}</h2>
+            <p>{t("backupSettings.snapshots.desc")}</p>
+          </div>
+          <Button
+            className="subtle sm"
+            disabled={snapshots.isFetching}
+            onClick={() => void snapshots.refetch()}
+          >
+            <RefreshCw size={13} aria-hidden="true" />
+            {t("refresh")}
+          </Button>
+        </header>
+        {snapshots.data && snapshots.data.length > 0 ? (
+          <ul className="backupSnapshotList">
+            {snapshots.data.map((snap) => (
+              <li key={snap.name} className="backupSnapshotItem">
+                <div className="backupSnapshotInfo">
+                  <HardDrive size={15} aria-hidden="true" />
+                  <code className="font-mono">{snap.name}</code>
+                  {snap.encrypted && (
+                    <Badge className="success">
+                      <Lock size={11} aria-hidden="true" />
+                      AES-256
+                    </Badge>
+                  )}
+                  <small className="muted">
+                    {bytes(snap.size)} ·{" "}
+                    {new Date(snap.created_at * 1000).toLocaleString(
+                      i18n.language,
+                    )}
+                  </small>
+                </div>
+                <Button
+                  className="subtle sm"
+                  onClick={() =>
+                    void downloadBackupSnapshot(snap.name).catch((e) =>
+                      toast.error(e instanceof Error ? e.message : t("failed")),
+                    )
+                  }
+                >
+                  <Download size={13} aria-hidden="true" />
+                  {t("backupSettings.snapshots.download")}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="muted">{t("backupSettings.snapshots.empty")}</p>
+        )}
+      </Card>
+
       <Card className="settingsCard">
         <header className="settingsCardHeader">
           <h2>{t("backupSettings.restoreTitle")}</h2>
@@ -197,28 +591,53 @@ export function BackupSettingsTab({ hubPublicURL }: { hubPublicURL?: string }) {
         )}
         {preview && (
           <div className="backupDetails">
-            <h3>{t("backupSettings.preview")}</h3>
-            <dl className="backupMetadata">
-              <div>
-                <dt>{t("backupSettings.exportedAt")}</dt>
-                <dd>
-                  {preview.exportedAt?.toLocaleString(i18n.language) ??
-                    t("backupSettings.unspecified")}
-                </dd>
+            <h3>
+              {preview.encrypted
+                ? t("backupSettings.encryptedPreviewTitle")
+                : t("backupSettings.preview")}
+            </h3>
+            {preview.encrypted ? (
+              <div className="backupEncryptedPass">
+                <Label>
+                  {t("backupSettings.restorePassphrase")}
+                  <Input
+                    type="password"
+                    autoComplete="current-password"
+                    value={restorePassphrase}
+                    placeholder={t(
+                      "backupSettings.restorePassphrasePlaceholder",
+                    )}
+                    onChange={(e) => setRestorePassphrase(e.target.value)}
+                  />
+                </Label>
               </div>
-              <div>
-                <dt>{t("version")}</dt>
-                <dd>{preview.version || t("backupSettings.unspecified")}</dd>
-              </div>
-            </dl>
-            <dl className="backupCounts">
-              {preview.counts.map(({ table, total }) => (
-                <div key={table}>
-                  <dt>{t(`backupSettings.tables.${table}`)}</dt>
-                  <dd>{total.toLocaleString(i18n.language)}</dd>
-                </div>
-              ))}
-            </dl>
+            ) : (
+              <>
+                <dl className="backupMetadata">
+                  <div>
+                    <dt>{t("backupSettings.exportedAt")}</dt>
+                    <dd>
+                      {preview.exportedAt?.toLocaleString(i18n.language) ??
+                        t("backupSettings.unspecified")}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>{t("version")}</dt>
+                    <dd>
+                      {preview.version || t("backupSettings.unspecified")}
+                    </dd>
+                  </div>
+                </dl>
+                <dl className="backupCounts">
+                  {preview.counts.map(({ table, total }) => (
+                    <div key={table}>
+                      <dt>{t(`backupSettings.tables.${table}`)}</dt>
+                      <dd>{total.toLocaleString(i18n.language)}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </>
+            )}
             <p className="backupNotice">
               <Info size={16} aria-hidden="true" />
               {t("backupSettings.warning")}
@@ -237,7 +656,12 @@ export function BackupSettingsTab({ hubPublicURL }: { hubPublicURL?: string }) {
         <div className="settingsActions">
           <Button
             className="backupRestore"
-            disabled={!preview || !confirmed || restoring}
+            disabled={
+              !preview ||
+              !confirmed ||
+              restoring ||
+              (preview.encrypted && !restorePassphrase.trim())
+            }
             onClick={restore}
           >
             <RotateCcw size={15} aria-hidden="true" />

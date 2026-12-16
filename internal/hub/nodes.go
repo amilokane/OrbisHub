@@ -372,6 +372,14 @@ func validateSubPath(path string) error {
 func sanitizeSettings(m model.SystemSettings) model.SystemSettings {
 	m.Telegram.BotTokenConfigured = strings.TrimSpace(m.Telegram.BotToken) != ""
 	m.Telegram.BotToken = ""
+	m.Webhook.SecretConfigured = strings.TrimSpace(m.Webhook.Secret) != ""
+	m.Webhook.Secret = ""
+	m.Bark.DeviceKeyConfigured = strings.TrimSpace(m.Bark.DeviceKey) != ""
+	m.Bark.DeviceKey = ""
+	m.BackupSchedule.PassphraseConfigured = strings.TrimSpace(m.BackupSchedule.Passphrase) != ""
+	m.BackupSchedule.Passphrase = ""
+	m.BackupSchedule.WebDAVPasswordConfigured = strings.TrimSpace(m.BackupSchedule.WebDAVPassword) != ""
+	m.BackupSchedule.WebDAVPassword = ""
 	return m
 }
 
@@ -386,13 +394,20 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 	}
 	// Omitted fields retain their current values, including a zero retention period.
 	var in struct {
-		SubPath              *string         `json:"sub_path"`
-		HubPublicURL         *string         `json:"hub_public_url"`
-		GitHubProxy          *string         `json:"github_proxy"`
-		DefaultTheme         *string         `json:"default_theme"`
-		TrafficRetentionDays json.RawMessage `json:"traffic_retention_days"`
-		LatencyTargets       json.RawMessage `json:"latency_targets"`
-		Telegram             json.RawMessage `json:"telegram"`
+		SubPath                  *string         `json:"sub_path"`
+		HubPublicURL             *string         `json:"hub_public_url"`
+		GitHubProxy              *string         `json:"github_proxy"`
+		DefaultTheme             *string         `json:"default_theme"`
+		SubAutoRegionGroups      *bool           `json:"sub_auto_region_groups"`
+		UnlockProbeScheduleHours *int            `json:"unlock_probe_schedule_hours"`
+		PortalAnnouncement       *string         `json:"portal_announcement"`
+		PortalAllowTokenReset    *bool           `json:"portal_allow_token_reset"`
+		TrafficRetentionDays     json.RawMessage `json:"traffic_retention_days"`
+		LatencyTargets           json.RawMessage `json:"latency_targets"`
+		Telegram                 json.RawMessage `json:"telegram"`
+		Webhook                  json.RawMessage `json:"webhook"`
+		Bark                     json.RawMessage `json:"bark"`
+		BackupSchedule           json.RawMessage `json:"backup_schedule"`
 	}
 	if !body(w, r, &in) {
 		return
@@ -439,6 +454,111 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 		default:
 			fail(w, 400, "invalid theme")
 			return
+		}
+	}
+	if in.SubAutoRegionGroups != nil {
+		m.SubAutoRegionGroups = *in.SubAutoRegionGroups
+	}
+	if in.UnlockProbeScheduleHours != nil {
+		if *in.UnlockProbeScheduleHours < 0 || *in.UnlockProbeScheduleHours > 168 {
+			fail(w, 400, "unlock_probe_schedule_hours must be 0..168")
+			return
+		}
+		m.UnlockProbeScheduleHours = *in.UnlockProbeScheduleHours
+	}
+	if in.PortalAnnouncement != nil {
+		if len(*in.PortalAnnouncement) > 2000 {
+			fail(w, 400, "portal announcement exceeds 2000 bytes")
+			return
+		}
+		m.PortalAnnouncement = strings.TrimSpace(*in.PortalAnnouncement)
+	}
+	if in.PortalAllowTokenReset != nil {
+		m.PortalAllowTokenReset = *in.PortalAllowTokenReset
+	}
+	if in.Webhook != nil {
+		existingSecret := m.Webhook.Secret
+		if string(in.Webhook) == "null" || json.Unmarshal(in.Webhook, &m.Webhook) != nil {
+			fail(w, 400, "invalid webhook configuration")
+			return
+		}
+		if strings.TrimSpace(m.Webhook.Secret) == "" {
+			m.Webhook.Secret = existingSecret
+		}
+		m.Webhook.SecretConfigured = false
+		if err := m.Webhook.Validate(); err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+		if s.notificationClient == nil {
+			if err := notify.ValidatePublicURL(m.Webhook.URL, "Webhook"); err != nil {
+				fail(w, 400, err.Error())
+				return
+			}
+		}
+	}
+	if in.Bark != nil {
+		existingKey := m.Bark.DeviceKey
+		if string(in.Bark) == "null" || json.Unmarshal(in.Bark, &m.Bark) != nil {
+			fail(w, 400, "invalid Bark configuration")
+			return
+		}
+		if strings.TrimSpace(m.Bark.DeviceKey) == "" {
+			m.Bark.DeviceKey = existingKey
+		}
+		m.Bark.DeviceKeyConfigured = false
+		if err := m.Bark.Validate(); err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+		if s.notificationClient == nil {
+			if err := notify.ValidatePublicURL(m.Bark.URL, "Bark"); err != nil {
+				fail(w, 400, err.Error())
+				return
+			}
+		}
+	}
+	if in.BackupSchedule != nil {
+		existingPass := m.BackupSchedule.Passphrase
+		existingDAVPass := m.BackupSchedule.WebDAVPassword
+		lastRun, lastStatus, lastErr := m.BackupSchedule.LastRunAt, m.BackupSchedule.LastStatus, m.BackupSchedule.LastError
+		var clearFlags struct {
+			ClearPassphrase     bool `json:"clear_passphrase"`
+			ClearWebDAVPassword bool `json:"clear_webdav_password"`
+		}
+		_ = json.Unmarshal(in.BackupSchedule, &clearFlags)
+		if string(in.BackupSchedule) == "null" || json.Unmarshal(in.BackupSchedule, &m.BackupSchedule) != nil {
+			fail(w, 400, "invalid backup schedule configuration")
+			return
+		}
+		if clearFlags.ClearPassphrase {
+			m.BackupSchedule.Passphrase = ""
+		} else if strings.TrimSpace(m.BackupSchedule.Passphrase) == "" {
+			m.BackupSchedule.Passphrase = existingPass
+		}
+		if clearFlags.ClearWebDAVPassword {
+			m.BackupSchedule.WebDAVPassword = ""
+		} else if strings.TrimSpace(m.BackupSchedule.WebDAVPassword) == "" {
+			m.BackupSchedule.WebDAVPassword = existingDAVPass
+		}
+		m.BackupSchedule.PassphraseConfigured = false
+		m.BackupSchedule.WebDAVPasswordConfigured = false
+		m.BackupSchedule.LastRunAt, m.BackupSchedule.LastStatus, m.BackupSchedule.LastError = lastRun, lastStatus, lastErr
+		if m.BackupSchedule.Interval == "" {
+			m.BackupSchedule.Interval = "daily"
+		}
+		if m.BackupSchedule.Retention == 0 {
+			m.BackupSchedule.Retention = 7
+		}
+		if err := m.BackupSchedule.Validate(); err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+		if s.notificationClient == nil {
+			if err := notify.ValidatePublicURL(m.BackupSchedule.WebDAVURL, "WebDAV"); err != nil {
+				fail(w, 400, err.Error())
+				return
+			}
 		}
 	}
 	changed := make(map[int64]model.NodeLatency)

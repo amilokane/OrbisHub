@@ -7,7 +7,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
 } from "lucide-react";
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { type Settings, useResource } from "../api";
@@ -72,74 +72,74 @@ export default function SettingsPage() {
   return (
     <div className="settingsShell">
       <PageHeader title={t("settings")} desc={t("settingsDesc")} />
-      <div className="settingsLayout">
-        <nav className="settingsNav" aria-label={t("settingsUI.navigation")}>
-          {tabs.map(([tab, Icon]) => (
-            <Fragment key={tab}>
-              {tab === "security" && <hr className="settingsNavDivider" />}
-              <Link
-                ref={active === tab ? activeLink : undefined}
-                to={search(tab)}
-                onClick={(event) => {
-                  if (
-                    dirty &&
-                    tab !== active &&
-                    !event.ctrlKey &&
-                    !event.metaKey &&
-                    !event.shiftKey &&
-                    !event.altKey
-                  ) {
-                    event.preventDefault();
-                    setTarget(tab);
-                  }
-                }}
-                aria-current={active === tab ? "page" : undefined}
-              >
-                <Icon size={15} strokeWidth={1.75} aria-hidden="true" />
-                {t(`settingsUI.tabs.${tab}`)}
-              </Link>
-            </Fragment>
-          ))}
-        </nav>
-        {target && (
-          <ConfirmDialog
-            variant="danger"
-            title={t("settingsUI.unsaved")}
-            message={t("settingsUI.discardPrompt")}
-            confirmLabel={t("settingsUI.discard")}
-            onClose={() => setTarget(undefined)}
-            onConfirm={() => {
-              setParams(search(target).search);
-              setTarget(undefined);
+      <nav className="settingsNav" aria-label={t("settingsUI.navigation")}>
+        {tabs.map(([tab, Icon]) => (
+          <Link
+            key={tab}
+            ref={active === tab ? activeLink : undefined}
+            to={search(tab)}
+            onClick={(event) => {
+              if (
+                dirty &&
+                tab !== active &&
+                !event.ctrlKey &&
+                !event.metaKey &&
+                !event.shiftKey &&
+                !event.altKey
+              ) {
+                event.preventDefault();
+                setTarget(tab);
+              }
             }}
+            aria-current={active === tab ? "page" : undefined}
+          >
+            <Icon size={15} strokeWidth={1.75} aria-hidden="true" />
+            {t(`settingsUI.tabs.${tab}`)}
+          </Link>
+        ))}
+      </nav>
+      {target && (
+        <ConfirmDialog
+          variant="danger"
+          title={t("settingsUI.unsaved")}
+          message={t("settingsUI.discardPrompt")}
+          confirmLabel={t("settingsUI.discard")}
+          onClose={() => setTarget(undefined)}
+          onConfirm={() => {
+            setParams(search(target).search);
+            setTarget(undefined);
+          }}
+        />
+      )}
+      <div className="settingsCanvas">
+        {active === "backup" ? (
+          <BackupSettingsTab
+            hubPublicURL={data?.hub_public_url}
+            settings={data}
+            onDirtyChange={changeDirty}
           />
-        )}
-        <div className="settingsCanvas">
-          {active === "backup" ? (
-            <BackupSettingsTab hubPublicURL={data?.hub_public_url} />
-          ) : active === "security" ? (
-            <SecuritySettingsTab />
-          ) : active === "audit" ? (
-            <AuditLogsTab />
-          ) : active === "update" ? (
-            <SystemUpdateTab />
-          ) : !data ? (
-            settings.error ? (
-              <ErrorState error={settings.error} retry={settings.refetch} />
-            ) : (
-              <Skeleton />
-            )
-          ) : active === "general" ? (
-            <GeneralSettingsTab onDirtyChange={changeDirty} settings={data} />
-          ) : active === "latency" ? (
-            <LatencySettingsCard
-              onDirtyChange={changeDirty}
-              saved={data.latency_targets}
-            />
+        ) : active === "security" ? (
+          <SecuritySettingsTab />
+        ) : active === "audit" ? (
+          <AuditLogsTab />
+        ) : active === "update" ? (
+          <SystemUpdateTab />
+        ) : !data ? (
+          settings.error ? (
+            <ErrorState error={settings.error} retry={settings.refetch} />
           ) : (
-            <TelegramSettingsTab onDirtyChange={changeDirty} settings={data} />
-          )}
-        </div>
+            <Skeleton />
+          )
+        ) : active === "general" ? (
+          <GeneralSettingsTab onDirtyChange={changeDirty} settings={data} />
+        ) : active === "latency" ? (
+          <LatencySettingsCard
+            onDirtyChange={changeDirty}
+            saved={data.latency_targets}
+          />
+        ) : (
+          <TelegramSettingsTab onDirtyChange={changeDirty} settings={data} />
+        )}
       </div>
     </div>
   );

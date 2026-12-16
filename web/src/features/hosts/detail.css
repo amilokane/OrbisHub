@@ -2,7 +2,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-content: start;
-  gap: 16px;
+  gap: 12px;
   min-width: 0;
   container-type: inline-size;
 }
@@ -52,13 +52,13 @@
   align-items: flex-start;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 14px 24px;
-  padding: 20px 22px 18px;
+  gap: 10px 20px;
+  padding: 14px 18px 12px;
 }
 .hostDetailIdentity {
   display: grid;
   flex: 1 1 280px;
-  gap: 7px;
+  gap: 5px;
   min-width: 0;
 }
 .detailIdentityLine {
@@ -66,7 +66,7 @@
 }
 .detailIdentityLine h1 {
   margin: 0 3px 0 0;
-  font-size: clamp(22px, 2.5vw, 30px);
+  font-size: clamp(20px, 2.2vw, 25px);
   line-height: 1.18;
   overflow-wrap: anywhere;
 }
@@ -134,9 +134,9 @@
 .hostDetailFacts > div {
   display: grid;
   align-content: start;
-  gap: 9px;
+  gap: 6px;
   min-width: 0;
-  padding: 15px 20px;
+  padding: 11px 16px;
 }
 .hostDetailFacts > div + div {
   border-inline-start: 1px solid var(--border);
@@ -238,8 +238,8 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px 16px;
-  padding: 12px 20px;
+  gap: 8px 14px;
+  padding: 9px 16px;
   border-top: 1px solid var(--border);
   border-radius: 0 0 12px 12px;
   background: color-mix(in oklch, var(--muted) 24%, var(--card));
@@ -308,21 +308,59 @@
   padding: 12px 20px;
   border-top: 1px solid var(--border);
 }
-.hostTabs.hostDetailTabs {
+.hostDetailTabsBar {
   position: sticky;
   top: 0;
-  z-index: 2;
-  gap: clamp(12px, 2vw, 28px);
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  background: color-mix(in oklch, var(--background) 92%, transparent);
+  backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--border);
+}
+.hostDetailTabsBar.isStuck {
+  padding-inline: 2px;
+}
+.detailStickyIdentity {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 0 1 auto;
+  max-width: 260px;
+  min-width: 0;
+  padding-inline-end: 14px;
+  border-inline-end: 1px solid var(--border);
+  white-space: nowrap;
+}
+.detailStickyIdentity strong {
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.detailStickyIdentity small {
+  font: 11px / 1.2 var(--font-mono);
+  color: var(--muted-foreground);
+  flex: none;
+}
+.hostTabs.hostDetailTabs {
+  flex: 1;
+  min-width: 0;
+  gap: clamp(12px, 2vw, 24px);
   margin: 0;
-  padding-top: 4px;
-  background: var(--background);
+  padding-top: 2px;
+  border-bottom: 0;
+  background: transparent;
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
 }
 @media (max-width: 760px) {
-  .hostTabs.hostDetailTabs {
+  .hostDetailTabsBar {
     top: 48px;
+  }
+  .detailStickyIdentity {
+    display: none;
   }
 }
 .hostTabs.hostDetailTabs::-webkit-scrollbar {

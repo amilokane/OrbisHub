@@ -4,7 +4,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { Box, RefreshCw, Waypoints } from "lucide-react";
+import { Box, Megaphone, RefreshCw, Waypoints } from "lucide-react";
 import { Fragment, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
@@ -12,7 +12,12 @@ import { toast } from "sonner";
 import type { PublicSubInfo } from "../api";
 import { appPath } from "../appPath";
 import { Controls } from "../components/Controls";
-import { Brand, EmptyState, ErrorState } from "../components/common";
+import {
+  Brand,
+  ConfirmDialog,
+  EmptyState,
+  ErrorState,
+} from "../components/common";
 import { Button, Card, Skeleton } from "../components/ui";
 import { AccountCard } from "../features/portal/AccountCard";
 import { EndpointDirectory } from "../features/portal/EndpointDirectory";
@@ -204,6 +209,29 @@ export default function SubPortalPage() {
   const segment = pathname.split("/").filter(Boolean).at(-1) ?? "";
   const relay = new URLSearchParams(search).get("relay")?.trim() ?? "";
   const query = useQuery(portalQuery(segment, relay, t("portalUI.loadError")));
+  const [confirmReset, setConfirmReset] = useState(false);
+  const resetToken = useMutation({
+    mutationFn: async () => {
+      const token = decodeURIComponent(segment);
+      const res = await fetch(
+        appPath(`/api/public/sub/${encodeURIComponent(token)}/reset-token`),
+        { method: "POST", credentials: "omit", cache: "no-store" },
+      );
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || t("failed"));
+      }
+      return (await res.json()) as { sub_token: string; portal_url: string };
+    },
+    onSuccess: (res) => {
+      setConfirmReset(false);
+      toast.success(t("portalUI.tokenResetSuccess"));
+      if (res.portal_url) {
+        window.location.replace(res.portal_url);
+      }
+    },
+    onError: (e) => toast.error(e.message),
+  });
   async function refresh() {
     const result = await query.refetch({ cancelRefetch: false });
     if (result.isError) toast.error(t("portalUI.loadError"));
@@ -250,10 +278,24 @@ export default function SubPortalPage() {
       <main className="portalContent" aria-label={t("portal")}>
         {info ? (
           <Fragment key={segment}>
+            {info.announcement?.trim() && (
+              <Card className="portalAnnouncement" role="note">
+                <Megaphone size={16} aria-hidden="true" />
+                <div>
+                  <strong>{t("portalUI.announcement")}</strong>
+                  <p>{info.announcement}</p>
+                </div>
+              </Card>
+            )}
             <AccountCard
               info={info}
               online={onlineCount}
               total={monitoredCount}
+              onResetToken={
+                info.allow_token_reset && info.status !== "disabled"
+                  ? () => setConfirmReset(true)
+                  : undefined
+              }
             />
             <SubscriptionCard info={info}>
               {residential.length > 0 && (
@@ -296,6 +338,17 @@ export default function SubPortalPage() {
           </Card>
         ) : (
           <EmptyState title={t("missingSub")} desc={t("missingHint")} />
+        )}
+        {confirmReset && (
+          <ConfirmDialog
+            variant="danger"
+            title={t("portalUI.resetTokenTitle")}
+            message={t("portalUI.resetTokenConfirm")}
+            confirmLabel={t("portalUI.resetTokenButton")}
+            busy={resetToken.isPending}
+            onClose={() => setConfirmReset(false)}
+            onConfirm={() => resetToken.mutate()}
+          />
         )}
       </main>
     </div>

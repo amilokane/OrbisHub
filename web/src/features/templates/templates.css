@@ -72,3 +72,91 @@
   gap: 4px;
   margin-inline-start: auto;
 }
+
+.templateWorkbench {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+  gap: 18px;
+  align-items: stretch;
+  min-height: min(64dvh, 560px);
+}
+
+.templateWorkbenchEditor {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.templateEditorField {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.templateWorkbenchTextarea {
+  flex: 1;
+  min-height: 300px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.templateWorkbenchPreview {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: color-mix(in oklch, var(--muted) 45%, var(--card));
+}
+
+.templatePreviewBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.templatePreviewBar select {
+  min-height: 30px;
+  padding: 3px 8px;
+  font-size: 12px;
+}
+
+.templateRenderedCode {
+  flex: 1;
+  min-height: 320px;
+  max-height: 56dvh;
+  margin: 0;
+  overflow: auto;
+  font-size: 11px;
+  line-height: 1.5;
+  background: var(--card);
+  border: 1px solid var(--border);
+}
+
+.templatePreviewError {
+  color: var(--destructive);
+  font-size: 12px;
+  padding: 10px;
+  border-radius: 8px;
+  background: color-mix(in oklch, var(--destructive) 8%, var(--card));
+}
+
+.templatePreviewHint {
+  font-size: 12px;
+  color: var(--muted-foreground);
+  text-align: center;
+  padding: 24px 0;
+}
+
+@media (max-width: 900px) {
+  .templateWorkbench {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

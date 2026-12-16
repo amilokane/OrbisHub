@@ -174,6 +174,10 @@ func dnsProvider(kind, raw string) (challenge.Provider, error) {
 		c := dnspod.NewDefaultConfig()
 		c.LoginToken = cmp.Or(d["login_token"], d["DNSPOD_API_KEY"])
 		return dnspod.NewDNSProviderConfig(c)
+	case "porkbun":
+		return newPorkbunProvider(cmp.Or(d["api_key"], d["PORKBUN_API_KEY"]), cmp.Or(d["secret_api_key"], d["PORKBUN_SECRET_API_KEY"]))
+	case "desec":
+		return newDESECProvider(cmp.Or(d["api_token"], d["DESEC_TOKEN"]))
 	}
 	return nil, errors.New("unsupported DNS provider")
 }

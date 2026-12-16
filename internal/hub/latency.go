@@ -155,7 +155,7 @@ func (s *Server) saveLatencyIfCurrent(id int64, targets []p.ProbeTarget, res mod
 		return nil, err
 	}
 	s.WS.setLatency(id, res)
-	s.checkLatencyAlert(node, res, settings.Telegram)
+	s.checkLatencyAlert(node, res, settings)
 	return nil, nil
 }
 

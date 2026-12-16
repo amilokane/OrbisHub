@@ -1,9 +1,15 @@
 import { useMutation } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
-import { TriangleAlert } from "lucide-react";
+import { Plus, Trash2, TriangleAlert } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { type ExternalNode, type Node, type Relay, api } from "../../api";
+import {
+  type ExternalNode,
+  type Node,
+  type Relay,
+  type RelayExitRef,
+  api,
+} from "../../api";
 import { Button, Dialog, Input, Select, Switch } from "../../components/ui";
 import { stackLabel } from "../kernels/stackLabels";
 import {
@@ -88,12 +94,21 @@ export function RelayFormModal({
     relay?.mode ?? "client_chain",
   );
   const [entryId, setEntryId] = useState(relay?.entry_inbound_id ?? 0);
+  const [listenPort, setListenPort] = useState(
+    relay?.listen_port ? String(relay.listen_port) : "",
+  );
   const [exitType, setExitType] = useState<Relay["exit_type"]>(
     relay?.exit_type ?? "inbound",
   );
   const [exitId, setExitId] = useState(
     relay?.exit_inbound_id ?? relay?.exit_external_id ?? 0,
   );
+  const [backupExits, setBackupExits] = useState<RelayExitRef[]>(
+    relay?.backup_exits ?? [],
+  );
+  const [failoverStrategy, setFailoverStrategy] = useState<
+    "" | "failover" | "url_test"
+  >(relay?.failover_strategy ?? "");
   const [tags, setTags] = useState(relay?.tags?.join(", ") ?? "");
   const [remark, setRemark] = useState(relay?.remark ?? "");
   const [enabled, setEnabled] = useState(relay?.enabled ?? true);
@@ -117,6 +132,10 @@ export function RelayFormModal({
     mode === "server_detour" && entry && exit
       ? compatibilityMessage(entry, exit, kernels, t)
       : "";
+  const parsedPort = Number(listenPort);
+  const portInvalid =
+    mode === "port_forward" &&
+    (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535);
   const save = useMutation({
     mutationFn: () =>
       api<Relay>(
@@ -126,9 +145,16 @@ export function RelayFormModal({
           name: name.trim(),
           mode,
           entry_inbound_id: entryId,
+          listen_port: mode === "port_forward" ? parsedPort : 0,
           exit_type: exitType,
           exit_inbound_id: exitType === "inbound" ? exitId : null,
           exit_external_id: exitType === "external" ? exitId : null,
+          backup_exits: backupExits.filter(
+            (b) =>
+              (b.exit_type === "inbound" && (b.exit_inbound_id ?? 0) > 0) ||
+              (b.exit_type === "external" && (b.exit_external_id ?? 0) > 0),
+          ),
+          failover_strategy: backupExits.length > 0 ? failoverStrategy : "",
           tags: [
             ...new Set(
               tags
@@ -144,7 +170,13 @@ export function RelayFormModal({
     onSuccess: onSaved,
   });
   const canSave =
-    name.trim() && entry && exit && !problem && !conflict && !save.isPending;
+    name.trim() &&
+    entry &&
+    exit &&
+    !portInvalid &&
+    !problem &&
+    !conflict &&
+    !save.isPending;
 
   function managedOptions(choices: Inbound[]) {
     const groups = new Map<number, Inbound[]>();
@@ -198,25 +230,44 @@ export function RelayFormModal({
         <fieldset>
           <legend>{t("relayUI.mode")}</legend>
           <div className="segmented relaySegments">
-            {(["client_chain", "server_detour"] as const).map((value) => (
-              <button
-                type="button"
-                key={value}
-                aria-pressed={mode === value}
-                onClick={() => setMode(value)}
-              >
-                {t(`relayUI.${value}`)}
-              </button>
-            ))}
+            {(["client_chain", "server_detour", "port_forward"] as const).map(
+              (value) => (
+                <button
+                  type="button"
+                  key={value}
+                  aria-pressed={mode === value}
+                  onClick={() => setMode(value)}
+                >
+                  {t(`relayUI.${value}`)}
+                </button>
+              ),
+            )}
           </div>
           <p>
             {t(
               mode === "client_chain"
                 ? "relayUI.clientHint"
-                : "relayUI.serverHint",
+                : mode === "port_forward"
+                  ? "relayUI.portForwardHint"
+                  : "relayUI.serverHint",
             )}
           </p>
         </fieldset>
+        {mode === "port_forward" && (
+          <label htmlFor="relay-listen-port">
+            {t("relayUI.listenPort")}
+            <Input
+              id="relay-listen-port"
+              type="number"
+              required
+              min={1}
+              max={65535}
+              placeholder="10080"
+              value={listenPort}
+              onChange={(e) => setListenPort(e.target.value)}
+            />
+          </label>
+        )}
         <label htmlFor="relay-entry">
           {t("relayUI.entry")}
           <Select
@@ -277,6 +328,115 @@ export function RelayFormModal({
           </Select>
           {!exitChoices.length && <small>{t("relayUI.noExit")}</small>}
         </label>
+        <fieldset className="stack">
+          <legend className="row spread">
+            <span>{t("relayUI.backupExits")}</span>
+            {backupExits.length < 4 && (
+              <Button
+                className="subtle sm"
+                onClick={() =>
+                  setBackupExits((list) => [
+                    ...list,
+                    { exit_type: "inbound", exit_inbound_id: 0 },
+                  ])
+                }
+              >
+                <Plus size={12} aria-hidden="true" />
+                {t("relayUI.addBackupExit")}
+              </Button>
+            )}
+          </legend>
+          {backupExits.length > 0 && (
+            <>
+              <Select
+                aria-label={t("relayUI.failoverStrategy")}
+                value={failoverStrategy || "failover"}
+                onChange={(e) =>
+                  setFailoverStrategy(e.target.value as "failover" | "url_test")
+                }
+              >
+                <option value="failover">
+                  {t("relayUI.strategyFailover")}
+                </option>
+                <option value="url_test">{t("relayUI.strategyUrlTest")}</option>
+              </Select>
+              {backupExits.map((bk, idx) => (
+                <div
+                  key={`${bk.exit_type}-${bk.exit_inbound_id ?? bk.exit_external_id ?? idx}`}
+                  className="row wrap"
+                >
+                  <Select
+                    value={bk.exit_type}
+                    onChange={(e) => {
+                      const nextType = e.target.value as "inbound" | "external";
+                      setBackupExits((list) =>
+                        list.map((item, i) =>
+                          i === idx
+                            ? {
+                                exit_type: nextType,
+                                exit_inbound_id:
+                                  nextType === "inbound" ? 0 : null,
+                                exit_external_id:
+                                  nextType === "external" ? 0 : null,
+                              }
+                            : item,
+                        ),
+                      );
+                    }}
+                  >
+                    <option value="inbound">{t("relayUI.inbound")}</option>
+                    <option value="external">{t("relayUI.external")}</option>
+                  </Select>
+                  <Select
+                    value={
+                      (bk.exit_type === "inbound"
+                        ? bk.exit_inbound_id
+                        : bk.exit_external_id) || ""
+                    }
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      setBackupExits((list) =>
+                        list.map((item, i) =>
+                          i === idx
+                            ? {
+                                ...item,
+                                exit_inbound_id:
+                                  item.exit_type === "inbound" ? val : null,
+                                exit_external_id:
+                                  item.exit_type === "external" ? val : null,
+                              }
+                            : item,
+                        ),
+                      );
+                    }}
+                  >
+                    <option value="">{t("relayUI.selectExit")}</option>
+                    {bk.exit_type === "inbound"
+                      ? managedOptions(inbounds.filter((i) => i.id !== entryId))
+                      : external.map((n) => (
+                          <option key={n.id} value={n.id}>
+                            {t("relayUI.externalChoice", {
+                              name: n.name,
+                              protocol: stackLabel(n.protocol, t),
+                              port: n.port,
+                            })}
+                          </option>
+                        ))}
+                  </Select>
+                  <Button
+                    className="ghost sm danger iconBtn"
+                    aria-label={t("delete")}
+                    onClick={() =>
+                      setBackupExits((list) => list.filter((_, i) => i !== idx))
+                    }
+                  >
+                    <Trash2 size={13} aria-hidden="true" />
+                  </Button>
+                </div>
+              ))}
+            </>
+          )}
+        </fieldset>
         {(problem || conflict) && (
           <div className="relayNotice" role="alert">
             <TriangleAlert size={16} aria-hidden="true" />

@@ -68,6 +68,7 @@ type Server struct {
 	loginLimiter          *loginGuard
 	subLimiter            *ipLimiter
 	wsLimiter             *ipLimiter
+	ipGuard               *ipGuardTracker
 	bgWG                  sync.WaitGroup
 	OnRestart             func()
 }
@@ -239,7 +240,7 @@ func (s *Server) auth(next http.Handler) http.Handler {
 			return
 		}
 		a, e := s.store.AdminByID(c.AdminID)
-		if e != nil || !crypto.EqualConstantTime(c.Session, crypto.PasswordSession(s.cfg.JWTSecret, a.PasswordHash)) {
+		if e != nil || !crypto.EqualConstantTime(c.Session, crypto.AdminSession(s.cfg.JWTSecret, a.PasswordHash, a.SessionVersion)) {
 			fail(w, 401, "unauthorized")
 			return
 		}
@@ -268,7 +269,8 @@ func NewServer(cfg config.HubConfig, store *db.Store, webFS fs.FS) *Server {
 		WS:           &WSManager{peers: map[int64]*peer{}, retired: map[string]*peer{}, latency: latest, routes: routes, unlockProbes: unlockProbes},
 		loginLimiter: newLoginGuard(),
 		subLimiter:   newIPLimiter(2, 30),
-		wsLimiter:    newIPLimiter(2, 30)}
+		wsLimiter:    newIPLimiter(2, 30),
+		ipGuard:      newIPGuardTracker()}
 	s.tuningJobs = make(map[int64]*tuningJob)
 	s.setSubPath("sub")
 	if settings, err := store.GetAll(); err != nil {
@@ -328,7 +330,7 @@ func NewServer(cfg config.HubConfig, store *db.Store, webFS fs.FS) *Server {
 				if o != "" && o == strings.TrimSpace(allow) {
 					w.Header().Add("Vary", "Origin")
 					w.Header().Set("Access-Control-Allow-Origin", o)
-					w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Idempotency-Key")
+					w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Idempotency-Key, X-Backup-Passphrase")
 					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 					if r.Method == "OPTIONS" {
 						w.WriteHeader(204)
@@ -383,11 +385,14 @@ func NewServer(cfg config.HubConfig, store *db.Store, webFS fs.FS) *Server {
 	a.Post("/api/relays", s.relays)
 	a.Put("/api/relays/{id}", s.relays)
 	a.Delete("/api/relays/{id}", s.relays)
+	a.Post("/api/relays/{id}/probe", s.probeRelayHandler)
 	s.certRoutes(a)
 	s.userRoutes(a)
+	s.policyGroupRoutes(a)
 	a.Get("/api/users/{id}/pull-logs", s.userPullLogs)
 	s.templateRoutes(a)
 	r.Get("/api/public/sub/{token}", s.publicSubscription)
+	r.Post("/api/public/sub/{token}/reset-token", s.publicResetSubToken)
 	a.Get("/api/traffic/summary", s.summary)
 	a.Get("/api/auth/me", func(w http.ResponseWriter, r *http.Request) { reply(w, 200, r.Context().Value(adminKey{})) })
 	a.Put("/api/auth/password", s.password)
@@ -414,10 +419,14 @@ func NewServer(cfg config.HubConfig, store *db.Store, webFS fs.FS) *Server {
 	a.Post("/api/system/update", s.triggerSystemUpdate)
 	a.Post("/api/nodes/{id}/upgrade", s.upgradeNodeAgent)
 	a.Post("/api/notifications/test", s.testNotification)
+	a.Post("/api/notifications/test-channel", s.testChannelNotification)
 	a.Get("/api/notifications/preview", s.previewNotifications)
 	a.Get("/api/notifications/logs", s.notificationLogs)
 	a.Get("/api/backup/export", s.exportBackup)
 	a.Post("/api/backup/restore", s.restoreBackup)
+	a.Post("/api/backup/run", s.runBackupNow)
+	a.Get("/api/backup/snapshots", s.listBackupSnapshots)
+	a.Get("/api/backup/snapshots/{name}", s.downloadBackupSnapshot)
 	r.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) { fail(w, 405, "method not allowed") })
 	if webFS != nil {
 		assets := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -501,7 +510,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 			code = strings.TrimSpace(in.Code)
 		}
 		if code == "" {
-			ch, err := crypto.IssueChallengeJWT(s.cfg.JWTSecret, a.ID, a.Username, crypto.PasswordSession(s.cfg.JWTSecret, a.PasswordHash), 5*time.Minute)
+			ch, err := crypto.IssueChallengeJWT(s.cfg.JWTSecret, a.ID, a.Username, crypto.AdminSession(s.cfg.JWTSecret, a.PasswordHash, a.SessionVersion), 5*time.Minute)
 			result(w, map[string]any{"requires_2fa": true, "challenge_token": ch}, err)
 			return
 		}
@@ -526,7 +535,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		s.loginLimiter.recordSuccess(ip, in.Username)
 	}
 	s.recordAudit(r, a.Username, "auth.login", "admin:"+a.Username, "ok", "logged in")
-	t, e := crypto.IssueJWT(s.cfg.JWTSecret, a.ID, a.Username, crypto.PasswordSession(s.cfg.JWTSecret, a.PasswordHash), 24*time.Hour)
+	t, e := crypto.IssueJWT(s.cfg.JWTSecret, a.ID, a.Username, crypto.AdminSession(s.cfg.JWTSecret, a.PasswordHash, a.SessionVersion), 24*time.Hour)
 	result(w, map[string]any{"token": t, "admin": a}, e)
 }
 func (s *Server) password(w http.ResponseWriter, r *http.Request) {
@@ -575,6 +584,6 @@ func (s *Server) password(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.recordAudit(r, a.Username, "auth.password_change", "admin:"+a.Username, "ok", "password updated")
-	t, e := crypto.IssueJWT(s.cfg.JWTSecret, a.ID, a.Username, crypto.PasswordSession(s.cfg.JWTSecret, h), 24*time.Hour)
+	t, e := crypto.IssueJWT(s.cfg.JWTSecret, a.ID, a.Username, crypto.AdminSession(s.cfg.JWTSecret, h, a.SessionVersion), 24*time.Hour)
 	result(w, map[string]string{"status": "ok", "token": t}, e)
 }

@@ -188,6 +188,22 @@ func (a Adapter) RenderServerConfig(ctx spec.RenderContext) ([]byte, error) {
 			return nil, err
 		}
 	}
+	for _, pf := range ctx.PortForwards {
+		if pf.ListenPort <= 0 || pf.TargetHost == "" || pf.TargetPort <= 0 {
+			continue
+		}
+		ins = append(ins, obj{
+			"tag":      fmt.Sprintf("pf-%d", pf.RelayID),
+			"listen":   "0.0.0.0",
+			"port":     pf.ListenPort,
+			"protocol": "dokodemo-door",
+			"settings": obj{
+				"address": pf.TargetHost,
+				"port":    pf.TargetPort,
+				"network": "tcp,udp",
+			},
+		})
+	}
 	cfg["routing"] = obj{"domainStrategy": "IPIfNonMatch", "rules": rules}
 	cfg["outbounds"] = out
 	cfg["inbounds"] = ins

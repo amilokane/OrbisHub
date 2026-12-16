@@ -5,6 +5,7 @@ import {
   FileText,
   KeyRound,
   Lock,
+  LogOut,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
@@ -133,6 +134,21 @@ export function SecuritySettingsTab() {
       setRecoveryCodes(res.recovery_codes);
       void client.invalidateQueries({ queryKey: ["audit-logs"] });
       toast.success(t("security2fa.recoveryRegenerated"));
+    },
+    onError: (e) => toast.error(e.message),
+  });
+
+  const revokeSessions = useMutation({
+    mutationFn: () =>
+      api<{ status: string; token: string; session_version: number }>(
+        "auth/revoke-sessions",
+        "POST",
+      ),
+    onSuccess: (res) => {
+      if (res.token) localStorage.setItem("token", res.token);
+      void client.invalidateQueries({ queryKey: ["auth/me"] });
+      void client.invalidateQueries({ queryKey: ["audit-logs"] });
+      toast.success(t("securityUI.sessionsRevoked"));
     },
     onError: (e) => toast.error(e.message),
   });
@@ -543,6 +559,35 @@ export function SecuritySettingsTab() {
           )}
         </Card>
       </div>
+
+      <Card className="settingsCard secPanelCard">
+        <header className="secPanelHead">
+          <div className="secPanelTitle">
+            <span className="secIconTile warning">
+              <LogOut size={16} aria-hidden="true" />
+            </span>
+            <div>
+              <h2>{t("securityUI.sessionsTitle")}</h2>
+              <p>{t("securityUI.sessionsDesc")}</p>
+            </div>
+          </div>
+          <div className="row wrap">
+            <Badge>v{admin.data?.session_version ?? 1}</Badge>
+            <Button
+              className="danger sm"
+              disabled={revokeSessions.isPending}
+              onClick={() => revokeSessions.mutate()}
+            >
+              <LogOut size={14} aria-hidden="true" />
+              {t(
+                revokeSessions.isPending
+                  ? "loading"
+                  : "securityUI.revokeSessions",
+              )}
+            </Button>
+          </div>
+        </header>
+      </Card>
     </div>
   );
 }

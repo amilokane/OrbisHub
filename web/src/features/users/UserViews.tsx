@@ -71,6 +71,7 @@ function Identity({
 const statusTone = {
   active: "success",
   disabled: "",
+  suspended: "danger",
   expired: "warning",
   exhausted: "danger",
 };
@@ -78,11 +79,23 @@ const statusTone = {
 export function UserStatus({ user }: { user: User }) {
   const { t } = useTranslation();
   const state = status(user);
+  const onlineIPs = user.online_ips ?? 0;
+  const maxIPs = user.policy?.max_online_ips ?? 0;
   return (
-    <Badge className={`userStatus ${statusTone[state]}`}>
-      <b />
-      {t(`usersUI.status.${state}`)}
-    </Badge>
+    <div className="row wrap">
+      <Badge className={`userStatus ${statusTone[state]}`}>
+        <b />
+        {t(`usersUI.status.${state}`)}
+      </Badge>
+      {(onlineIPs > 0 || maxIPs > 0) && (
+        <Badge
+          className={maxIPs > 0 && onlineIPs > maxIPs ? "danger" : "info"}
+          title={t("usersUI.ipGuard.onlineCountHint")}
+        >
+          {maxIPs > 0 ? `${onlineIPs}/${maxIPs} IP` : `${onlineIPs} IP`}
+        </Badge>
+      )}
+    </div>
   );
 }
 

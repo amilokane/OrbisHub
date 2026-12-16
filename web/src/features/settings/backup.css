@@ -147,3 +147,89 @@
 .btn.backupRestore:disabled {
   cursor: default;
 }
+.backupExportControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.backupExportControls input {
+  width: 220px;
+}
+.backupScheduleForm {
+  display: grid;
+  gap: 14px;
+}
+.backupScheduleHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.backupScheduleHead h2 {
+  font-size: 15px;
+  font-weight: 600;
+}
+.backupScheduleHead p {
+  font-size: 12.5px;
+  color: var(--muted-foreground);
+  margin-top: 2px;
+}
+.backupRunMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--muted);
+  font-size: 12.5px;
+}
+.backupErrorInline {
+  color: var(--destructive);
+}
+.backupScheduleGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+}
+.backupTargetsRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding-top: 4px;
+}
+.backupTargetToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.backupSnapshotList {
+  list-style: none;
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+.backupSnapshotItem {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.backupSnapshotInfo {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.backupEncryptedPass {
+  max-width: 360px;
+}

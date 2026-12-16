@@ -136,25 +136,106 @@ func (s *Server) sendNotification(ctx context.Context, cfg model.TelegramConfig,
 	return sendErr, s.store.AddNotificationLog(n)
 }
 
-func eventEnabled(c model.TelegramConfig, event string) bool {
-	if !c.Enabled {
-		return false
-	}
+func eventFlagEnabled(e model.TelegramEvents, event string) bool {
 	switch event {
 	case "host_offline", "host_online":
-		return c.Events.HostOffline
+		return e.HostOffline
 	case "quota_alert":
-		return c.Events.QuotaAlert
+		return e.QuotaAlert
 	case "latency_alert":
-		return c.Events.LatencyAlert
+		return e.LatencyAlert
 	case "expiry_alert":
-		return c.Events.ExpiryAlert
+		return e.ExpiryAlert
 	case "ddns_change", "ddns_error":
-		return c.Events.DDNSAlert
+		return e.DDNSAlert
 	case "cert_renew_failed":
-		return c.Events.CertAlert
+		return e.CertAlert
+	case "ip_burst_alert":
+		return e.IPBurstAlert
+	case "unlock_alert":
+		return e.UnlockAlert
 	}
 	return false
+}
+
+func eventEnabled(c model.TelegramConfig, event string) bool {
+	return c.Enabled && eventFlagEnabled(c.Events, event)
+}
+
+func (s *Server) testChannelNotification(w http.ResponseWriter, r *http.Request) {
+	settings, err := s.store.GetAll()
+	if err != nil {
+		result(w, nil, err)
+		return
+	}
+	var in struct {
+		Channel string               `json:"channel"` // "webhook" | "bark"
+		Webhook *model.WebhookConfig `json:"webhook,omitempty"`
+		Bark    *model.BarkConfig    `json:"bark,omitempty"`
+	}
+	if !body(w, r, &in) {
+		return
+	}
+	msg := notify.BuildTest(version.Version, settings.HubPublicURL, time.Now())
+	switch in.Channel {
+	case "webhook":
+		cfg := settings.Webhook
+		if in.Webhook != nil {
+			if strings.TrimSpace(in.Webhook.URL) != "" {
+				cfg.URL = in.Webhook.URL
+			}
+			if strings.TrimSpace(in.Webhook.Secret) != "" {
+				cfg.Secret = in.Webhook.Secret
+			}
+		}
+		cfg.Enabled = true
+		if err := cfg.Validate(); err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+		if s.notificationClient == nil {
+			if err := notify.ValidatePublicURL(cfg.URL, "Webhook"); err != nil {
+				fail(w, 400, err.Error())
+				return
+			}
+		}
+		if err := notify.SendWebhook(r.Context(), s.notificationClient, cfg, "test", msg.Title, msg.Summary, time.Now()); err != nil {
+			fail(w, 502, err.Error())
+			return
+		}
+		reply(w, 200, ok)
+	case "bark":
+		cfg := settings.Bark
+		if in.Bark != nil {
+			if strings.TrimSpace(in.Bark.URL) != "" {
+				cfg.URL = in.Bark.URL
+			}
+			if strings.TrimSpace(in.Bark.DeviceKey) != "" {
+				cfg.DeviceKey = in.Bark.DeviceKey
+			}
+			if strings.TrimSpace(in.Bark.Group) != "" {
+				cfg.Group = in.Bark.Group
+			}
+		}
+		cfg.Enabled = true
+		if err := cfg.Validate(); err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+		if s.notificationClient == nil {
+			if err := notify.ValidatePublicURL(cfg.URL, "Bark"); err != nil {
+				fail(w, 400, err.Error())
+				return
+			}
+		}
+		if err := notify.SendBark(r.Context(), s.notificationClient, cfg, msg.Title, msg.Summary, settings.HubPublicURL); err != nil {
+			fail(w, 502, err.Error())
+			return
+		}
+		reply(w, 200, ok)
+	default:
+		fail(w, 400, "channel must be webhook or bark")
+	}
 }
 
 // A result is buffered so callers can ignore it unless a dependent event
@@ -174,7 +255,13 @@ func (s *Server) notifyRendered(eventType, targetKey string, build func(settings
 			close(done)
 		}()
 		cfg, err := s.store.GetAll()
-		if err != nil || !eventEnabled(cfg.Telegram, eventType) {
+		if err != nil {
+			return
+		}
+		tgOn := eventEnabled(cfg.Telegram, eventType)
+		webhookOn := cfg.Webhook.Enabled && eventFlagEnabled(cfg.Telegram.Events, eventType)
+		barkOn := cfg.Bark.Enabled && eventFlagEnabled(cfg.Telegram.Events, eventType)
+		if !tgOn && !webhookOn && !barkOn {
 			return
 		}
 		if cooldown < 0 {
@@ -188,13 +275,50 @@ func (s *Server) notifyRendered(eventType, targetKey string, build func(settings
 			}
 		}
 		msg := build(cfg, now)
-		sendErr, dbErr := s.sendNotification(context.Background(), cfg.Telegram, model.NotificationLog{
-			EventType: eventType, TargetKey: targetKey, Title: msg.Title, Message: msg.Summary,
-		}, msg.HTML, msg.Buttons)
-		if dbErr != nil {
-			log.Printf("record notification: %v", dbErr)
+		if tgOn {
+			sendErr, dbErr := s.sendNotification(context.Background(), cfg.Telegram, model.NotificationLog{
+				EventType: eventType, TargetKey: targetKey, Title: msg.Title, Message: msg.Summary,
+			}, msg.HTML, msg.Buttons)
+			if dbErr != nil {
+				log.Printf("record notification: %v", dbErr)
+			}
+			sent = sendErr == nil
 		}
-		sent = sendErr == nil
+		var auxErrs []string
+		if webhookOn {
+			if err := notify.SendWebhook(context.Background(), s.notificationClient, cfg.Webhook, eventType, msg.Title, msg.Summary, now); err != nil {
+				auxErrs = append(auxErrs, "webhook: "+err.Error())
+			} else {
+				sent = true
+			}
+		}
+		if barkOn {
+			link := cfg.HubPublicURL
+			if len(msg.Buttons) > 0 {
+				link = msg.Buttons[0].URL
+			}
+			if err := notify.SendBark(context.Background(), s.notificationClient, cfg.Bark, msg.Title, msg.Summary, link); err != nil {
+				auxErrs = append(auxErrs, "bark: "+err.Error())
+			} else {
+				sent = true
+			}
+		}
+		if !tgOn && (webhookOn || barkOn) {
+			status := "sent"
+			errStr := ""
+			if len(auxErrs) > 0 {
+				errStr = strings.Join(auxErrs, "; ")
+				if !sent {
+					status = "failed"
+				}
+			}
+			_ = s.store.AddNotificationLog(model.NotificationLog{
+				EventType: eventType, TargetKey: targetKey, Title: msg.Title, Message: msg.Summary,
+				Status: status, Error: errStr, CreatedAt: now.Unix(),
+			})
+		} else if len(auxErrs) > 0 {
+			log.Printf("secondary notification channel error (%s): %s", eventType, strings.Join(auxErrs, "; "))
+		}
 		if sent {
 			s.recordUserAlertActivity(eventType, targetKey, msg.Summary)
 		}
@@ -324,8 +448,13 @@ func (s *Server) clearOfflineAlert(id int64) {
 	}
 }
 
-func (s *Server) checkLatencyAlert(node model.Node, res model.NodeLatency, cfg model.TelegramConfig) {
-	if !eventEnabled(cfg, "latency_alert") {
+func anyAlertChannelEnabled(settings model.SystemSettings) bool {
+	return settings.Telegram.Enabled || settings.Webhook.Enabled || settings.Bark.Enabled
+}
+
+func (s *Server) checkLatencyAlert(node model.Node, res model.NodeLatency, settings model.SystemSettings) {
+	cfg := settings.Telegram
+	if !anyAlertChannelEnabled(settings) || !eventFlagEnabled(cfg.Events, "latency_alert") {
 		return
 	}
 	for _, point := range res.Points {
@@ -349,7 +478,7 @@ func (s *Server) checkScheduledAlerts(now time.Time, nodes []model.Node) error {
 		return err
 	}
 	cfg := settings.Telegram
-	if !cfg.Enabled || (!cfg.Events.QuotaAlert && !cfg.Events.ExpiryAlert) {
+	if !anyAlertChannelEnabled(settings) || (!cfg.Events.QuotaAlert && !cfg.Events.ExpiryAlert) {
 		return nil
 	}
 	quota := func(kind string, resourceID int64, name string, used, limit int64) {

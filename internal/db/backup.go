@@ -45,6 +45,7 @@ type BackupData struct {
 	TrafficStreams        []backupTrafficStream        `json:"traffic_streams,omitempty"`
 	ExternalSubscriptions []model.ExternalSubscription `json:"external_subscriptions,omitempty"`
 	NodeDDNSSecrets       []backupNodeDDNSSecret       `json:"node_ddns_secrets,omitempty"`
+	PolicyGroups          []BackupRow                  `json:"policy_groups,omitempty"`
 	Settings              map[string]string            `json:"settings"`
 	Certificates          []BackupRow                  `json:"certificates"`
 	Nodes                 []BackupRow                  `json:"nodes"`
@@ -62,7 +63,7 @@ type backupNodeDDNSSecret struct {
 }
 
 // Only configuration tables with AUTOINCREMENT travel in a backup.
-var backupSequenceTables = []string{"certificates", "nodes", "inbounds", "users", "sub_templates", "external_subscriptions", "external_nodes", "relays"}
+var backupSequenceTables = []string{"certificates", "nodes", "inbounds", "users", "sub_templates", "external_subscriptions", "external_nodes", "relays", "policy_groups"}
 
 // Watermarks belong to the quota snapshot: an unacknowledged batch can be
 // replayed after restoring a backup on another Hub.
@@ -97,6 +98,9 @@ func (d *BackupData) Counts() map[string]int {
 	counts["external_subscriptions"] = len(d.ExternalSubscriptions)
 	if len(d.NodeDDNSSecrets) > 0 {
 		counts["node_ddns_secrets"] = len(d.NodeDDNSSecrets)
+	}
+	if len(d.PolicyGroups) > 0 {
+		counts["policy_groups"] = len(d.PolicyGroups)
 	}
 	return counts
 }
@@ -174,6 +178,13 @@ func (s *Store) ExportBackup(ctx context.Context) (*Backup, error) {
 			return nil, err
 		}
 	}
+	var pgRows []BackupRow
+	if err := exportRows(ctx, tx, backupTable{"policy_groups", policyGroupCols, &pgRows}); err != nil {
+		return nil, err
+	}
+	if len(pgRows) > 0 {
+		data.PolicyGroups = pgRows
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -228,7 +239,7 @@ func backupInteger(value any) (int64, bool) {
 func validBackupValue(col string, value any) bool {
 	if value == nil {
 		switch col {
-		case "cert_id", "exit_inbound_id", "exit_external_id", "subscription_id", "last_seen_at", "last_reset_at":
+		case "cert_id", "exit_inbound_id", "exit_external_id", "subscription_id", "last_seen_at", "last_reset_at", "policy_group_id":
 			return true
 		default:
 			return false
@@ -236,13 +247,13 @@ func validBackupValue(col string, value any) bool {
 	}
 	n, integer := backupInteger(value)
 	switch col {
-	case "id", "node_id", "cert_id", "entry_inbound_id", "exit_inbound_id", "exit_external_id", "subscription_id":
+	case "id", "node_id", "cert_id", "entry_inbound_id", "exit_inbound_id", "exit_external_id", "subscription_id", "policy_group_id":
 		return integer && n > 0 && n < math.MaxInt64
 	case "port", "share_port":
 		return integer && n >= 0 && n <= 65535 && (n > 0 || col == "share_port")
 	case "auto_renew", "enabled", "is_default":
 		return integer && (n == 0 || n == 1)
-	case "traffic_limit", "traffic_used", "upload_used", "download_used", "not_after", "expire_at", "reset_day", "checked_at":
+	case "traffic_limit", "traffic_used", "upload_used", "download_used", "not_after", "expire_at", "reset_day", "checked_at", "suspended_until":
 		return integer && n >= 0 && (col != "reset_day" || n <= 31)
 	case "sort_order":
 		return integer
@@ -277,7 +288,7 @@ func validBackupValue(col string, value any) bool {
 		// Certificates created without DNS credentials can use an empty string.
 		var credentials map[string]string
 		return s == "" || json.Unmarshal([]byte(s), &credentials) == nil && credentials != nil
-	case "config_json":
+	case "config_json", "extra_json":
 		var obj map[string]json.RawMessage
 		return json.Unmarshal([]byte(s), &obj) == nil && obj != nil
 	}
@@ -326,7 +337,7 @@ func validateBackupRow(table string, row BackupRow) error {
 		row["config_json"] = in.ConfigJSON
 	case "relays":
 		mode, exitType := row["mode"], row["exit_type"]
-		if mode != "client_chain" && mode != "server_detour" || exitType != "external" && exitType != "inbound" {
+		if mode != "client_chain" && mode != "server_detour" && mode != "port_forward" || exitType != "external" && exitType != "inbound" {
 			return invalidField(table, "mode or exit_type")
 		}
 		external := row["exit_external_id"] != nil
@@ -352,6 +363,23 @@ func (b *Backup) Validate() error {
 	}
 	if b.Counts != nil && b.Counts["node_ddns_secrets"] != len(b.Data.NodeDDNSSecrets) {
 		return invalidField("counts", "node_ddns_secrets")
+	}
+	if b.Counts != nil && b.Counts["policy_groups"] != len(b.Data.PolicyGroups) {
+		return invalidField("counts", "policy_groups")
+	}
+	if len(b.Data.PolicyGroups) > 0 {
+		pgCols := strings.Split(policyGroupCols, ",")
+		for _, row := range b.Data.PolicyGroups {
+			if len(row) != len(pgCols) {
+				return invalidField("policy_groups", "row")
+			}
+			for _, col := range pgCols {
+				v, ok := row[col]
+				if !ok || !validBackupValue(col, v) {
+					return invalidField("policy_groups", col)
+				}
+			}
+		}
 	}
 	for _, sec := range b.Data.NodeDDNSSecrets {
 		var creds map[string]string
@@ -397,17 +425,26 @@ func (b *Backup) Validate() error {
 			}
 		}
 		cols := strings.Split(table.columns, ",")
+		isOptionalCol := func(tbl, col string) bool {
+			return (tbl == "external_nodes" && col == "subscription_id") ||
+				(tbl == "users" && (col == "suspended_until" || col == "policy_group_id")) ||
+				(tbl == "relays" && col == "extra_json")
+		}
 		for _, row := range *table.rows {
 			id, _ := backupInteger(row[cols[0]])
-			_, hasSubID := row["subscription_id"]
-			optionalSubID := table.name == "external_nodes" && !hasSubID
-			if len(row) != len(cols) && !(optionalSubID && len(row) == len(cols)-1) {
-				return fmt.Errorf("%s row %d: %w", table.name, id, invalidField("data", table.name))
+			colSet := make(map[string]bool, len(cols))
+			for _, col := range cols {
+				colSet[col] = true
+			}
+			for key := range row {
+				if !colSet[key] {
+					return fmt.Errorf("%s row %d: %w", table.name, id, invalidField("data", table.name))
+				}
 			}
 			for _, col := range cols {
 				v, exists := row[col]
 				if !exists {
-					if optionalSubID && col == "subscription_id" {
+					if isOptionalCol(table.name, col) {
 						continue
 					}
 					return fmt.Errorf("%s row %d: %w", table.name, id, invalidField(table.name, col))
@@ -449,7 +486,7 @@ func (s *Store) RestoreBackup(ctx context.Context, b *Backup, connectedTokens ..
 	if err := retainStopTokens(ctx, tx, b.Data.Nodes, connectedTokens); err != nil {
 		return err
 	}
-	for _, name := range []string{"relays", "external_nodes", "external_subscriptions", "inbounds", "node_kernels", "node_latency_latest", "node_latency_history", "node_routes", "node_unlock_probes", "node_ddns_secrets", "traffic_hourly", "sub_pull_logs", "user_activity_logs", "user_access_logs", "nodes", "certificates", "users", "sub_templates", "settings"} {
+	for _, name := range []string{"relays", "external_nodes", "external_subscriptions", "inbounds", "node_kernels", "node_latency_latest", "node_latency_history", "node_routes", "node_unlock_probes", "node_ddns_secrets", "traffic_hourly", "sub_pull_logs", "user_activity_logs", "user_access_logs", "nodes", "certificates", "users", "policy_groups", "sub_templates", "settings"} {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM "+name); err != nil {
 			return err
 		}
@@ -471,6 +508,12 @@ func (s *Store) RestoreBackup(ctx context.Context, b *Backup, connectedTokens ..
 			if errors.As(err, &se) && se.Code()&0xff == sqlite3.SQLITE_CONSTRAINT {
 				return fmt.Errorf("%w: conflicting data in external_subscriptions", ErrInvalidBackup)
 			}
+			return err
+		}
+	}
+	if len(b.Data.PolicyGroups) > 0 {
+		pgRows := b.Data.PolicyGroups
+		if err := restoreRows(ctx, tx, backupTable{"policy_groups", policyGroupCols, &pgRows}); err != nil {
 			return err
 		}
 	}
@@ -534,7 +577,16 @@ func restoreRows(ctx context.Context, tx *sql.Tx, table backupTable) error {
 	args := make([]any, len(cols))
 	for _, row := range *table.rows {
 		for i, col := range cols {
-			args[i] = row[col]
+			v, exists := row[col]
+			if !exists {
+				switch col {
+				case "suspended_until":
+					v = int64(0)
+				case "extra_json":
+					v = "{}"
+				}
+			}
+			args[i] = v
 			if n, ok := args[i].(json.Number); ok {
 				args[i], _ = n.Int64()
 			}

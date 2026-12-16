@@ -282,3 +282,40 @@
     max-width: none;
   }
 }
+.unsavedBar {
+  position: sticky;
+  bottom: 14px;
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin-top: 12px;
+  padding: 10px 14px;
+  border: 1px solid color-mix(in oklch, var(--warning) 42%, var(--border));
+  border-radius: 11px;
+  background: color-mix(in oklch, var(--card) 92%, transparent);
+  backdrop-filter: blur(10px);
+  box-shadow: var(--shadow-popover);
+}
+.unsavedBarText {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 560;
+  color: var(--foreground);
+}
+.unsavedDot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--warning);
+  flex: none;
+}
+.unsavedBarActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}

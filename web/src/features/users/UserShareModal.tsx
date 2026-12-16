@@ -18,6 +18,7 @@ export function UserShareModal({
   const url = settings.data && userSubscriptionURL(settings.data, user);
   return (
     <Dialog
+      size="lg"
       title={t("userDetails.shareTitle", { name: user.username })}
       onClose={onClose}
     >

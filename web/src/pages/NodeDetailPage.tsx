@@ -1,6 +1,6 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Boxes, Network, Radar, Route, SlidersHorizontal } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Link,
@@ -10,7 +10,14 @@ import {
   useSearchParams,
 } from "react-router-dom";
 import { toast } from "sonner";
-import { type Node, type Settings, api, client, useResource } from "../api";
+import {
+  type Node,
+  type Settings,
+  api,
+  bytes,
+  client,
+  useResource,
+} from "../api";
 import { NodeForm } from "../components/NodeForm";
 import { ConfirmDialog, ErrorState } from "../components/common";
 import { Card, Dialog, Skeleton } from "../components/ui";
@@ -57,11 +64,13 @@ function HostTabs({
   active,
   inboundCount,
   kernels,
+  stuck,
 }: {
   node: Node;
   active: DetailTab;
   inboundCount: number;
   kernels?: KernelCapabilities[];
+  stuck: boolean;
 }) {
   const { t } = useTranslation();
   const [params] = useSearchParams();
@@ -92,26 +101,42 @@ function HostTabs({
       congestion?.toLowerCase() === "bbr" ? "BBR" : congestion || undefined,
   };
   return (
-    <nav
-      className="hostTabs hostDetailTabs"
-      aria-label={t("hostDetail.sections")}
-    >
-      {tabs.map(([tab, Icon]) => (
-        <Link
-          key={tab}
-          id={`detail-tab-${tab}`}
-          to={tabLink(params, tab)}
-          preventScrollReset
-          aria-current={active === tab ? "page" : undefined}
-        >
-          <Icon size={16} aria-hidden="true" />
-          {t(`hostDetail.tabs.${tab}`)}
-          {badges[tab] != null && (
-            <span className="detailTabBadge">{badges[tab]}</span>
+    <div className={`hostDetailTabsBar${stuck ? " isStuck" : ""}`}>
+      {stuck && (
+        <div className="detailStickyIdentity" title={node.host || node.name}>
+          <span
+            className={node.online ? "statusDot isOnline" : "statusDot"}
+            aria-hidden="true"
+          />
+          <strong>{node.name}</strong>
+          {node.online && (
+            <small className="tabular-nums">
+              ↑{bytes(node.up_rate ?? 0)}/s · ↓{bytes(node.down_rate ?? 0)}/s
+            </small>
           )}
-        </Link>
-      ))}
-    </nav>
+        </div>
+      )}
+      <nav
+        className="hostTabs hostDetailTabs"
+        aria-label={t("hostDetail.sections")}
+      >
+        {tabs.map(([tab, Icon]) => (
+          <Link
+            key={tab}
+            id={`detail-tab-${tab}`}
+            to={tabLink(params, tab)}
+            preventScrollReset
+            aria-current={active === tab ? "page" : undefined}
+          >
+            <Icon size={16} aria-hidden="true" />
+            {t(`hostDetail.tabs.${tab}`)}
+            {badges[tab] != null && (
+              <span className="detailTabBadge">{badges[tab]}</span>
+            )}
+          </Link>
+        ))}
+      </nav>
+    </div>
   );
 }
 
@@ -131,7 +156,20 @@ function Detail({ id }: { id: number }) {
   const settings = useResource<Settings>("settings");
   const list = useResource<Inbound[]>(`${path}/inbounds`);
   const [modal, open] = useState<HostAction | null>(null);
+  const summaryRef = useRef<HTMLDivElement>(null);
+  const [summaryOut, setSummaryOut] = useState(false);
   const n = node.data;
+  useEffect(() => {
+    if (!n?.id) return;
+    const el = summaryRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const obs = new IntersectionObserver(
+      ([entry]) => setSummaryOut(!entry.isIntersecting),
+      { threshold: 0 },
+    );
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [n?.id]);
   async function saved(updated: Node) {
     await updateNodeCaches(updated, () => updated);
     void client.invalidateQueries({ queryKey: ["dashboard"] });
@@ -198,34 +236,40 @@ function Detail({ id }: { id: number }) {
         <Skeleton />
       ) : (
         <>
-          <Card className="hostDetailSummary">
-            <HostDetailHeader
-              node={n}
-              targetsReady={!!settings.data}
-              onAction={open}
-            />
-            <HostDetailTelemetry node={n} inboundCount={inboundCount} />
-            {settings.data ? (
-              <HostLatencyStrip
+          <div ref={summaryRef}>
+            <Card className="hostDetailSummary">
+              <HostDetailHeader
                 node={n}
-                targets={settings.data.latency_targets ?? []}
-                onConfigure={() => open("targets")}
+                targetsReady={!!settings.data}
+                onAction={open}
               />
-            ) : (
-              <div className="detailLatencyFallback">
-                {settings.error ? (
-                  <ErrorState error={settings.error} retry={settings.refetch} />
-                ) : (
-                  <Skeleton />
-                )}
-              </div>
-            )}
-          </Card>
+              <HostDetailTelemetry node={n} inboundCount={inboundCount} />
+              {settings.data ? (
+                <HostLatencyStrip
+                  node={n}
+                  targets={settings.data.latency_targets ?? []}
+                  onConfigure={() => open("targets")}
+                />
+              ) : (
+                <div className="detailLatencyFallback">
+                  {settings.error ? (
+                    <ErrorState
+                      error={settings.error}
+                      retry={settings.refetch}
+                    />
+                  ) : (
+                    <Skeleton />
+                  )}
+                </div>
+              )}
+            </Card>
+          </div>
           <HostTabs
             node={n}
             active={active}
             inboundCount={inboundCount}
             kernels={caps.data}
+            stuck={summaryOut}
           />
           <section
             className="detailWorkspace"

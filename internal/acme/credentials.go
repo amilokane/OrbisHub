@@ -12,10 +12,13 @@ import (
 // Both the form's environment-style names and the older API names refer to
 // the same credentials. Normalize before merging so that either can rotate one key.
 var dnsAliases = map[string]string{
-	"CF_DNS_API_TOKEN":    "api_token",
-	"ALICLOUD_ACCESS_KEY": "access_key_id",
-	"ALICLOUD_SECRET_KEY": "access_key_secret",
-	"DNSPOD_API_KEY":      "login_token",
+	"CF_DNS_API_TOKEN":       "api_token",
+	"ALICLOUD_ACCESS_KEY":    "access_key_id",
+	"ALICLOUD_SECRET_KEY":    "access_key_secret",
+	"DNSPOD_API_KEY":         "login_token",
+	"PORKBUN_API_KEY":        "api_key",
+	"PORKBUN_SECRET_API_KEY": "secret_api_key",
+	"DESEC_TOKEN":            "api_token",
 }
 
 func credentialMap(input map[string]string) map[string]string {
@@ -76,6 +79,10 @@ func MergeDNSConfig(old model.Certificate, next *model.Certificate, patch map[st
 			required = []string{"api_token"}
 		case "dnspod":
 			required = []string{"login_token"}
+		case "porkbun":
+			required = []string{"api_key", "secret_api_key"}
+		case "desec":
+			required = []string{"api_token"}
 		default:
 			return errors.New("unsupported DNS provider or ACME challenge")
 		}

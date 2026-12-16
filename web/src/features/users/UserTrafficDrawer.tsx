@@ -1,3 +1,4 @@
+import { useMutation } from "@tanstack/react-query";
 import {
   Activity,
   CalendarPlus,
@@ -5,12 +6,23 @@ import {
   History,
   Pencil,
   ScrollText,
+  ShieldCheck,
+  Wifi,
 } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { type TrafficSummary, bytes, useResource } from "../../api";
+import { toast } from "sonner";
+import {
+  type TrafficSummary,
+  type UserOnlineIPsResponse,
+  api,
+  bytes,
+  client,
+  useResource,
+} from "../../api";
 import { ErrorState, TrafficBar } from "../../components/common";
-import { Button, Dialog, Skeleton } from "../../components/ui";
+import { Badge, Button, Dialog, Skeleton } from "../../components/ui";
+import { relativeTime } from "../../relativeTime";
 import {
   ChartPlaceholder,
   LegendDot,
@@ -18,8 +30,10 @@ import {
   directions,
 } from "../dashboard/ChartFrame";
 import { ProtocolBreakdown, TrafficTrend } from "../dashboard/TrafficCharts";
+import { status } from "../subscription";
 import type { UserActionsProps } from "./UserActions";
 import { Expiry, UserStatus } from "./UserViews";
+import { invalidateUserData } from "./userOperations";
 import "../dashboard/charts.css";
 import "./user-details.css";
 
@@ -121,13 +135,31 @@ export function UserTrafficDrawer({
 > & {
   onClose: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [range, setRange] = useState<(typeof periods)[number]>("24h");
   const traffic = useResource<TrafficSummary>(
     `traffic/summary?range=${range}&user_id=${user.id}`,
   );
+  const onlineIPs = useResource<UserOnlineIPsResponse>(
+    `users/${user.id}/online-ips`,
+    { refetchInterval: 10000 },
+  );
+  const unsuspend = useMutation({
+    mutationFn: () => api(`users/${user.id}/unsuspend`, "POST"),
+    onSuccess: async () => {
+      await Promise.all([
+        invalidateUserData(),
+        client.invalidateQueries({ queryKey: [`users/${user.id}/online-ips`] }),
+      ]);
+      toast.success(t("usersUI.ipGuard.unsuspended"));
+    },
+    onError: (e) => toast.error(e.message),
+  });
+  const isSuspended = status(user) === "suspended";
   return (
     <Dialog
+      variant="drawer"
+      size="lg"
       title={t("userDetails.trafficTitle", { name: user.username })}
       onClose={onClose}
     >
@@ -163,6 +195,16 @@ export function UserTrafficDrawer({
             </div>
           </dl>
           <div className="row wrap userTrafficQuickActions">
+            {isSuspended && (
+              <Button
+                className="primary sm"
+                disabled={busy || unsuspend.isPending}
+                onClick={() => unsuspend.mutate()}
+              >
+                <ShieldCheck size={14} aria-hidden="true" />
+                {t("usersUI.ipGuard.unsuspend")}
+              </Button>
+            )}
             <Button
               className="sm"
               disabled={busy}
@@ -193,6 +235,47 @@ export function UserTrafficDrawer({
             </Button>
           </div>
         </div>
+        {onlineIPs.data && (
+          <section className="userOnlineIpsSection">
+            <div className="row spread">
+              <h3>
+                <Wifi size={14} aria-hidden="true" />{" "}
+                {t("usersUI.ipGuard.onlineListTitle")}
+              </h3>
+              <Badge
+                className={
+                  onlineIPs.data.max_online_ips > 0 &&
+                  onlineIPs.data.online_ips.length >
+                    onlineIPs.data.max_online_ips
+                    ? "danger"
+                    : "info"
+                }
+              >
+                {onlineIPs.data.online_ips.length}
+                {onlineIPs.data.max_online_ips > 0
+                  ? ` / ${onlineIPs.data.max_online_ips}`
+                  : ""}
+              </Badge>
+            </div>
+            {onlineIPs.data.online_ips.length > 0 ? (
+              <ul className="userOnlineIpsList">
+                {onlineIPs.data.online_ips.map((entry) => (
+                  <li key={entry.key}>
+                    <code className="font-mono">{entry.key}</code>
+                    <span className="muted">{entry.node_name}</span>
+                    <small className="muted">
+                      {relativeTime(entry.last_seen * 1000, i18n.language)}
+                    </small>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <small className="muted">
+                {t("usersUI.ipGuard.noActiveIps")}
+              </small>
+            )}
+          </section>
+        )}
         <fieldset className="segmented" aria-label={t("dashboard.range")}>
           {periods.map((period) => (
             <button

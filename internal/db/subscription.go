@@ -29,7 +29,7 @@ func (s *Store) SubscriptionInbounds() ([]model.Inbound, error) {
 }
 
 func (s *Store) SubscriptionRelays() ([]model.Relay, error) {
-	return s.listRelays("WHERE enabled AND mode='client_chain'")
+	return s.listRelays("WHERE enabled AND mode IN ('client_chain','port_forward')")
 }
 
 func (s *Store) SubscriptionExternalNodes(p model.AccessPolicy) ([]model.ExternalNode, error) {

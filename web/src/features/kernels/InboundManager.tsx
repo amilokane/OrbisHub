@@ -330,7 +330,12 @@ export function InboundManager({
       {modal &&
         modal.action !== "deleteInbound" &&
         modal.action !== "blueprint" && (
-          <Dialog title={t(modal.action)} onClose={dismiss}>
+          <Dialog
+            variant={modal.action === "management.share" ? "modal" : "drawer"}
+            size={modal.action === "management.share" ? "md" : "lg"}
+            title={t(modal.action)}
+            onClose={dismiss}
+          >
             {modal.action === "management.share" ? (
               <div className="stack inboundShare">
                 <div className="row wrap">

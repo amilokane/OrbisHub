@@ -30,50 +30,165 @@ import {
   Label,
   Select,
   Skeleton,
+  Switch,
 } from "../../components/ui";
 import { type KernelCapabilities, displayJSON } from "./types";
 import "./kernels.css";
+
+interface KernelPreviewResponse {
+  kernel_type: string;
+  config: string;
+  config_hash: string;
+  synced_hash?: string;
+  sync_status?: "synced" | "drifted" | "not_synced";
+  redacted?: string;
+}
+
+function classifyLogLine(line: string): "error" | "warn" | "info" {
+  const lower = line.toLowerCase();
+  if (
+    lower.includes("error") ||
+    lower.includes("fatal") ||
+    lower.includes("panic") ||
+    lower.includes("failed")
+  )
+    return "error";
+  if (lower.includes("warn")) return "warn";
+  return "info";
+}
+
 function Preview({ path }: { path: string }) {
-  const q = useResource<{
-    kernel_type: string;
-    config: string;
-    config_hash: string;
-  }>(`${path}/preview`);
+  const { t } = useTranslation();
+  const [redact, setRedact] = useState(true);
+  const q = useResource<KernelPreviewResponse>(
+    `${path}/preview?redact=${redact ? "1" : "0"}`,
+  );
   if (q.error) return <ErrorState error={q.error} retry={q.refetch} />;
   if (!q.data) return <Skeleton />;
   const text = displayJSON(q.data.config);
+  const inSync = q.data.sync_status === "synced";
+  const hasSynced =
+    q.data.sync_status === "synced" || q.data.sync_status === "drifted";
   return (
-    <div className="stack">
-      <code>{q.data.config_hash}</code>
-      <pre>{text}</pre>
-      <CopyButton value={text} />
+    <div className="kernelDrawerStack">
+      <div className="kernelDrawerToolbar">
+        <div className="row wrap">
+          <Badge className={inSync ? "success" : hasSynced ? "warning" : ""}>
+            {t(
+              inSync
+                ? "hostDetail.kernel.inSync"
+                : hasSynced
+                  ? "hostDetail.kernel.drifted"
+                  : "hostDetail.kernel.notSynced",
+            )}
+          </Badge>
+          <code className="kernelDrawerHash" title={q.data.config_hash}>
+            {q.data.config_hash.slice(0, 12)}
+          </code>
+        </div>
+        <div className="row wrap">
+          <Label className="kernelRedactToggle">
+            <Switch
+              checked={redact}
+              onChange={(e) => setRedact(e.target.checked)}
+            />
+            <span>{t("hostDetail.kernel.redactSecrets")}</span>
+          </Label>
+          <CopyButton value={text} className="sm" />
+        </div>
+      </div>
+      <pre className="kernelCodeBlock">{text}</pre>
     </div>
   );
 }
+
 function Logs({ path }: { path: string }) {
   const { t } = useTranslation();
-  const [lines, set] = useState("100");
-  const q = useResource<{ lines: string[] }>(`${path}/logs?lines=${lines}`);
+  const [lines, setLines] = useState("200");
+  const [filter, setFilter] = useState("");
+  const [level, setLevel] = useState<"all" | "error" | "warn">("all");
+  const [autoRefresh, setAutoRefresh] = useState(false);
+  const q = useResource<{ lines: string[] }>(`${path}/logs?lines=${lines}`, {
+    refetchInterval: autoRefresh ? 3000 : undefined,
+  });
+  const rawLines = q.data?.lines ?? [];
+  const query = filter.trim().toLowerCase();
+  const filtered = rawLines.filter((line) => {
+    const kind = classifyLogLine(line);
+    if (level === "error" && kind !== "error") return false;
+    if (level === "warn" && kind !== "error" && kind !== "warn") return false;
+    if (query && !line.toLowerCase().includes(query)) return false;
+    return true;
+  });
   return (
-    <div className="stack">
-      <div className="row">
-        <Label>
-          {t("lines")}
-          <Select value={lines} onChange={(e) => set(e.target.value)}>
-            <option>100</option>
-            <option>300</option>
+    <div className="kernelDrawerStack">
+      <div className="kernelDrawerToolbar">
+        <div className="row wrap">
+          <Select
+            aria-label={t("lines")}
+            value={lines}
+            onChange={(e) => setLines(e.target.value)}
+          >
+            <option value="100">100</option>
+            <option value="200">200</option>
+            <option value="500">500</option>
           </Select>
-        </Label>
-        <Button disabled={q.isFetching} onClick={() => q.refetch()}>
-          {t("refresh")}
-        </Button>
+          <Select
+            aria-label={t("hostDetail.kernel.logLevel")}
+            value={level}
+            onChange={(e) =>
+              setLevel(e.target.value as "all" | "error" | "warn")
+            }
+          >
+            <option value="all">{t("hostsUI.all")}</option>
+            <option value="warn">WARN+</option>
+            <option value="error">ERROR</option>
+          </Select>
+          <Input
+            type="search"
+            className="kernelLogSearch"
+            aria-label={t("hostDetail.kernel.filterLogs")}
+            placeholder={t("hostDetail.kernel.filterLogs")}
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+          />
+        </div>
+        <div className="row wrap">
+          <Label className="kernelRedactToggle">
+            <Switch
+              checked={autoRefresh}
+              onChange={(e) => setAutoRefresh(e.target.checked)}
+            />
+            <span>{t("hostDetail.kernel.autoRefresh")}</span>
+          </Label>
+          <Button
+            className="sm"
+            disabled={q.isFetching}
+            onClick={() => q.refetch()}
+          >
+            <RefreshCw size={13} aria-hidden="true" />
+            {t("refresh")}
+          </Button>
+          <CopyButton value={filtered.join("\n")} className="sm" />
+        </div>
       </div>
       {q.error ? (
         <ErrorState error={q.error} retry={q.refetch} />
       ) : q.data ? (
-        <pre className="terminal">
-          {q.data.lines?.join("\n") || t("noLogs")}
-        </pre>
+        <div className="terminal kernelLogViewer">
+          {filtered.length ? (
+            filtered.map((line, index) => (
+              <div
+                key={`${index}-${line.slice(0, 24)}`}
+                className={`kernelLogLine is-${classifyLogLine(line)}`}
+              >
+                {line}
+              </div>
+            ))
+          ) : (
+            <div className="kernelLogEmpty">{t("noLogs")}</div>
+          )}
+        </div>
       ) : (
         <Skeleton />
       )}
@@ -249,6 +364,8 @@ export function KernelCard({
       </footer>
       {modal && (
         <Dialog
+          variant={modal === "install" ? "modal" : "drawer"}
+          size={modal === "install" ? "md" : "lg"}
           title={`${cap.name} · ${modal === "install" ? installLabel : t(modal)}`}
           onClose={() => {
             if (!mutation.isPending) open(null);

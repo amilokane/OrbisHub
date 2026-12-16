@@ -8,7 +8,8 @@ import { z } from "zod";
 import { type Settings, api, client } from "../../api";
 import { followPublicMount } from "../../appPath";
 import { themes } from "../../components/Controls";
-import { Button, Card, Input } from "../../components/ui";
+import { UnsavedBar } from "../../components/common";
+import { Card, Input, Select, Switch } from "../../components/ui";
 
 const reserved = new Set(
   "api ws assets install healthz login nodes hosts inbounds certificates users templates settings .well-known".split(
@@ -50,6 +51,10 @@ const schema = z.object({
   }),
   default_theme: z.enum(themes),
   traffic_retention_days: z.number().int().nonnegative().safe(),
+  sub_auto_region_groups: z.boolean(),
+  unlock_probe_schedule_hours: z.number().int().min(0).max(168),
+  portal_allow_token_reset: z.boolean(),
+  portal_announcement: z.string().max(2000),
 });
 const fields = [
   "hub_public_url",
@@ -57,6 +62,10 @@ const fields = [
   "github_proxy",
   "default_theme",
   "traffic_retention_days",
+  "sub_auto_region_groups",
+  "unlock_probe_schedule_hours",
+  "portal_allow_token_reset",
+  "portal_announcement",
 ] as const;
 const themeIcons = { system: Monitor, light: Sun, dark: Moon };
 function values(settings: Settings) {
@@ -67,6 +76,10 @@ function values(settings: Settings) {
     default_theme:
       themes.find((theme) => theme === settings.default_theme) ?? "system",
     traffic_retention_days: settings.traffic_retention_days,
+    sub_auto_region_groups: Boolean(settings.sub_auto_region_groups),
+    unlock_probe_schedule_hours: settings.unlock_probe_schedule_hours ?? 0,
+    portal_allow_token_reset: Boolean(settings.portal_allow_token_reset),
+    portal_announcement: settings.portal_announcement ?? "",
   };
 }
 
@@ -155,6 +168,41 @@ export function GeneralSettingsTab({
                       );
                     })}
                   </div>
+                ) : field === "sub_auto_region_groups" ||
+                  field === "portal_allow_token_reset" ? (
+                  <Switch
+                    id={field}
+                    aria-describedby={`${field}-hint`}
+                    {...register(field)}
+                  />
+                ) : field === "unlock_probe_schedule_hours" ? (
+                  <Select
+                    id={field}
+                    aria-describedby={`${field}-hint`}
+                    {...register(field, { valueAsNumber: true })}
+                  >
+                    <option value={0}>
+                      {t("settingsUI.unlockSchedule.off")}
+                    </option>
+                    <option value={6}>
+                      {t("settingsUI.unlockSchedule.h6")}
+                    </option>
+                    <option value={12}>
+                      {t("settingsUI.unlockSchedule.h12")}
+                    </option>
+                    <option value={24}>
+                      {t("settingsUI.unlockSchedule.h24")}
+                    </option>
+                  </Select>
+                ) : field === "portal_announcement" ? (
+                  <textarea
+                    id={field}
+                    rows={3}
+                    maxLength={2000}
+                    placeholder={t("settingsUI.examples.portal_announcement")}
+                    aria-describedby={`${field}-hint`}
+                    {...register(field)}
+                  />
                 ) : (
                   <Input
                     id={field}
@@ -188,24 +236,11 @@ export function GeneralSettingsTab({
             </div>
           ))}
         </fieldset>
-        <footer className="settingsActions">
-          {isDirty && (
-            <Button
-              className="ghost"
-              disabled={isSubmitting}
-              onClick={() => reset(values(settings))}
-            >
-              {t("settingsUI.discard")}
-            </Button>
-          )}
-          <Button
-            type="submit"
-            className={isDirty ? "primary" : "subtle"}
-            disabled={!isDirty || isSubmitting}
-          >
-            {t("save")}
-          </Button>
-        </footer>
+        <UnsavedBar
+          dirty={isDirty}
+          busy={isSubmitting}
+          onDiscard={() => reset(values(settings))}
+        />
       </form>
     </Card>
   );

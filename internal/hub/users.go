@@ -21,7 +21,16 @@ import (
 )
 
 func (s *Server) userRoutes(a chi.Router) {
-	a.Get("/api/users", func(w http.ResponseWriter, r *http.Request) { v, e := s.store.ListUsers(); result(w, v, e) })
+	a.Get("/api/users", func(w http.ResponseWriter, r *http.Request) {
+		v, e := s.store.ListUsers()
+		if e == nil && s.ipGuard != nil {
+			counts := s.ipGuard.counts(time.Now().Unix())
+			for i := range v {
+				v[i].OnlineIPs = counts[v[i].ID]
+			}
+		}
+		result(w, v, e)
+	})
 	a.Post("/api/users", s.user)
 	a.Post("/api/users/batch", s.batchUsers)
 	a.Get("/api/users/logs/activity", s.listUserActivityLogs)
@@ -31,6 +40,8 @@ func (s *Server) userRoutes(a chi.Router) {
 	a.Get("/api/users/{id}", s.user)
 	a.Put("/api/users/{id}", s.user)
 	a.Delete("/api/users/{id}", s.user)
+	a.Get("/api/users/{id}/online-ips", s.userOnlineIPs)
+	a.Post("/api/users/{id}/unsuspend", s.unsuspendUser)
 	a.Post("/api/users/{id}/reset-token", s.user)
 	a.Post("/api/users/{id}/reset-credentials", s.user)
 	a.Post("/api/users/{id}/reset-traffic", s.user)
@@ -101,6 +112,9 @@ func (s *Server) user(w http.ResponseWriter, r *http.Request) {
 	code := 200
 	switch {
 	case r.Method == "GET":
+		if s.ipGuard != nil {
+			u.OnlineIPs = len(s.ipGuard.listForUser(u.ID, time.Now().Unix()))
+		}
 		reply(w, 200, u)
 		return
 	case r.Method == "DELETE":
@@ -152,6 +166,27 @@ func (s *Server) user(w http.ResponseWriter, r *http.Request) {
 		}
 		if u.ID == 0 {
 			u.UUID, u.Password = req.UUID, req.Password
+			if req.PolicyGroupID != nil && *req.PolicyGroupID > 0 {
+				pg, err := s.store.GetPolicyGroup(*req.PolicyGroupID)
+				if err != nil {
+					fail(w, http.StatusBadRequest, "policy group not found")
+					return
+				}
+				if req.TrafficLimit == nil {
+					u.TrafficLimit = pg.TrafficLimit
+				}
+				if req.ResetDay == nil {
+					u.ResetDay = pg.ResetDay
+				}
+				if req.Policy == nil {
+					u.Policy = pg.Policy
+				}
+			}
+		} else if req.PolicyGroupID != nil && *req.PolicyGroupID > 0 {
+			if _, err := s.store.GetPolicyGroup(*req.PolicyGroupID); err != nil {
+				fail(w, http.StatusBadRequest, "policy group not found")
+				return
+			}
 		}
 		req.Apply(&u)
 		if strings.HasPrefix(u.Username, "@orbishub-relay:") && (u.ID == 0 || u.Username != old.Username) {
@@ -205,7 +240,31 @@ func validPolicyMode(mode string) bool {
 }
 
 func validAccessPolicy(p model.AccessPolicy) bool {
-	return validPolicyMode(p.Mode) && model.ValidExternalMode(p.ExternalMode)
+	if !validPolicyMode(p.Mode) || !model.ValidExternalMode(p.ExternalMode) {
+		return false
+	}
+	if p.MaxOnlineIPs < 0 || p.MaxOnlineIPs > 1000 {
+		return false
+	}
+	switch p.IPBurstAction {
+	case "", "alert_only", "temp_suspend":
+	default:
+		return false
+	}
+	if p.IPBurstMinutes < 0 || p.IPBurstMinutes > 1440 {
+		return false
+	}
+	for fmtKey, tplID := range p.TemplateIDs {
+		switch fmtKey {
+		case "mihomo", "singbox", "egern", "surge", "loon":
+		default:
+			return false
+		}
+		if tplID < 0 {
+			return false
+		}
+	}
+	return true
 }
 
 type batchUsersRequest struct {

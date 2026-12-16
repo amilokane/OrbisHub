@@ -50,7 +50,8 @@
       "expiring": "Expiring (≤14d)",
       "disabled": "Disabled",
       "expired": "Expired",
-      "exhausted": "Over quota"
+      "exhausted": "Over quota",
+      "suspended": "Suspended"
     },
     "empty": "No users yet",
     "emptyHint": "Create a user to assign a subscription, set a quota, and grant node access.",
@@ -88,7 +89,9 @@
       "credentialsReset": "Connection credentials reset for {{name}}.",
       "copyUuid": "Copy UUID",
       "copyPassword": "Copy password",
-      "exclusions": "Exclusion rules (blocklist)"
+      "exclusions": "Exclusion rules (blocklist)",
+      "templateOverrides": "Per-Format Template Overrides",
+      "templateDefault": "Use system default template"
     },
     "actions": {
       "copy": "Copy subscription",
@@ -142,7 +145,8 @@
     },
     "tabs": {
       "list": "Users",
-      "logs": "User logs"
+      "logs": "User logs",
+      "groups": "Policy Groups"
     },
     "logs": {
       "activityTab": "Activity & audit",
@@ -211,6 +215,21 @@
       "loadMore": "Load more",
       "exported": "User logs exported",
       "viewFullLogs": "Full user logs"
+    },
+    "ipGuard": {
+      "title": "Concurrent IP Guard",
+      "hint": "5-minute sliding window (IPv6 grouped by /64, managed host IPs excluded automatically). Set 0 for unlimited.",
+      "limitBadge": "Max {{count}} IPs",
+      "maxOnlineIps": "Max Concurrent Source IPs",
+      "action": "Burst Action",
+      "alertOnly": "Alert & Log Only",
+      "tempSuspend": "Temporary Suspend (keep sub token)",
+      "suspendMinutes": "Suspend Duration",
+      "onlineCountHint": "Active source IPs in last 5 minutes",
+      "onlineListTitle": "Active Source IPs (5m Window)",
+      "noActiveIps": "No active source IPs observed recently.",
+      "unsuspend": "Lift Suspension",
+      "unsuspended": "User suspension lifted and access re-synced"
     }
   },
   "hostAccess": {
@@ -358,7 +377,19 @@
     "enable": "Enable route “{{name}}”",
     "defaultTransport": "default transport",
     "tagHint": "Separate multiple tags with commas",
-    "changeError": "Could not update the relay route. {{reason}}"
+    "changeError": "Could not update the relay route. {{reason}}",
+    "port_forward": "L4 Port Forward",
+    "portForwardHint": "Listen on an independent port on the entry host and forward TCP/UDP directly to the exit host without client chaining.",
+    "listenPort": "Entry Listen Port",
+    "backupExits": "Backup Exits (HA Failover)",
+    "addBackupExit": "Add Backup Exit",
+    "failoverStrategy": "Failover Strategy",
+    "strategyFailover": "Automatic Primary / Backup Failover",
+    "strategyUrlTest": "Lowest Latency (URL-Test)",
+    "backupBadge": "+{{count}} backup",
+    "probe": "Probe",
+    "probeOk": "Reachable: {{ms}} ms ({{loss}}% loss)",
+    "probeFailed": "Relay exit unreachable"
   },
   "errorBoundary": {
     "title": "Something went wrong",
@@ -455,7 +486,9 @@
       "quota_alert": "Traffic quota & exhaustion",
       "expiry_alert": "7-day expiry reminders",
       "ddns_alert": "DDNS IP changes & errors",
-      "cert_alert": "Certificate auto-renewal failures"
+      "cert_alert": "Certificate auto-renewal failures",
+      "ip_burst_alert": "User Concurrent IP Guard",
+      "unlock_alert": "Streaming / AI Unlock Degraded"
     },
     "ruleHints": {
       "host_offline": "Alerts after 30s agent disconnect and sends downtime duration on reconnect.",
@@ -463,7 +496,9 @@
       "quota_alert": "Sends progress cards at warning threshold and 100% exhaustion.",
       "expiry_alert": "Daily reminders within 7 days of host, user, or TLS certificate expiry.",
       "ddns_alert": "Reports dynamic public IP updates or DNS provider sync errors.",
-      "cert_alert": "Alerts with error details when automatic ACME renewal fails."
+      "cert_alert": "Alerts with error details when automatic ACME renewal fails.",
+      "ip_burst_alert": "Notify or temporarily suspend when a user exceeds their 5-minute concurrent source IP threshold.",
+      "unlock_alert": "Notify when a scheduled unlock check detects previously unlocked services became restricted."
     },
     "thresholds": {
       "cooldown_minutes": "Cooldown",
@@ -497,7 +532,9 @@
       "ddns_change": "DDNS updated",
       "ddns_error": "DDNS error",
       "cert_renew_failed": "Cert renew failed",
-      "test": "Test message"
+      "test": "Test message",
+      "ip_burst_alert": "Concurrent IP Burst",
+      "unlock_alert": "Unlock Degraded"
     },
     "sent": "Sent",
     "failed": "Failed",
@@ -509,6 +546,21 @@
       "showSource": "Source",
       "hideSource": "Bubble",
       "error": "Could not load previews: {{detail}}"
+    },
+    "botCommands": "Enable Interactive Bot Commands (ChatOps)",
+    "botCommandsDesc": "Strictly accepts commands only from the configured Chat ID: /status, /nodes, /user, /reset, /backup.",
+    "channels": {
+      "title": "Extra Alert Channels (Webhook / Bark)",
+      "desc": "All enabled alert events are fanned out to active channels with SSRF-safe public URL validation.",
+      "webhookDesc": "POST JSON alert payloads to an HTTPS endpoint with optional HMAC-SHA256 signature.",
+      "webhookSecret": "Signing Secret (X-OrbisHub-Signature)",
+      "testWebhook": "Test Webhook",
+      "barkDesc": "Send push notifications to iOS devices via Bark.",
+      "barkServer": "Bark Server URL",
+      "barkKey": "Device Key",
+      "barkGroup": "Push Group",
+      "testBark": "Test Bark",
+      "tested": "Test notification delivered"
     }
   },
   "backupSettings": {
@@ -542,7 +594,42 @@
       "sub_templates": "Subscription templates",
       "external_nodes": "External nodes",
       "relays": "Relays",
-      "external_subscriptions": "External subscriptions"
+      "external_subscriptions": "External subscriptions",
+      "policy_groups": "Policy Groups"
+    },
+    "exportPassphrasePlaceholder": "Optional encryption passphrase",
+    "passphraseRequired": "Enter the decryption passphrase for this encrypted backup",
+    "encryptedPreviewTitle": "Encrypted Backup (AES-256-GCM)",
+    "restorePassphrase": "Decryption Passphrase",
+    "restorePassphrasePlaceholder": "Enter the passphrase used during export",
+    "schedule": {
+      "title": "Scheduled Auto-Backup & Offsite Delivery",
+      "desc": "Keep rolling local snapshots and optionally deliver encrypted backups to Telegram or WebDAV.",
+      "enable": "Enable scheduled backup",
+      "runNow": "Backup Now",
+      "runSuccess": "Backup completed: {{file}} (delivered: {{targets}})",
+      "lastRun": "Last run: {{time}}",
+      "statusOk": "OK",
+      "statusFailed": "Failed",
+      "interval": "Schedule Interval",
+      "daily": "Daily",
+      "weekly": "Weekly",
+      "retention": "Local Retention Count",
+      "passphrase": "Encryption Passphrase",
+      "encrypted": "Encrypted",
+      "passphraseKeep": "Leave blank to keep existing secret",
+      "targetLocal": "Local Snapshots",
+      "targetTelegram": "Send to Telegram",
+      "targetWebdav": "Upload to WebDAV",
+      "webdavUrl": "WebDAV Directory URL",
+      "webdavUser": "WebDAV Username",
+      "webdavPass": "WebDAV Password"
+    },
+    "snapshots": {
+      "title": "Local Backup Snapshots",
+      "desc": "Recent snapshots stored in the Hub data directory under backups/.",
+      "download": "Download",
+      "empty": "No local snapshots yet. Click Backup Now above to create one."
     }
   },
   "console": "Operations console",
@@ -584,7 +671,11 @@
     "lines": "{{count}} lines",
     "setDefault": "Set default",
     "clone": "Clone template",
-    "copySuffix": "Copy"
+    "copySuffix": "Copy",
+    "livePreview": "Live Render Preview",
+    "previewEndpoints": "{{count}} endpoints",
+    "previewUser": "Preview user",
+    "previewAutoUser": "Auto (first active user)"
   },
   "workspace": "Workspace",
   "platform": "Infrastructure",
@@ -622,18 +713,29 @@
       "sub_path": "The path prefix in subscription URLs. Share updated links with users after changing it.",
       "github_proxy": "HTTPS base URL for GitHub release downloads. Leave blank for a direct connection.",
       "default_theme": "The console uses this theme until you choose one in this browser.",
-      "traffic_retention_days": "Number of days to keep traffic history. Set to 0 to keep it indefinitely."
+      "traffic_retention_days": "Number of days to keep traffic history. Set to 0 to keep it indefinitely.",
+      "sub_auto_region_groups": "Automatically organize Mihomo and sing-box subscriptions into region proxy groups with URL-test fallback.",
+      "unlock_probe_schedule_hours": "Periodically re-probe online hosts that support unlock checks and alert when streaming/AI unlock degrades.",
+      "portal_allow_token_reset": "Allow users to rotate their own subscription link from the self-service portal without changing UUID/password.",
+      "portal_announcement": "Optional announcement banner displayed at the top of the public subscription portal."
     },
     "examples": {
       "hub_public_url": "https://hub.example.com",
-      "github_proxy": "https://proxy.example.com"
+      "github_proxy": "https://proxy.example.com",
+      "portal_announcement": "e.g., Scheduled maintenance window or recommended client versions…"
     },
     "probeLibrary": "Probe configuration",
     "currentAdmin": "Signed-in administrator",
     "created": "Account created on {{date}}",
     "passwordHint": "Enter your current password and choose a new one with at least 8 characters.",
     "unsaved": "Unsaved changes",
-    "discardPrompt": "Discard your unsaved changes and switch tabs?"
+    "discardPrompt": "Discard your unsaved changes and switch tabs?",
+    "unlockSchedule": {
+      "off": "Disabled",
+      "h6": "Every 6 hours",
+      "h12": "Every 12 hours",
+      "h24": "Every 24 hours"
+    }
   },
   "planned": "Planned module",
   "certificatesDesc": "Centralized certificate inventory, renewal and expiry monitoring.",
@@ -777,7 +879,14 @@
       "customVersion": "Custom version…",
       "customVersionInput": "Enter version tag (e.g. v1.12.0 or v25.3.6)",
       "loadingVersions": "Loading releases from GitHub…",
-      "versionsUnavailable": "Could not load releases ({{detail}}). Choose latest or enter a custom version."
+      "versionsUnavailable": "Could not load releases ({{detail}}). Choose latest or enter a custom version.",
+      "inSync": "In Sync",
+      "drifted": "Drifted",
+      "notSynced": "Not Synced",
+      "redactSecrets": "Redact Secrets",
+      "logLevel": "Log level",
+      "filterLogs": "Filter logs…",
+      "autoRefresh": "Auto-refresh"
     },
     "routing": {
       "blockBtHint": "Block BitTorrent traffic on this host’s inbounds.",
@@ -1105,7 +1214,8 @@
     "inactiveReasons": {
       "disabled": "This account is disabled. Node delivery and downloads are paused — contact your administrator to restore access.",
       "expired": "This subscription has expired. Node delivery and downloads are paused — contact your administrator to renew it.",
-      "exhausted": "Your traffic allowance is exhausted. Node delivery and downloads are paused — contact your administrator to add quota or reset usage."
+      "exhausted": "Your traffic allowance is exhausted. Node delivery and downloads are paused — contact your administrator to add quota or reset usage.",
+      "suspended": "Temporarily suspended due to concurrent IP burst protection. Access will automatically resume shortly."
     },
     "inactiveEndpointsTitle": "Nodes are unavailable for this subscription",
     "relayPlaceholderToken": "<your-relay-proxy-name>",
@@ -1130,7 +1240,13 @@
     "qrRocketHint": "Scan with the system camera or Shadowrocket to import directly.",
     "copyAllUris": "Copy all node URIs",
     "adminFallbackHint": "You’re signed in as an administrator. Return to the console to manage hosts and subscriptions.",
-    "backToConsole": "Back to console"
+    "backToConsole": "Back to console",
+    "announcement": "Announcement",
+    "dailyTraffic7d": "7-Day Daily Traffic",
+    "resetTokenButton": "Reset Subscription Link",
+    "resetTokenTitle": "Reset your subscription link?",
+    "resetTokenConfirm": "Your current subscription URL will stop working immediately and you will be redirected to the new portal URL.",
+    "tokenResetSuccess": "Subscription link rotated. Redirecting…"
   },
   "inactiveNotice": "Account {{status}}. Contact the subscription owner to restore access.",
   "subscribe": "Import into a client",
@@ -1803,7 +1919,11 @@
     "stepScan": "Scan the QR code with Authenticator or 1Password",
     "stepVerify": "Verify with your current password and 6-digit code",
     "stepBackup": "Store the 8 one-time emergency recovery codes safely",
-    "totpActiveTitle": "TOTP protection active"
+    "totpActiveTitle": "TOTP protection active",
+    "sessionsTitle": "Active Admin Sessions",
+    "sessionsDesc": "Immediately invalidate all previously issued admin JWTs while refreshing your current session token.",
+    "revokeSessions": "Revoke Other Sessions",
+    "sessionsRevoked": "All other sessions have been revoked"
   },
   "auditLogs": {
     "title": "Admin Audit Logs",
@@ -1943,5 +2063,32 @@
         "desc": "Certificate-free landing stack tailored for residential / relay exits."
       }
     }
+  },
+  "suspended": "Suspended",
+  "porkbun": "Porkbun DNS-01",
+  "desec": "deSEC DNS-01",
+  "PORKBUN_API_KEY": "Porkbun API Key",
+  "PORKBUN_SECRET_API_KEY": "Porkbun Secret API Key",
+  "DESEC_TOKEN": "deSEC API Token",
+  "egern": "Egern",
+  "surge": "Surge",
+  "loon": "Loon",
+  "sub_auto_region_groups": "Auto Region Proxy Groups",
+  "unlock_probe_schedule_hours": "Scheduled Unlock Probe",
+  "portal_allow_token_reset": "Allow Self-Service Token Reset",
+  "portal_announcement": "Portal Announcement",
+  "policyGroups": {
+    "subtitle": "Define reusable plan presets to auto-fill new users and push policy updates to all group members.",
+    "create": "New Policy Group",
+    "edit": "Edit Policy Group",
+    "empty": "No policy groups yet",
+    "emptyHint": "Create reusable presets for quotas, access rules, and IP guard policies.",
+    "namePlaceholder": "e.g. Premium Relay Plan",
+    "descPlaceholder": "Notes about this plan",
+    "members": "{{count}} members",
+    "syncMembers": "Sync to Members",
+    "applied": "Policy group synced to {{count}} members",
+    "assignLabel": "Policy Group",
+    "none": "None (Standalone)"
   }
 }

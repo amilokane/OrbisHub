@@ -26,7 +26,7 @@ var schema string
 //go:embed schema_v5.sql
 var schemaV5 string
 
-const SchemaVersion = 8
+const SchemaVersion = 9
 
 type Store struct {
 	DB      *sql.DB
@@ -195,6 +195,11 @@ func (s *Store) migrate() error {
 			return e
 		}
 	}
+	if v < 9 {
+		if e = migrateSchemaV9(tx); e != nil {
+			return e
+		}
+	}
 	if e = migrateLatencyEndpoints(tx); e != nil {
 		return e
 	}
@@ -229,9 +234,12 @@ func (s *Store) CreateAdmin(user, hash string) (model.Admin, error) {
 func scanAdmin(r *sql.Row) (a model.Admin, e error) {
 	var enabled int
 	var hashesJSON string
-	e = r.Scan(&a.ID, &a.Username, &a.PasswordHash, &a.TOTPSecret, &enabled, &hashesJSON, &a.TOTPLastStep, &a.CreatedAt)
+	e = r.Scan(&a.ID, &a.Username, &a.PasswordHash, &a.TOTPSecret, &enabled, &hashesJSON, &a.TOTPLastStep, &a.SessionVersion, &a.CreatedAt)
 	if e != nil {
 		return
+	}
+	if a.SessionVersion <= 0 {
+		a.SessionVersion = 1
 	}
 	a.TOTPEnabled = enabled != 0
 	a.TOTPRecoveryHashesRaw = hashesJSON
@@ -248,7 +256,7 @@ func cloneAdmin(a model.Admin) model.Admin {
 	return a
 }
 func (s *Store) AdminByUsername(u string) (model.Admin, error) {
-	return scanAdmin(s.Reader().QueryRow(`SELECT id,username,password_hash,totp_secret,totp_enabled,totp_recovery_hashes,totp_last_step,created_at FROM admins WHERE username=?`, u))
+	return scanAdmin(s.Reader().QueryRow(`SELECT id,username,password_hash,totp_secret,totp_enabled,totp_recovery_hashes,totp_last_step,session_version,created_at FROM admins WHERE username=?`, u))
 }
 func (s *Store) AdminByID(id int64) (model.Admin, error) {
 	s.adminMu.RLock()
@@ -257,7 +265,7 @@ func (s *Store) AdminByID(id int64) (model.Admin, error) {
 	if ok {
 		return cloneAdmin(cached), nil
 	}
-	a, e := scanAdmin(s.Reader().QueryRow(`SELECT id,username,password_hash,totp_secret,totp_enabled,totp_recovery_hashes,totp_last_step,created_at FROM admins WHERE id=?`, id))
+	a, e := scanAdmin(s.Reader().QueryRow(`SELECT id,username,password_hash,totp_secret,totp_enabled,totp_recovery_hashes,totp_last_step,session_version,created_at FROM admins WHERE id=?`, id))
 	if e == nil {
 		s.adminMu.Lock()
 		if s.admins == nil {
@@ -267,6 +275,14 @@ func (s *Store) AdminByID(id int64) (model.Admin, error) {
 		s.adminMu.Unlock()
 	}
 	return a, e
+}
+func (s *Store) BumpAdminSessionVersion(id int64) (int64, error) {
+	var next int64
+	err := s.DB.QueryRow(`UPDATE admins SET session_version = COALESCE(session_version, 1) + 1 WHERE id=? RETURNING session_version`, id).Scan(&next)
+	if err == nil {
+		s.invalidateAdmin(id)
+	}
+	return next, err
 }
 func affected(r sql.Result, e error) error {
 	if e != nil {
@@ -462,6 +478,8 @@ func (s *Store) UpsertKernel(id int64, k model.NodeKernel) error {
 func (s *Store) GetAll() (model.SystemSettings, error) {
 	m := model.SystemSettings{SubPath: "sub", DefaultTheme: "system", TrafficRetentionDays: 365, LatencyTargets: []model.LatencyTarget{}, Version: version.Version}
 	m.Telegram = model.DefaultTelegramConfig()
+	m.Bark = model.DefaultBarkConfig()
+	m.BackupSchedule = model.DefaultBackupScheduleConfig()
 	r, e := s.Reader().Query(`SELECT key,value FROM settings`)
 	if e != nil {
 		return m, e
@@ -477,8 +495,36 @@ func (s *Store) GetAll() (model.SystemSettings, error) {
 			if e = json.Unmarshal([]byte(v), &m.Telegram); e != nil {
 				return m, e
 			}
+		case "webhook_config":
+			if v != "" {
+				if e = json.Unmarshal([]byte(v), &m.Webhook); e != nil {
+					return m, e
+				}
+			}
+		case "bark_config":
+			if v != "" {
+				if e = json.Unmarshal([]byte(v), &m.Bark); e != nil {
+					return m, e
+				}
+			}
+		case "backup_schedule":
+			if v != "" {
+				if e = json.Unmarshal([]byte(v), &m.BackupSchedule); e != nil {
+					return m, e
+				}
+			}
 		case "sub_path":
 			m.SubPath = v
+		case "sub_auto_region_groups":
+			m.SubAutoRegionGroups = v == "1" || v == "true"
+		case "unlock_probe_schedule_hours":
+			if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+				m.UnlockProbeScheduleHours = n
+			}
+		case "portal_announcement":
+			m.PortalAnnouncement = v
+		case "portal_allow_token_reset":
+			m.PortalAllowTokenReset = v == "1" || v == "true"
 		case "github_proxy":
 			m.GitHubProxy = v
 		case "hub_public_url":
@@ -513,6 +559,24 @@ func (s *Store) SetManyWithProbeChanges(m model.SystemSettings, changed map[int6
 	if e != nil {
 		return e
 	}
+	webhook, e := json.Marshal(m.Webhook)
+	if e != nil {
+		return e
+	}
+	bark, e := json.Marshal(m.Bark)
+	if e != nil {
+		return e
+	}
+	backupSched, e := json.Marshal(m.BackupSchedule)
+	if e != nil {
+		return e
+	}
+	boolStr := func(v bool) string {
+		if v {
+			return "1"
+		}
+		return "0"
+	}
 	tx, e := s.DB.Begin()
 	if e != nil {
 		return e
@@ -522,6 +586,11 @@ func (s *Store) SetManyWithProbeChanges(m model.SystemSettings, changed map[int6
 		"sub_path": m.SubPath, "github_proxy": m.GitHubProxy, "hub_public_url": m.HubPublicURL,
 		"default_theme": m.DefaultTheme, "traffic_retention_days": strconv.Itoa(m.TrafficRetentionDays),
 		"latency_targets": string(targets), "telegram_config": string(telegram),
+		"webhook_config": string(webhook), "bark_config": string(bark), "backup_schedule": string(backupSched),
+		"sub_auto_region_groups":      boolStr(m.SubAutoRegionGroups),
+		"unlock_probe_schedule_hours": strconv.Itoa(m.UnlockProbeScheduleHours),
+		"portal_announcement":         m.PortalAnnouncement,
+		"portal_allow_token_reset":    boolStr(m.PortalAllowTokenReset),
 	} {
 		if _, e = tx.Exec(`INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, k, v); e != nil {
 			return e

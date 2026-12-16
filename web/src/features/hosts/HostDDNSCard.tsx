@@ -1,5 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
-import { RefreshCw, Save, Waypoints } from "lucide-react";
+import { RefreshCw, Waypoints } from "lucide-react";
 import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -10,6 +10,7 @@ import {
   api,
   useResource,
 } from "../../api";
+import { UnsavedBar } from "../../components/common";
 import {
   Badge,
   Button,
@@ -27,13 +28,16 @@ interface DDNSFormState {
   mode: "host_only" | "dns_record" | "both";
   ip_family: "ipv4" | "ipv6" | "dual";
   interval_minutes: string;
-  dns_provider: "" | "cloudflare" | "alidns" | "dnspod";
+  dns_provider: "" | "cloudflare" | "alidns" | "dnspod" | "porkbun" | "desec";
   record_domain: string;
   cert_id: string;
   cf_token: string;
   ali_id: string;
   ali_secret: string;
   pod_token: string;
+  pb_key: string;
+  pb_secret: string;
+  desec_token: string;
 }
 
 function initialDDNS(cfg?: NodeDDNSConfig | null): DDNSFormState {
@@ -49,6 +53,9 @@ function initialDDNS(cfg?: NodeDDNSConfig | null): DDNSFormState {
     ali_id: "",
     ali_secret: "",
     pod_token: "",
+    pb_key: "",
+    pb_secret: "",
+    desec_token: "",
   };
 }
 
@@ -76,6 +83,12 @@ export function HostDDNSCard({ node }: { node: Node }) {
             dns_config.access_key_secret = form.ali_secret.trim();
         } else if (form.dns_provider === "dnspod" && form.pod_token.trim()) {
           dns_config.login_token = form.pod_token.trim();
+        } else if (form.dns_provider === "porkbun") {
+          if (form.pb_key.trim()) dns_config.api_key = form.pb_key.trim();
+          if (form.pb_secret.trim())
+            dns_config.secret_api_key = form.pb_secret.trim();
+        } else if (form.dns_provider === "desec" && form.desec_token.trim()) {
+          dns_config.api_token = form.desec_token.trim();
         }
       }
       return api<Node>(`nodes/${node.id}/ddns`, "PUT", {
@@ -276,6 +289,8 @@ export function HostDDNSCard({ node }: { node: Node }) {
                             <option value="cloudflare">Cloudflare</option>
                             <option value="alidns">AliDNS</option>
                             <option value="dnspod">DNSPod</option>
+                            <option value="porkbun">Porkbun</option>
+                            <option value="desec">deSEC</option>
                           </Select>
                         </div>
                         {form.dns_provider === "cloudflare" && (
@@ -345,6 +360,56 @@ export function HostDDNSCard({ node }: { node: Node }) {
                             />
                           </div>
                         )}
+                        {form.dns_provider === "porkbun" && (
+                          <>
+                            <div className="routingField">
+                              <Label>Porkbun API Key</Label>
+                              <Input
+                                value={form.pb_key}
+                                placeholder={
+                                  status?.dns_configured
+                                    ? t("ddns.secretKeepHint")
+                                    : "pk1_..."
+                                }
+                                onChange={(e) =>
+                                  patch({ pb_key: e.target.value })
+                                }
+                              />
+                            </div>
+                            <div className="routingField">
+                              <Label>Porkbun Secret API Key</Label>
+                              <Input
+                                type="password"
+                                value={form.pb_secret}
+                                placeholder={
+                                  status?.dns_configured
+                                    ? t("ddns.secretKeepHint")
+                                    : "sk1_..."
+                                }
+                                onChange={(e) =>
+                                  patch({ pb_secret: e.target.value })
+                                }
+                              />
+                            </div>
+                          </>
+                        )}
+                        {form.dns_provider === "desec" && (
+                          <div className="routingField">
+                            <Label>deSEC API Token</Label>
+                            <Input
+                              type="password"
+                              value={form.desec_token}
+                              placeholder={
+                                status?.dns_configured
+                                  ? t("ddns.secretKeepHint")
+                                  : "DESEC_TOKEN"
+                              }
+                              onChange={(e) =>
+                                patch({ desec_token: e.target.value })
+                              }
+                            />
+                          </div>
+                        )}
                       </>
                     )}
                   </div>
@@ -354,32 +419,11 @@ export function HostDDNSCard({ node }: { node: Node }) {
           </div>
         )}
 
-        {(form.enabled || draft) && (
-          <footer className="routingPanelFooter">
-            {draft && (
-              <>
-                <output className="routingDirty">
-                  {t("hostDetail.routing.unsaved")}
-                </output>
-                <Button
-                  className="ghost sm"
-                  disabled={save.isPending}
-                  onClick={() => setDraft(null)}
-                >
-                  {t("hostDetail.routing.discard")}
-                </Button>
-              </>
-            )}
-            <Button
-              type="submit"
-              className={draft ? "primary sm" : "subtle sm"}
-              disabled={!draft || save.isPending}
-            >
-              <Save size={14} aria-hidden="true" />
-              {t(save.isPending ? "loading" : "save")}
-            </Button>
-          </footer>
-        )}
+        <UnsavedBar
+          dirty={Boolean(draft)}
+          busy={save.isPending}
+          onDiscard={() => setDraft(null)}
+        />
       </form>
     </Card>
   );

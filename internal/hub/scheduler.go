@@ -87,6 +87,23 @@ func (s *Server) StartScheduler(parent context.Context) func() {
 		if len(crossed.Users) > 0 {
 			s.enforce(0, crossed)
 		}
+		if unsuspended, err := s.store.ClearExpiredSuspensions(now.Unix()); err == nil && len(unsuspended) > 0 {
+			if s.ipGuard != nil {
+				for _, uid := range unsuspended {
+					s.ipGuard.clearUser(uid)
+				}
+			}
+			if ins, err := s.store.ListAllInbounds(); err == nil {
+				seen := map[db.NodeKernelRef]bool{}
+				for _, in := range ins {
+					k := db.NodeKernelRef{NodeID: in.NodeID, KernelType: in.KernelType}
+					if in.Enabled && !seen[k] {
+						seen[k] = true
+						s.backgroundSync(in.NodeID, in.KernelType)
+					}
+				}
+			}
+		}
 		ns, e := s.store.ListNodes()
 		if e != nil {
 			return e
@@ -126,6 +143,18 @@ func (s *Server) StartScheduler(parent context.Context) func() {
 	start(400*time.Millisecond, time.Minute, func(now time.Time) error {
 		return s.syncDueDDNS(ctx, now)
 	})
+	start(450*time.Millisecond, 15*time.Minute, func(now time.Time) error {
+		_, err := s.executeScheduledBackup(ctx, false)
+		return err
+	})
+	start(500*time.Millisecond, 30*time.Minute, func(now time.Time) error {
+		return s.runScheduledUnlockProbes(ctx, now)
+	})
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		s.runTelegramBotLoop(ctx)
+	}()
 	return func() { cancel(); wg.Wait() }
 }
 func (s *Server) renewDueCertificates(ctx context.Context, now time.Time) error {

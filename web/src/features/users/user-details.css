@@ -1,30 +1,8 @@
-dialog:has(.userShareDetail) {
-  width: min(800px, 94vw);
-  padding: clamp(16px, 3vw, 24px);
-}
-
 .userShareDetail {
   --subscription-qr-width: 156px;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 16px;
-}
-
-dialog:has(.userTrafficDrawer) {
-  inset: 0 0 0 auto;
-  width: min(660px, 100vw);
-  max-width: 100vw;
-  height: 100dvh;
-  max-height: 100dvh;
-  margin: 0;
-  padding: clamp(16px, 3vw, 28px);
-  border-radius: 14px 0 0 14px;
-  overscroll-behavior: contain;
-}
-
-dialog:has(.userTrafficDrawer, .userShareDetail) > .row:first-child h2 {
-  min-width: 0;
-  overflow-wrap: anywhere;
 }
 
 .userTrafficDrawer {
@@ -145,10 +123,42 @@ dialog:has(.userTrafficDrawer, .userShareDetail) > .row:first-child h2 {
   font-variant-numeric: tabular-nums;
 }
 
+.userOnlineIpsSection {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.userOnlineIpsSection h3 {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.userOnlineIpsList {
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+
+.userOnlineIpsList li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 10px;
+  font-size: 12.5px;
+  padding: 4px 0;
+  border-top: 1px solid var(--border);
+}
+
+.userOnlineIpsList li:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
 @media (max-width: 480px) {
-  dialog:has(.userTrafficDrawer) {
-    border-radius: 0;
-  }
   .userTrafficAccount {
     grid-template-columns: auto minmax(0, 1fr);
   }

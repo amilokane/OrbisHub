@@ -751,10 +751,78 @@ dialog {
   inset: 0;
   margin: auto;
   color: var(--foreground);
-  width: min(530px, 94vw);
+  width: min(540px, 94vw);
   max-height: 88dvh;
   padding: 22px;
   overflow: auto;
+}
+dialog.uiDialog {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+dialog.uiDialog-sm {
+  width: min(440px, 94vw);
+}
+dialog.uiDialog-md {
+  width: min(560px, 94vw);
+}
+dialog.uiDialog-lg {
+  width: min(760px, 95vw);
+}
+dialog.uiDialog-xl {
+  width: min(1120px, 96vw);
+  max-height: 92dvh;
+}
+dialog.uiDrawer {
+  inset: 0 0 0 auto;
+  margin: 0;
+  height: 100dvh;
+  max-height: 100dvh;
+  max-width: 100vw;
+  border-radius: 14px 0 0 14px;
+  overscroll-behavior: contain;
+}
+dialog.uiDrawer.uiDialog-md {
+  width: min(560px, 100vw);
+}
+dialog.uiDrawer.uiDialog-lg {
+  width: min(720px, 100vw);
+}
+dialog.uiDrawer.uiDialog-xl {
+  width: min(960px, 100vw);
+}
+.uiDialogHead {
+  flex: none;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border);
+  margin: 0;
+}
+.uiDialogHead h2 {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.uiDialogBody {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 18px 20px;
+}
+.uiDialogBody > form:first-child {
+  margin-top: 0;
+}
+.uiDialogFoot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--border);
+  background: color-mix(in oklch, var(--muted) 38%, var(--card));
 }
 .modalBackdrop {
   position: fixed;
@@ -772,10 +840,10 @@ dialog::backdrop {
   background: #1116;
   backdrop-filter: blur(3px);
 }
-dialog > .row:first-child {
+dialog:not(.uiDialog) > .row:first-child {
   margin-bottom: 18px;
 }
-dialog > .row:first-child h2 {
+dialog:not(.uiDialog) > .row:first-child h2 {
   min-width: 0;
   overflow-wrap: anywhere;
 }

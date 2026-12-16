@@ -146,7 +146,7 @@ func classifyAuditAction(method, rawPath string) (action, target string) {
 			}
 			return "node." + act, target
 		}
-	case "inbounds", "users", "certificates", "relays", "templates", "external-nodes", "external-subscriptions":
+	case "inbounds", "users", "certificates", "relays", "templates", "external-nodes", "external-subscriptions", "policy-groups":
 		res := strings.TrimSuffix(strings.ReplaceAll(parts[0], "-", "_"), "s")
 		if len(parts) == 1 {
 			return res + "." + verb(method), parts[0]
@@ -194,12 +194,25 @@ func (s *Server) auditMiddleware(next http.Handler) http.Handler {
 }
 
 func (s *Server) securityRoutes(a chi.Router) {
+	a.Post("/api/auth/revoke-sessions", s.revokeSessions)
 	a.Post("/api/auth/2fa/setup", s.setup2FA)
 	a.Post("/api/auth/2fa/enable", s.enable2FA)
 	a.Post("/api/auth/2fa/disable", s.disable2FA)
 	a.Post("/api/auth/2fa/recovery-codes", s.regenerateRecoveryCodes)
 	a.Get("/api/audit-logs", s.listAuditLogs)
 	a.Get("/api/audit-logs/export", s.exportAuditLogs)
+}
+
+func (s *Server) revokeSessions(w http.ResponseWriter, r *http.Request) {
+	a := r.Context().Value(adminKey{}).(model.Admin)
+	nextVer, err := s.store.BumpAdminSessionVersion(a.ID)
+	if err != nil {
+		result(w, nil, err)
+		return
+	}
+	s.recordAudit(r, a.Username, "auth.revoke_sessions", "admin:"+a.Username, "ok", fmt.Sprintf("revoked previous sessions (v%d)", nextVer))
+	token, err := crypto.IssueJWT(s.cfg.JWTSecret, a.ID, a.Username, crypto.AdminSession(s.cfg.JWTSecret, a.PasswordHash, nextVer), 24*time.Hour)
+	result(w, map[string]any{"status": "ok", "token": token, "session_version": nextVer}, err)
 }
 
 func (s *Server) verifyAdminSecondFactor(a model.Admin, code string) (usedRecovery bool, ok bool, err error) {
@@ -255,7 +268,7 @@ func (s *Server) login2FA(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	a, err := s.store.AdminByID(claims.AdminID)
-	if err != nil || !a.TOTPEnabled || !crypto.EqualConstantTime(claims.Session, crypto.PasswordSession(s.cfg.JWTSecret, a.PasswordHash)) {
+	if err != nil || !a.TOTPEnabled || !crypto.EqualConstantTime(claims.Session, crypto.AdminSession(s.cfg.JWTSecret, a.PasswordHash, a.SessionVersion)) {
 		fail(w, http.StatusUnauthorized, "invalid or expired 2FA challenge")
 		return
 	}
@@ -283,7 +296,7 @@ func (s *Server) login2FA(w http.ResponseWriter, r *http.Request) {
 		detail = fmt.Sprintf("2FA verified via recovery code (%d remaining)", a.RecoveryCodesRemaining)
 	}
 	s.recordAudit(r, a.Username, "auth.login", "admin:"+a.Username, "ok", detail)
-	t, e := crypto.IssueJWT(s.cfg.JWTSecret, a.ID, a.Username, crypto.PasswordSession(s.cfg.JWTSecret, a.PasswordHash), 24*time.Hour)
+	t, e := crypto.IssueJWT(s.cfg.JWTSecret, a.ID, a.Username, crypto.AdminSession(s.cfg.JWTSecret, a.PasswordHash, a.SessionVersion), 24*time.Hour)
 	result(w, map[string]any{"token": t, "admin": a, "used_recovery_code": usedRecovery}, e)
 }
 

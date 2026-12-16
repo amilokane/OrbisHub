@@ -137,6 +137,19 @@ func (a Adapter) RenderServerConfig(ctx spec.RenderContext) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	for _, pf := range ctx.PortForwards {
+		if pf.ListenPort <= 0 || pf.TargetHost == "" || pf.TargetPort <= 0 {
+			continue
+		}
+		ins = append(ins, obj{
+			"type":             "direct",
+			"tag":              fmt.Sprintf("pf-%d", pf.RelayID),
+			"listen":           "::",
+			"listen_port":      pf.ListenPort,
+			"override_address": pf.TargetHost,
+			"override_port":    pf.TargetPort,
+		})
+	}
 	cfg := obj{"log": obj{"level": "info"}, "dns": dnsCfg, "inbounds": ins}
 	out := []obj{{"type": "direct", "tag": "direct"}}
 	route := obj{"default_domain_resolver": defaultDNSTag}

@@ -7,10 +7,13 @@ import (
 	"github.com/orbishub/orbishub/internal/sub"
 	"net/http"
 	"strconv"
+	"strings"
+	"time"
 )
 
 func (s *Server) templateRoutes(a chi.Router) {
 	a.Get("/api/templates", func(w http.ResponseWriter, r *http.Request) { v, e := s.store.ListTemplates(); result(w, v, e) })
+	a.Post("/api/templates/preview", s.previewTemplate)
 	a.Post("/api/templates", s.template)
 	a.Put("/api/templates/{id}", s.template)
 	a.Delete("/api/templates/{id}", s.template)
@@ -60,4 +63,75 @@ func (s *Server) template(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reply(w, code, t)
+}
+
+func (s *Server) previewTemplate(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Format  string `json:"format"`
+		Content string `json:"content"`
+		UserID  int64  `json:"user_id"`
+	}
+	if !body(w, r, &in) {
+		return
+	}
+	in.Format = strings.ToLower(strings.TrimSpace(in.Format))
+	if strings.TrimSpace(in.Content) != "" {
+		if err := sub.ValidateTemplate(in.Format, in.Content); err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	now := time.Now()
+	var u model.User
+	if in.UserID > 0 {
+		found, err := s.store.GetUser(in.UserID)
+		if err != nil {
+			result(w, nil, err)
+			return
+		}
+		u = found
+	} else {
+		users, err := s.store.ListUsers()
+		if err != nil {
+			result(w, nil, err)
+			return
+		}
+		for _, candidate := range users {
+			if candidate.Status(now.Unix()) == "active" {
+				u = candidate
+				break
+			}
+		}
+		if u.ID == 0 {
+			u = model.User{
+				Username: "preview",
+				UUID:     "00000000-0000-4000-8000-000000000000",
+				Password: "preview-password",
+				Enabled:  true,
+				Policy:   model.AccessPolicy{Mode: "all"},
+			}
+		}
+	}
+	eps, err := s.endpoints(u, now)
+	if err != nil {
+		result(w, nil, err)
+		return
+	}
+	autoRegions := false
+	if settings, err := s.cachedSettings(); err == nil {
+		autoRegions = settings.SubAutoRegionGroups
+	}
+	data, count, err := sub.RenderWithOptions(in.Format, eps, in.Content, sub.RenderOptions{
+		AutoRegionGroups: autoRegions,
+	})
+	if err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	reply(w, http.StatusOK, map[string]any{
+		"format":         in.Format,
+		"username":       u.Username,
+		"endpoint_count": count,
+		"rendered":       string(data),
+	})
 }

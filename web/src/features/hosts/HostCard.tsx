@@ -30,7 +30,7 @@ export function HostInboundLink({ node }: { node: Node }) {
   );
 }
 
-function HostNetworkPills({ node }: { node: Node }) {
+function HostNetworkSummary({ node }: { node: Node }) {
   const { t } = useTranslation();
   const ddns = node.ddns;
   const services = (node.unlock_probe?.services ?? []).filter(
@@ -38,18 +38,27 @@ function HostNetworkPills({ node }: { node: Node }) {
   );
   if (!ddns?.enabled && services.length === 0) return null;
 
-  const shown = services.slice(0, 4);
-  const overflow = services.length - shown.length;
+  const preview = services.slice(0, 2);
+  const overflow = services.length - preview.length;
+  const summaryText = preview
+    .map((svc) => unlockShortNames[svc.key] ?? svc.name)
+    .join(" · ");
+  const fullTooltip = services
+    .map((svc) => `${svc.name}${svc.region ? ` (${svc.region})` : ""}`)
+    .join(" · ");
+  const allOriginals =
+    services.length > 0 && services.every((s) => s.status === "originals");
 
   return (
     <Link
-      className="hostNetRow"
-      to={`/nodes/${node.id}?tab=network`}
+      className="hostNetSummary"
+      to={`/hosts/${node.id}?tab=network`}
       aria-label={t("hostDetail.tabs.network")}
+      title={fullTooltip || "DDNS"}
     >
       {ddns?.enabled && (
         <span
-          className={`hostNetPill ${ddns.last_error ? "isDdnsError" : "isDdns"}`}
+          className={`hostNetChip ${ddns.last_error ? "isDdnsError" : "isDdns"}`}
           title={
             ddns.last_error ||
             ddns.record_domain ||
@@ -61,20 +70,16 @@ function HostNetworkPills({ node }: { node: Node }) {
           {ddns.last_error ? "DDNS !" : "DDNS"}
         </span>
       )}
-      {shown.map((svc) => {
-        const short = unlockShortNames[svc.key] ?? svc.name;
-        const label = svc.region ? `${short} ${svc.region}` : short;
-        return (
+      {services.length > 0 && (
+        <span className="hostUnlockSummary">
           <span
-            key={svc.key}
-            className={`hostNetPill ${svc.status === "originals" ? "isOriginals" : "isUnlocked"}`}
-            title={`${svc.name}${svc.region ? ` (${svc.region})` : ""}`}
-          >
-            {label}
-          </span>
-        );
-      })}
-      {overflow > 0 && <span className="hostNetPill">+{overflow}</span>}
+            className={`hostUnlockDot ${allOriginals ? "isOriginals" : "isUnlocked"}`}
+            aria-hidden="true"
+          />
+          <span className="hostUnlockText">{summaryText}</span>
+          {overflow > 0 && <span className="hostUnlockMore">+{overflow}</span>}
+        </span>
+      )}
     </Link>
   );
 }
@@ -107,18 +112,24 @@ export function HostCard({
 }) {
   return (
     <Card className="hostCard">
-      <div className="hostCardHead">
-        <HostIdentity node={node} wideLink />
-        <HostActions node={node} onAction={onAction} />
+      <div className="hostCardHeader">
+        <div className="hostCardHead">
+          <HostIdentity node={node} wideLink />
+          <div className="hostCardHeadRight">
+            <ExpiryNotice node={node} />
+            <HostActions node={node} onAction={onAction} />
+          </div>
+        </div>
+        <HostMetadata node={node} compact />
       </div>
-      <HostMetadata node={node} />
-      <HostNetworkPills node={node} />
-      <HostLoad node={node} />
-      <HostTraffic node={node} showRate />
+      <div className="hostCardMetrics">
+        <HostLoad node={node} />
+        <HostTraffic node={node} showRate />
+      </div>
       <div className="hostCardFoot">
         <div className="hostFootLinks">
           <HostInboundLink node={node} />
-          <ExpiryNotice node={node} />
+          <HostNetworkSummary node={node} />
         </div>
         <div className="hostFootLatency">
           <LatencyCell node={node} targets={targets} />

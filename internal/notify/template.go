@@ -582,6 +582,57 @@ func BuildGeneric(eventType, title, message, hubURL string, now time.Time) Messa
 	}
 }
 
+func BuildUserIPBurst(userID int64, username string, activeCount, limit int, ips []string, suspendedMinutes int, hubURL string, now time.Time) Message {
+	_ = now
+	badge := "多 IP 预警"
+	actionText := "仅记录并告警"
+	icon := "🛡️"
+	if suspendedMinutes > 0 {
+		badge = fmt.Sprintf("临时熔断 %dm", suspendedMinutes)
+		actionText = fmt.Sprintf("已自动临时熔断 %d 分钟（订阅令牌不变）", suspendedMinutes)
+		icon = "🚨"
+	}
+	preview := strings.Join(ips[:min(len(ips), 4)], ", ")
+	if len(ips) > 4 {
+		preview += fmt.Sprintf(" 等 %d 个", len(ips))
+	}
+	rows := []cardRow{
+		{Label: "活跃源 IP", Value: fmt.Sprintf("%s / 阈值 %s", code(fmt.Sprintf("%d", activeCount)), code(fmt.Sprintf("%d", limit)))},
+		{Label: "样本地址", Value: code(preview)},
+		{Label: "风控动作", Value: actionText},
+	}
+	summary := fmt.Sprintf("用户 %s (#%d) 5 分钟内检测到 %d 个活跃源 IP（上限 %d）。%s", username, userID, activeCount, limit, actionText)
+	return Message{
+		EventType: "ip_burst_alert",
+		Badge:     badge,
+		Title:     fmt.Sprintf("并发 IP 超限 · %s", username),
+		Summary:   summary,
+		HTML:      renderCard(icon, "用户并发 IP 风控", badge, "👤 "+username, fmt.Sprintf("#%d", userID), rows),
+		Buttons:   buildPanelButton(hubURL, fmt.Sprintf("/users?user=%d", userID), "查看用户详情"),
+	}
+}
+
+func BuildUnlockDegraded(nodeID int64, name string, degraded []string, hubURL string, now time.Time) Message {
+	_ = now
+	displayName := strings.TrimSpace(name)
+	if displayName == "" {
+		displayName = fmt.Sprintf("主机 #%d", nodeID)
+	}
+	rows := []cardRow{
+		{Label: "降级服务", Value: code(strings.Join(degraded, " · "))},
+		{Label: "巡检状态", Value: "原解锁服务已不可用或降级，请检查出口 IP 质量"},
+	}
+	summary := fmt.Sprintf("主机 %s (#%d) 解锁状态降级：%s。", displayName, nodeID, strings.Join(degraded, ", "))
+	return Message{
+		EventType: "unlock_alert",
+		Badge:     "解锁降级",
+		Title:     fmt.Sprintf("解锁掉线告警 · %s", displayName),
+		Summary:   summary,
+		HTML:      renderCard("📺", "解锁巡检降级", "解锁降级", displayName, fmt.Sprintf("#%d", nodeID), rows),
+		Buttons:   buildPanelButton(hubURL, fmt.Sprintf("/hosts/%d?tab=network", nodeID), "查看解锁详情"),
+	}
+}
+
 // BuildPreviews returns sample rendered cards for every Telegram event type.
 func BuildPreviews(cfg model.TelegramConfig, appVersion, hubURL string, now time.Time) []PreviewItem {
 	lastSeen := now.Add(-35 * time.Second)

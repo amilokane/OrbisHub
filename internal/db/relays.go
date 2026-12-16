@@ -11,7 +11,28 @@ import (
 	"github.com/orbishub/orbishub/internal/model"
 )
 
-const relayCols = `id,name,mode,entry_inbound_id,exit_type,exit_inbound_id,exit_external_id,tags,enabled,sort_order,remark,created_at,updated_at`
+const relayCols = `id,name,mode,entry_inbound_id,exit_type,exit_inbound_id,exit_external_id,tags,enabled,sort_order,remark,created_at,updated_at,extra_json`
+
+type relayExtra struct {
+	ListenPort       int                  `json:"listen_port,omitempty"`
+	BackupExits      []model.RelayExitRef `json:"backup_exits,omitempty"`
+	FailoverStrategy string               `json:"failover_strategy,omitempty"`
+}
+
+func encodeRelayExtra(r model.Relay) string {
+	if r.ListenPort == 0 && len(r.BackupExits) == 0 && r.FailoverStrategy == "" {
+		return "{}"
+	}
+	b, err := json.Marshal(relayExtra{
+		ListenPort:       r.ListenPort,
+		BackupExits:      r.BackupExits,
+		FailoverStrategy: r.FailoverStrategy,
+	})
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
+}
 
 // Detach an enabled server detour before the normal FK cascade. A missing
 // exit is a persistent reject rule, including when its entire node is deleted.
@@ -78,11 +99,19 @@ func validateStoredDetours(tx *sql.Tx) error {
 
 func scanRelay(row interface{ Scan(...any) error }) (model.Relay, error) {
 	var r model.Relay
-	var tags string
+	var tags, extraRaw string
 	err := row.Scan(&r.ID, &r.Name, &r.Mode, &r.EntryInboundID, &r.ExitType, &r.ExitInboundID,
-		&r.ExitExternalID, &tags, &r.Enabled, &r.SortOrder, &r.Remark, &r.CreatedAt, &r.UpdatedAt)
+		&r.ExitExternalID, &tags, &r.Enabled, &r.SortOrder, &r.Remark, &r.CreatedAt, &r.UpdatedAt, &extraRaw)
 	if err == nil {
 		err = json.Unmarshal([]byte(tags), &r.Tags)
+	}
+	if err == nil && extraRaw != "" && extraRaw != "{}" {
+		var ex relayExtra
+		if json.Unmarshal([]byte(extraRaw), &ex) == nil {
+			r.ListenPort = ex.ListenPort
+			r.BackupExits = ex.BackupExits
+			r.FailoverStrategy = ex.FailoverStrategy
+		}
 	}
 	return r, err
 }
@@ -171,6 +200,11 @@ func (s *Store) DetoursUsingNodeExits(nodeID int64, kernelType string) ([]model.
 func (s *Store) ListNodeDetours(nodeID int64, kernelType string) ([]model.Relay, error) {
 	return s.listRelays(`WHERE mode='server_detour' AND enabled AND entry_inbound_id IN
 		(SELECT id FROM inbounds WHERE enabled AND node_id=? AND kernel_type=?)`, nodeID, kernelType)
+}
+
+func (s *Store) ListNodePortForwards(nodeID int64, kernelType string) ([]model.Relay, error) {
+	return s.listRelays(`WHERE mode='port_forward' AND enabled AND entry_inbound_id IN
+		(SELECT id FROM inbounds WHERE node_id=? AND kernel_type=?)`, nodeID, kernelType)
 }
 
 func (s *Store) DetourEntriesForExternal(id int64) ([]model.Inbound, error) {
@@ -265,15 +299,15 @@ func (s *Store) saveRelay(r model.Relay, create bool) (model.Relay, error) {
 	now := time.Now().UTC()
 	if create {
 		r, err = scanRelay(tx.QueryRow(`INSERT INTO relays
-		(name,mode,entry_inbound_id,exit_type,exit_inbound_id,exit_external_id,tags,enabled,sort_order,remark,created_at,updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?) RETURNING `+relayCols,
+		(name,mode,entry_inbound_id,exit_type,exit_inbound_id,exit_external_id,tags,enabled,sort_order,remark,extra_json,created_at,updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING `+relayCols,
 			r.Name, r.Mode, r.EntryInboundID, r.ExitType, r.ExitInboundID, r.ExitExternalID,
-			encodeTags(r.Tags), r.Enabled, r.SortOrder, r.Remark, now, now))
+			encodeTags(r.Tags), r.Enabled, r.SortOrder, r.Remark, encodeRelayExtra(r), now, now))
 	} else {
 		err = affected(tx.Exec(`UPDATE relays SET name=?,mode=?,entry_inbound_id=?,exit_type=?,exit_inbound_id=?,
-		exit_external_id=?,tags=?,enabled=?,sort_order=?,remark=?,updated_at=? WHERE id=?`,
+		exit_external_id=?,tags=?,enabled=?,sort_order=?,remark=?,extra_json=?,updated_at=? WHERE id=?`,
 			r.Name, r.Mode, r.EntryInboundID, r.ExitType, r.ExitInboundID, r.ExitExternalID,
-			encodeTags(r.Tags), r.Enabled, r.SortOrder, r.Remark, now, r.ID))
+			encodeTags(r.Tags), r.Enabled, r.SortOrder, r.Remark, encodeRelayExtra(r), now, r.ID))
 	}
 	if err != nil {
 		return r, err

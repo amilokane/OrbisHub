@@ -83,7 +83,7 @@ export interface NodeDDNSConfig {
   mode: "host_only" | "dns_record" | "both";
   ip_family: "ipv4" | "ipv6" | "dual";
   interval_minutes: number;
-  dns_provider?: "" | "cloudflare" | "alidns" | "dnspod";
+  dns_provider?: "" | "cloudflare" | "alidns" | "dnspod" | "porkbun" | "desec";
   record_domain?: string;
   cert_id?: number | null;
   dns_configured?: boolean;
@@ -120,6 +120,8 @@ export interface TelegramEvents {
   expiry_alert: boolean;
   ddns_alert?: boolean;
   cert_alert?: boolean;
+  ip_burst_alert?: boolean;
+  unlock_alert?: boolean;
 }
 export interface TelegramConfig {
   enabled: boolean;
@@ -127,11 +129,48 @@ export interface TelegramConfig {
   bot_token_configured?: boolean;
   chat_id: string;
   api_base: string;
+  bot_commands_enabled?: boolean;
   cooldown_minutes: number;
   latency_threshold_ms: number;
   loss_threshold_pct: number;
   quota_threshold_pct: number;
   events: TelegramEvents;
+}
+export interface WebhookConfig {
+  enabled: boolean;
+  url: string;
+  secret: string;
+  secret_configured?: boolean;
+}
+export interface BarkConfig {
+  enabled: boolean;
+  url: string;
+  device_key: string;
+  device_key_configured?: boolean;
+  group: string;
+}
+export interface BackupScheduleConfig {
+  enabled: boolean;
+  interval: "daily" | "weekly";
+  retention: number;
+  passphrase: string;
+  passphrase_configured?: boolean;
+  target_local: boolean;
+  target_telegram: boolean;
+  target_webdav: boolean;
+  webdav_url: string;
+  webdav_username: string;
+  webdav_password: string;
+  webdav_password_configured?: boolean;
+  last_run_at?: number;
+  last_status?: string;
+  last_error?: string;
+}
+export interface BackupSnapshot {
+  name: string;
+  size: number;
+  encrypted: boolean;
+  created_at: number;
 }
 export interface NotificationLog {
   id: number;
@@ -231,7 +270,7 @@ export interface RateSample {
 export interface DashboardRelay {
   id: number;
   name: string;
-  mode: "client_chain" | "server_detour";
+  mode: "client_chain" | "server_detour" | "port_forward";
   enabled: boolean;
   entry_node_id: number;
   entry_host: string;
@@ -354,20 +393,65 @@ export interface ExternalSubscriptionSyncResult {
   errors: string[];
   sync_error?: string;
 }
+export interface RelayExitRef {
+  exit_type: "inbound" | "external";
+  exit_inbound_id?: number | null;
+  exit_external_id?: number | null;
+}
 export interface Relay {
   id: number;
   name: string;
-  mode: "client_chain" | "server_detour";
+  mode: "client_chain" | "server_detour" | "port_forward";
   entry_inbound_id: number;
+  listen_port?: number;
   exit_type: "inbound" | "external";
   exit_inbound_id: number | null;
   exit_external_id: number | null;
+  backup_exits?: RelayExitRef[];
+  failover_strategy?: "" | "failover" | "url_test";
   tags: string[];
   enabled: boolean;
   sort_order: number;
   remark: string;
   created_at: string;
   updated_at: string;
+}
+export interface RelayProbeResult {
+  relay_id: number;
+  ok: boolean;
+  latency_ms: number;
+  loss_pct: number;
+  error?: string;
+  target_host: string;
+  target_port: number;
+  checked_at: number;
+}
+export interface PolicyGroup {
+  id: number;
+  name: string;
+  description: string;
+  traffic_limit: number;
+  reset_day: number;
+  policy: AccessPolicy;
+  user_count?: number;
+  created_at: string;
+  updated_at: string;
+}
+export interface OnlineIPEntry {
+  key: string;
+  raw_ip: string;
+  node_id: number;
+  node_name: string;
+  last_seen: number;
+}
+export interface UserOnlineIPsResponse {
+  user_id: number;
+  username: string;
+  max_online_ips: number;
+  ip_burst_action: string;
+  suspended_until: number;
+  online_ips: OnlineIPEntry[];
+  window_seconds: number;
 }
 export interface Node {
   node_role?: NodeRole;
@@ -470,6 +554,7 @@ export interface Admin {
   username: string;
   totp_enabled?: boolean;
   recovery_codes_remaining?: number;
+  session_version?: number;
   created_at: string;
 }
 export interface AuditLog {
@@ -511,8 +596,15 @@ export interface FleetOpResult {
 }
 export interface Settings {
   telegram: TelegramConfig;
+  webhook?: WebhookConfig;
+  bark?: BarkConfig;
+  backup_schedule?: BackupScheduleConfig;
   hub_public_url: string;
   sub_path: string;
+  sub_auto_region_groups?: boolean;
+  unlock_probe_schedule_hours?: number;
+  portal_announcement?: string;
+  portal_allow_token_reset?: boolean;
   github_proxy: string;
   default_theme: string;
   traffic_retention_days: number;
@@ -602,12 +694,28 @@ export async function api<T>(
   });
   return res.json();
 }
-export async function downloadBackup() {
-  const res = await authenticatedFetch("backup/export");
+export async function downloadBackup(passphrase?: string) {
+  const headers: HeadersInit = {};
+  if (passphrase?.trim()) {
+    headers["X-Backup-Passphrase"] = passphrase.trim();
+  }
+  const res = await authenticatedFetch("backup/export", { headers });
   const disposition = res.headers.get("Content-Disposition") ?? "";
   const filename = /filename\s*=\s*(?:"([^"]+)"|([^;\s]+))/i.exec(disposition);
   const link = document.createElement("a");
   link.download = filename?.[1] ?? filename?.[2] ?? "orbishub-backup.json";
+  link.href = URL.createObjectURL(await res.blob());
+  document.body.append(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+export async function downloadBackupSnapshot(name: string) {
+  const res = await authenticatedFetch(
+    `backup/snapshots/${encodeURIComponent(name)}`,
+  );
+  const link = document.createElement("a");
+  link.download = name;
   link.href = URL.createObjectURL(await res.blob());
   document.body.append(link);
   link.click();
@@ -649,11 +757,17 @@ export async function downloadUserLogs(
   link.remove();
   window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
-export async function restoreBackup(file: File) {
+export async function restoreBackup(file: File, passphrase?: string) {
   // Send the original bytes so 64-bit IDs and traffic counters keep their precision.
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  if (passphrase?.trim()) {
+    headers["X-Backup-Passphrase"] = passphrase.trim();
+  }
   await authenticatedFetch("backup/restore", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
     body: file,
   });
 }
@@ -761,6 +875,10 @@ export interface AccessPolicy {
   protocols: string[];
   external_mode?: "" | "none" | "all" | "subscriptions";
   external_sub_ids?: number[];
+  max_online_ips?: number;
+  ip_burst_action?: "" | "alert_only" | "temp_suspend";
+  ip_burst_minutes?: number;
+  template_ids?: Partial<Record<StructuredSubFormat, number>>;
 }
 interface Quota {
   traffic_limit: number;
@@ -776,6 +894,9 @@ export interface User extends Quota {
   last_pull_at?: number | string | null;
   pull_count_24h: number;
   unique_ips_24h: number;
+  online_ips?: number;
+  suspended_until?: number;
+  policy_group_id?: number | null;
   id: number;
   username: string;
   sub_token: string;
@@ -790,7 +911,7 @@ export interface User extends Quota {
 export interface SubTemplate {
   id: number;
   name: string;
-  format: "mihomo" | "singbox";
+  format: StructuredSubFormat;
   content: string;
   is_default: boolean;
   created_at: string;
@@ -823,9 +944,18 @@ export interface PublicEndpoint {
   online: boolean | null;
   uri: string;
 }
+export interface PortalDailyTraffic {
+  day: string;
+  upload: number;
+  download: number;
+}
 export interface PublicSubInfo extends Quota {
   username: string;
-  status: "active" | "disabled" | "expired" | "exhausted";
+  status: "active" | "disabled" | "suspended" | "expired" | "exhausted";
+  suspended_until?: number;
+  announcement?: string;
+  allow_token_reset?: boolean;
+  daily_traffic?: PortalDailyTraffic[];
   sub_url: string;
   urls: Record<"auto" | StructuredSubFormat | "uri" | "base64", string>;
   endpoints: PublicEndpoint[];

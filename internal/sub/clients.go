@@ -165,13 +165,57 @@ func profileNodes(format string, nodes []clientNode) string {
 	return proxies.String()
 }
 
-func renderProfile(format string, nodes []clientNode) []byte {
+func renderProfileWithTemplate(format string, nodes []clientNode, regions []regionGroup, tmpl string) []byte {
 	names := make([]string, 0, len(nodes))
 	for _, node := range nodes {
 		names = append(names, profileValue(node.endpoint.Name))
 	}
-	if len(names) == 0 {
-		names = append(names, "DIRECT")
+	var groupsBlock strings.Builder
+	selectorItems := make([]string, 0, len(regions)+len(names))
+	for _, rg := range regions {
+		selectorItems = append(selectorItems, profileValue(rg.Name))
 	}
-	return []byte(profileNodes(format, nodes) + "\n[Proxy Group]\nPROXY = select, " + strings.Join(names, ", ") + "\n\n[Rule]\nFINAL,PROXY\n")
+	selectorItems = append(selectorItems, names...)
+	if len(selectorItems) == 0 {
+		selectorItems = append(selectorItems, "DIRECT")
+	}
+	groupsBlock.WriteString("PROXY = select, " + strings.Join(selectorItems, ", ") + "\n")
+	for _, rg := range regions {
+		members := make([]string, len(rg.Members))
+		for i, m := range rg.Members {
+			members[i] = profileValue(m)
+		}
+		groupsBlock.WriteString(fmt.Sprintf("%s = url-test, %s, url=https://www.gstatic.com/generate_204, interval=300\n", rg.Name, strings.Join(members, ", ")))
+	}
+	proxiesText := profileNodes(format, nodes)
+	if strings.TrimSpace(tmpl) == "" {
+		return []byte(proxiesText + "\n[Proxy Group]\n" + groupsBlock.String() + "\n[Rule]\nFINAL,PROXY\n")
+	}
+	out := tmpl
+	hasProxiesPlaceholder := strings.Contains(out, "{{PROXIES}}")
+	hasGroupsPlaceholder := strings.Contains(out, "{{PROXY_GROUPS}}")
+	if strings.Contains(out, "{{PROXY_NAMES}}") {
+		namesJoined := strings.Join(names, ", ")
+		if namesJoined == "" {
+			namesJoined = "DIRECT"
+		}
+		out = strings.ReplaceAll(out, "{{PROXY_NAMES}}", namesJoined)
+	}
+	if hasProxiesPlaceholder {
+		replacement := strings.TrimSpace(proxiesText)
+		// Avoid duplicating [Proxy] when the user template already declares the section header.
+		if strings.Contains(strings.ToLower(out), "[proxy]") {
+			replacement = strings.TrimSpace(strings.TrimPrefix(replacement, "[Proxy]"))
+		}
+		out = strings.ReplaceAll(out, "{{PROXIES}}", replacement)
+	}
+	if hasGroupsPlaceholder {
+		out = strings.ReplaceAll(out, "{{PROXY_GROUPS}}", strings.TrimSpace(groupsBlock.String()))
+	}
+	if !hasProxiesPlaceholder && !hasGroupsPlaceholder {
+		out = proxiesText + "\n[Proxy Group]\n" + groupsBlock.String() + "\n" + strings.TrimSpace(out) + "\n"
+	} else if !hasProxiesPlaceholder {
+		out = proxiesText + "\n" + out
+	}
+	return []byte(out)
 }

@@ -20,6 +20,9 @@ import {
   ServerOff,
   ShieldAlert,
   Sparkles,
+  Tv,
+  Users,
+  Webhook,
   XCircle,
 } from "lucide-react";
 import { Fragment, type ReactNode, useEffect, useState } from "react";
@@ -27,14 +30,17 @@ import { useForm } from "react-hook-form";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import {
+  type BarkConfig,
   type NotificationLog,
   type NotificationPreview,
   type Settings,
   type TelegramConfig,
+  type WebhookConfig,
   api,
   client,
   useResource,
 } from "../../api";
+import { UnsavedBar } from "../../components/common";
 import {
   Badge,
   Button,
@@ -55,6 +61,8 @@ const ruleMeta = [
   { key: "expiry_alert", icon: CalendarClock, tone: "info" },
   { key: "ddns_alert", icon: Globe, tone: "info" },
   { key: "cert_alert", icon: ShieldAlert, tone: "danger" },
+  { key: "ip_burst_alert", icon: Users, tone: "danger" },
+  { key: "unlock_alert", icon: Tv, tone: "warning" },
 ] as const;
 
 const eventTypes = [
@@ -66,6 +74,8 @@ const eventTypes = [
   "ddns_change",
   "ddns_error",
   "cert_renew_failed",
+  "ip_burst_alert",
+  "unlock_alert",
   "test",
 ] as const;
 
@@ -739,6 +749,21 @@ export function TelegramSettingsTab({
                   {...register("api_base")}
                 />
               </div>
+
+              <Label
+                className="tgEnableTile"
+                data-enabled={Boolean(watch("bot_commands_enabled"))}
+              >
+                <div>
+                  <strong>{t("telegramSettings.botCommands")}</strong>
+                  <small>{t("telegramSettings.botCommandsDesc")}</small>
+                </div>
+                <Switch
+                  role="switch"
+                  disabled={isSubmitting}
+                  {...register("bot_commands_enabled")}
+                />
+              </Label>
             </div>
           </Card>
 
@@ -813,35 +838,247 @@ export function TelegramSettingsTab({
             ))}
           </div>
 
-          <footer className="settingsActions">
-            {isDirty && (
-              <output className="telegramUnsaved">
-                {t("settingsUI.unsaved")}
-              </output>
-            )}
-            <Button
-              className="subtle"
-              disabled={!canTest || testing || isSubmitting}
-              onClick={test}
-            >
-              <Send size={14} aria-hidden="true" />
-              {t(
-                testing ? "telegramSettings.testing" : "telegramSettings.test",
-              )}
-            </Button>
-            <Button
-              type="submit"
-              className={isDirty ? "primary" : "subtle"}
-              disabled={!isDirty || isSubmitting || testing}
-            >
-              <Save size={14} aria-hidden="true" />
-              {t(isSubmitting ? "loading" : "telegramSettings.save")}
-            </Button>
-          </footer>
+          <UnsavedBar
+            dirty={isDirty}
+            busy={isSubmitting}
+            onDiscard={() => reset(settings.telegram)}
+          />
         </Card>
       </form>
 
+      <ExtraChannelsCard settings={settings} />
+
       <NotificationLogs />
     </div>
+  );
+}
+
+function ExtraChannelsCard({ settings }: { settings: Settings }) {
+  const { t } = useTranslation();
+  const [webhook, setWebhook] = useState<WebhookConfig>(() => ({
+    enabled: settings.webhook?.enabled ?? false,
+    url: settings.webhook?.url ?? "",
+    secret: "",
+    secret_configured: settings.webhook?.secret_configured,
+  }));
+  const [bark, setBark] = useState<BarkConfig>(() => ({
+    enabled: settings.bark?.enabled ?? false,
+    url: settings.bark?.url || "https://api.day.app",
+    device_key: "",
+    device_key_configured: settings.bark?.device_key_configured,
+    group: settings.bark?.group || "OrbisHub",
+  }));
+  const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState<"webhook" | "bark" | null>(null);
+
+  async function saveChannels() {
+    setSaving(true);
+    try {
+      const updated = await api<Settings>("settings", "PUT", { webhook, bark });
+      client.setQueryData(["settings"], updated);
+      setWebhook({
+        enabled: updated.webhook?.enabled ?? false,
+        url: updated.webhook?.url ?? "",
+        secret: "",
+        secret_configured: updated.webhook?.secret_configured,
+      });
+      setBark({
+        enabled: updated.bark?.enabled ?? false,
+        url: updated.bark?.url || "https://api.day.app",
+        device_key: "",
+        device_key_configured: updated.bark?.device_key_configured,
+        group: updated.bark?.group || "OrbisHub",
+      });
+      toast.success(t("saved"));
+    } catch (error) {
+      toast.error((error as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function testChannel(channel: "webhook" | "bark") {
+    setTesting(channel);
+    try {
+      await api("notifications/test-channel", "POST", {
+        channel,
+        webhook: channel === "webhook" ? webhook : undefined,
+        bark: channel === "bark" ? bark : undefined,
+      });
+      toast.success(t("telegramSettings.channels.tested"));
+    } catch (error) {
+      toast.error((error as Error).message);
+    } finally {
+      setTesting(null);
+    }
+  }
+
+  return (
+    <Card className="settingsCard tgPanelCard">
+      <header className="tgPanelHead">
+        <div className="tgPanelTitle">
+          <span className="tgIconTile info">
+            <Webhook size={16} aria-hidden="true" />
+          </span>
+          <div>
+            <h2>{t("telegramSettings.channels.title")}</h2>
+            <p>{t("telegramSettings.channels.desc")}</p>
+          </div>
+        </div>
+        <Button
+          className="primary sm"
+          disabled={saving}
+          onClick={() => void saveChannels()}
+        >
+          <Save size={14} aria-hidden="true" />
+          {t(saving ? "loading" : "save")}
+        </Button>
+      </header>
+
+      <div className="tgWorkbench">
+        <div className="tgBotFields">
+          <Label className="tgEnableTile" data-enabled={webhook.enabled}>
+            <div>
+              <strong>Webhook (HMAC-SHA256)</strong>
+              <small>{t("telegramSettings.channels.webhookDesc")}</small>
+            </div>
+            <Switch
+              checked={webhook.enabled}
+              onChange={(e) =>
+                setWebhook({ ...webhook, enabled: e.target.checked })
+              }
+            />
+          </Label>
+          <div className="tgFieldGroup">
+            <Label htmlFor="webhook-url">Webhook URL</Label>
+            <Input
+              id="webhook-url"
+              type="url"
+              className="font-mono"
+              placeholder="https://hooks.example.com/orbishub"
+              value={webhook.url}
+              onChange={(e) => setWebhook({ ...webhook, url: e.target.value })}
+            />
+          </div>
+          <div className="tgFieldGroup">
+            <div className="tgFieldLabelRow">
+              <Label htmlFor="webhook-secret">
+                {t("telegramSettings.channels.webhookSecret")}
+              </Label>
+              {webhook.secret_configured && (
+                <Badge className="success">
+                  {t("telegramSettings.tokenSavedBadge")}
+                </Badge>
+              )}
+            </div>
+            <Input
+              id="webhook-secret"
+              type="password"
+              autoComplete="new-password"
+              value={webhook.secret}
+              placeholder={
+                webhook.secret_configured
+                  ? t("telegramSettings.tokenConfiguredPlaceholder")
+                  : "optional-hmac-secret"
+              }
+              onChange={(e) =>
+                setWebhook({ ...webhook, secret: e.target.value })
+              }
+            />
+          </div>
+          <div>
+            <Button
+              className="subtle sm"
+              disabled={!webhook.url.trim() || testing !== null}
+              onClick={() => void testChannel("webhook")}
+            >
+              <Send size={13} aria-hidden="true" />
+              {t(
+                testing === "webhook"
+                  ? "telegramSettings.testing"
+                  : "telegramSettings.channels.testWebhook",
+              )}
+            </Button>
+          </div>
+        </div>
+
+        <div className="tgBotFields">
+          <Label className="tgEnableTile" data-enabled={bark.enabled}>
+            <div>
+              <strong>Bark (iOS Push)</strong>
+              <small>{t("telegramSettings.channels.barkDesc")}</small>
+            </div>
+            <Switch
+              checked={bark.enabled}
+              onChange={(e) => setBark({ ...bark, enabled: e.target.checked })}
+            />
+          </Label>
+          <div className="tgFieldGroup">
+            <Label htmlFor="bark-server">
+              {t("telegramSettings.channels.barkServer")}
+            </Label>
+            <Input
+              id="bark-server"
+              type="url"
+              className="font-mono"
+              placeholder="https://api.day.app"
+              value={bark.url}
+              onChange={(e) => setBark({ ...bark, url: e.target.value })}
+            />
+          </div>
+          <div className="tgFieldGroup">
+            <div className="tgFieldLabelRow">
+              <Label htmlFor="bark-key">
+                {t("telegramSettings.channels.barkKey")}
+              </Label>
+              {bark.device_key_configured && (
+                <Badge className="success">
+                  {t("telegramSettings.tokenSavedBadge")}
+                </Badge>
+              )}
+            </div>
+            <Input
+              id="bark-key"
+              type="password"
+              autoComplete="new-password"
+              value={bark.device_key}
+              placeholder={
+                bark.device_key_configured
+                  ? t("telegramSettings.tokenConfiguredPlaceholder")
+                  : "Bark device key"
+              }
+              onChange={(e) => setBark({ ...bark, device_key: e.target.value })}
+            />
+          </div>
+          <div className="tgFieldGroup">
+            <Label htmlFor="bark-group">
+              {t("telegramSettings.channels.barkGroup")}
+            </Label>
+            <Input
+              id="bark-group"
+              value={bark.group}
+              onChange={(e) => setBark({ ...bark, group: e.target.value })}
+            />
+          </div>
+          <div>
+            <Button
+              className="subtle sm"
+              disabled={
+                (!bark.device_key.trim() && !bark.device_key_configured) ||
+                testing !== null
+              }
+              onClick={() => void testChannel("bark")}
+            >
+              <Send size={13} aria-hidden="true" />
+              {t(
+                testing === "bark"
+                  ? "telegramSettings.testing"
+                  : "telegramSettings.channels.testBark",
+              )}
+            </Button>
+          </div>
+        </div>
+      </div>
+    </Card>
   );
 }

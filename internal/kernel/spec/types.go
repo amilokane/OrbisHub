@@ -72,6 +72,12 @@ type RelayOutbound struct {
 	Target         ProxyEndpoint
 	Insecure       bool
 }
+type PortForward struct {
+	RelayID    int64
+	ListenPort int
+	TargetHost string
+	TargetPort int
+}
 
 func (e ProxyEndpoint) ServerName() string {
 	if e.Config.SNI == "" && len(e.Config.RealityServerNames) > 0 {
@@ -90,6 +96,7 @@ type RenderContext struct {
 	Inbounds           []model.Inbound
 	Users              map[int64][]model.User
 	Relays             []RelayOutbound
+	PortForwards       []PortForward
 	AllowedSourceCIDRs []string
 }
 type ExportContext = RenderContext

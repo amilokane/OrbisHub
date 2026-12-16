@@ -1,8 +1,9 @@
 import { Cable, Globe2, Network } from "lucide-react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { type Node, useResource } from "../api";
-import { ErrorState } from "../components/common";
+import { ErrorState, PageHeader } from "../components/common";
 import { Skeleton } from "../components/ui";
 import { ExternalNodesTab } from "../features/external/ExternalNodesTab";
 import { InboundManager } from "../features/kernels/InboundManager";
@@ -10,7 +11,7 @@ import type { Inbound, KernelCapabilities } from "../features/kernels/types";
 import { RelaysTab } from "../features/relays/RelaysTab";
 import "../features/hosts/hosts.css";
 
-function ManagedTab() {
+function ManagedTab({ headerActions }: { headerActions: HTMLElement | null }) {
   const hosts = useResource<Node[]>("nodes", 10000);
   const list = useResource<Inbound[]>("inbounds");
   const kernels = useResource<KernelCapabilities[]>("kernels");
@@ -22,6 +23,7 @@ function ManagedTab() {
   return (
     <InboundManager
       hideHeader
+      headerActions={headerActions}
       hosts={hosts.data ?? []}
       records={list.data ?? []}
       kernels={kernels.data ?? []}
@@ -38,6 +40,9 @@ const tabs = [
 export default function InboundsPage() {
   const { t } = useTranslation();
   const [params] = useSearchParams();
+  const [headerActions, setHeaderActions] = useState<HTMLDivElement | null>(
+    null,
+  );
   const active = tabs.find(([tab]) => tab === params.get("tab"))?.[0];
   function tabLink(tab: (typeof tabs)[number][0]) {
     const next = new URLSearchParams(params);
@@ -47,12 +52,9 @@ export default function InboundsPage() {
   if (!active) return <Navigate replace to={tabLink("managed")} />;
   return (
     <>
-      <header className="hostPageHead">
-        <div>
-          <h1>{t("nodes")}</h1>
-          <p>{t("nodeTabs.description")}</p>
-        </div>
-      </header>
+      <PageHeader title={t("nodes")} desc={t("nodeTabs.description")}>
+        <div ref={setHeaderActions} className="row wrap" />
+      </PageHeader>
       <nav className="hostTabs nodeTabs" aria-label={t("nodes")}>
         {tabs.map(([tab, Icon]) => (
           <Link
@@ -65,9 +67,11 @@ export default function InboundsPage() {
           </Link>
         ))}
       </nav>
-      {active === "managed" && <ManagedTab />}
-      {active === "external" && <ExternalNodesTab />}
-      {active === "relays" && <RelaysTab />}
+      {active === "managed" && <ManagedTab headerActions={headerActions} />}
+      {active === "external" && (
+        <ExternalNodesTab headerActions={headerActions} />
+      )}
+      {active === "relays" && <RelaysTab headerActions={headerActions} />}
     </>
   );
 }

@@ -1,6 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { Layers, Plus } from "lucide-react";
 import { useState } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { Link, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
@@ -15,6 +16,7 @@ import {
   type ListView,
   SearchBox,
   ViewSwitch,
+  useNarrowViewport,
 } from "../../components/common/ManagementTools";
 import { QRCodeSvg } from "../../components/common/QRCodeSvg";
 import { Badge, Button, Dialog, Input, Select } from "../../components/ui";
@@ -44,12 +46,14 @@ export function InboundManager({
   kernels,
   records,
   hideHeader = false,
+  headerActions,
 }: {
   hosts: Node[];
   nodeId?: number;
   kernels: KernelCapabilities[];
   records: Inbound[];
   hideHeader?: boolean;
+  headerActions?: HTMLElement | null;
 }) {
   const { t } = useTranslation();
   const [params, setParams] = useSearchParams();
@@ -63,6 +67,8 @@ export function InboundManager({
       ? "table"
       : "cards",
   );
+  const narrow = useNarrowViewport();
+  const effectiveView: ListView = narrow ? "cards" : view;
   const [modal, open] = useState<Modal | null>(null);
   const hostDetail = nodeId !== undefined;
   const byId = new Map(hosts.map((h) => [h.id, h]));
@@ -142,7 +148,7 @@ export function InboundManager({
       host={byId.get(item.node_id)}
       kernel={kernels.find((k) => k.type === item.kernel_type)}
       hostDetail={hostDetail}
-      view={view}
+      view={effectiveView}
       sharing={share.isPending}
       onShare={() => {
         open({
@@ -158,8 +164,30 @@ export function InboundManager({
     />
   ));
 
+  const primaryButtons = (
+    <>
+      <Button
+        className="subtle"
+        disabled={!hosts.length || !kernels.length}
+        onClick={() => open({ action: "blueprint" })}
+      >
+        <Layers size={15} />
+        {t("blueprints.button")}
+      </Button>
+      <Button
+        className="primary"
+        disabled={!hosts.length || !kernels.length}
+        onClick={() => open({ action: "newInbound" })}
+      >
+        <Plus size={15} />
+        {t("newInbound")}
+      </Button>
+    </>
+  );
+
   return (
     <>
+      {headerActions && createPortal(primaryButtons, headerActions)}
       {!hostDetail && (
         <>
           {!hideHeader && (
@@ -223,29 +251,16 @@ export function InboundManager({
               </option>
             ))}
           </Select>
-          <ViewSwitch
-            value={view}
-            onChange={(next) => {
-              setView(next);
-              localStorage.setItem("orbishub.inbounds.view", next);
-            }}
-          />
-          <Button
-            className="subtle"
-            disabled={!hosts.length || !kernels.length}
-            onClick={() => open({ action: "blueprint" })}
-          >
-            <Layers size={15} />
-            {t("blueprints.button")}
-          </Button>
-          <Button
-            className="primary"
-            disabled={!hosts.length || !kernels.length}
-            onClick={() => open({ action: "newInbound" })}
-          >
-            <Plus size={15} />
-            {t("newInbound")}
-          </Button>
+          {!narrow && (
+            <ViewSwitch
+              value={view}
+              onChange={(next) => {
+                setView(next);
+                localStorage.setItem("orbishub.inbounds.view", next);
+              }}
+            />
+          )}
+          {!headerActions && primaryButtons}
         </div>
       </div>
       {!items.length ? (
@@ -277,7 +292,7 @@ export function InboundManager({
             )
           )}
         </EmptyState>
-      ) : view === "cards" ? (
+      ) : effectiveView === "cards" ? (
         <div className="managementGrid">{rows}</div>
       ) : (
         <div className="managementTableWrap">

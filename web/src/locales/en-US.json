@@ -549,13 +549,48 @@
   "sidebarUI": {
     "accountSecurity": "Open account security for {{username}}",
     "switchLanguage": "Switch to {{language}}",
-    "switchTheme": "Switch to {{theme}} mode"
+    "switchTheme": "Switch to {{theme}} mode",
+    "groups": {
+      "infrastructure": "Infrastructure",
+      "deliverySystem": "Delivery & System"
+    },
+    "alerts": {
+      "hostsOffline": "{{count}} enabled host(s) offline",
+      "hostsExpiring": "{{count}} host(s) expiring soon",
+      "relaysBroken": "{{count}} broken relay chain(s)",
+      "certsFailed": "{{count}} certificate(s) failed",
+      "certsExpiring": "{{count}} certificate(s) expiring soon"
+    }
+  },
+  "commandPalette": {
+    "title": "Quick jump",
+    "trigger": "Search…",
+    "triggerHint": "Open quick search ({{shortcut}})",
+    "placeholder": "Search hosts, users, pages, or settings…",
+    "results": "Search results",
+    "empty": "No matching items",
+    "hintNavigate": "Navigate",
+    "hintOpen": "Open",
+    "hintClose": "Close",
+    "count": "{{count}} results",
+    "groups": {
+      "actions": "Quick actions",
+      "hosts": "Hosts",
+      "users": "Users",
+      "pages": "Pages & settings"
+    }
+  },
+  "templateUI": {
+    "lines": "{{count}} lines",
+    "setDefault": "Set default",
+    "clone": "Clone template",
+    "copySuffix": "Copy"
   },
   "workspace": "Workspace",
   "platform": "Infrastructure",
   "access": "Administration",
   "home": "Overview",
-  "nodes": "Nodes",
+  "nodes": "Nodes & Relays",
   "nodeTabs": {
     "description": "Manage hosted inbounds, external proxies and two-hop relay routes.",
     "managed": "Managed nodes",
@@ -1680,6 +1715,17 @@
     "all": "All",
     "statusFilter": "Filter by host status",
     "clearHostFilter": "Clear host filter",
+    "sortLabel": "Sort hosts",
+    "sort": {
+      "default": "Default order",
+      "rate": "Highest rate",
+      "traffic": "Most traffic",
+      "expiry": "Expiring soonest",
+      "latency": "Lowest latency",
+      "cpu": "Highest CPU"
+    },
+    "tagFilter": "Filter hosts by tag",
+    "clearTagFilter": "Clear tag filter",
     "statusKernel": "Status / Kernel",
     "rate": "Live rate",
     "traffic": "Host traffic",

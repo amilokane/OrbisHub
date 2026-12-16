@@ -1,19 +1,37 @@
-import { Plus } from "lucide-react";
+import { CopyPlus, Pencil, Plus, Star, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { type SubTemplate, useResource } from "../api";
-import { EmptyState, ErrorState, PageHeader } from "../components/common";
+import {
+  CopyButton,
+  EmptyState,
+  ErrorState,
+  PageHeader,
+} from "../components/common";
 import { SearchBox } from "../components/common/ManagementTools";
 import { Badge, Button, Card, Skeleton } from "../components/ui";
 import { Confirm, useWrite } from "../features/subscription";
-import TemplateForm from "../features/templates/TemplateForm";
+import TemplateForm, {
+  type TemplateDraft,
+} from "../features/templates/TemplateForm";
+import "../features/templates/templates.css";
+
+type EditorState =
+  | { kind: "new"; draft?: TemplateDraft }
+  | { kind: "edit"; item: SubTemplate };
+
+function countLines(content: string) {
+  if (!content) return 0;
+  return content.split(/\r?\n/).length;
+}
+
 export default function TemplatesPage() {
   const { t, i18n } = useTranslation();
   const q = useResource<SubTemplate[]>("templates");
   const [format, set] = useState<"allFormats" | SubTemplate["format"]>(
     "allFormats",
   );
-  const [editor, edit] = useState<SubTemplate | null | undefined>();
+  const [editor, edit] = useState<EditorState>();
   const [pending, confirm] = useState<SubTemplate>();
   const write = useWrite("templates", () => confirm(undefined));
   const [search, setSearch] = useState("");
@@ -26,7 +44,7 @@ export default function TemplatesPage() {
   return (
     <>
       <PageHeader title={t("templates")} desc={t("templatesDesc")}>
-        <Button className="primary" onClick={() => edit(null)}>
+        <Button className="primary" onClick={() => edit({ kind: "new" })}>
           <Plus size={15} aria-hidden="true" />
           {t("newTemplate")}
         </Button>
@@ -69,40 +87,107 @@ export default function TemplatesPage() {
               {t("usersUI.clear")}
             </Button>
           ) : (
-            <Button className="primary" onClick={() => edit(null)}>
+            <Button className="primary" onClick={() => edit({ kind: "new" })}>
               {t("newTemplate")}
             </Button>
           )}
         </EmptyState>
       ) : (
-        <div className="nodeGrid">
+        <div className="nodeGrid templateGrid">
           {rows.map((x) => (
-            <Card key={x.id} className="stack certCard">
-              <h2>{x.name}</h2>
-              <div>
-                <Badge>{t(x.format)}</Badge>
-                {x.is_default && (
-                  <Badge className="success">{t("defaultTemplate")}</Badge>
-                )}
+            <Card key={x.id} className="templateCard">
+              <div className="templateCardHead">
+                <h2>{x.name}</h2>
+                <div className="templateBadges">
+                  <Badge>{t(x.format)}</Badge>
+                  {x.is_default && (
+                    <Badge className="success">{t("defaultTemplate")}</Badge>
+                  )}
+                </div>
               </div>
-              <small>
-                {t("updated")}:{" "}
-                {new Date(x.updated_at).toLocaleString(i18n.language)}
-              </small>
-              <pre className="preview">{x.content.slice(0, 360)}</pre>
-              <div className="row">
-                <Button onClick={() => edit(x)}>{t("editTemplate")}</Button>
-                <Button className="danger" onClick={() => confirm(x)}>
-                  {t("delete")}
+              <div className="templateMeta">
+                <span>
+                  {t("templateUI.lines", { count: countLines(x.content) })}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  {t("updated")}:{" "}
+                  {new Date(x.updated_at).toLocaleString(i18n.language)}
+                </span>
+              </div>
+              <pre className="templatePreview">{x.content.slice(0, 600)}</pre>
+              <div className="templateActions">
+                <Button
+                  className="sm"
+                  onClick={() => edit({ kind: "edit", item: x })}
+                >
+                  <Pencil size={13} aria-hidden="true" />
+                  {t("editTemplate")}
                 </Button>
+                {!x.is_default && (
+                  <Button
+                    className="sm subtle"
+                    disabled={write.isPending}
+                    onClick={() =>
+                      write.mutate({
+                        method: "PUT",
+                        suffix: `/${x.id}`,
+                        body: {
+                          name: x.name,
+                          format: x.format,
+                          content: x.content,
+                          is_default: true,
+                        },
+                      })
+                    }
+                  >
+                    <Star size={13} aria-hidden="true" />
+                    {t("templateUI.setDefault")}
+                  </Button>
+                )}
+                <div className="templateIconActions">
+                  <Button
+                    className="sm ghost iconBtn"
+                    aria-label={t("templateUI.clone")}
+                    title={t("templateUI.clone")}
+                    onClick={() =>
+                      edit({
+                        kind: "new",
+                        draft: {
+                          name: `${x.name} (${t("templateUI.copySuffix")})`,
+                          format: x.format,
+                          content: x.content,
+                          is_default: false,
+                        },
+                      })
+                    }
+                  >
+                    <CopyPlus size={14} aria-hidden="true" />
+                  </Button>
+                  <CopyButton
+                    value={x.content}
+                    label=""
+                    className="sm ghost iconBtn"
+                    aria-label={t("copy")}
+                  />
+                  <Button
+                    className="sm ghost danger iconBtn"
+                    aria-label={t("delete")}
+                    title={t("delete")}
+                    onClick={() => confirm(x)}
+                  >
+                    <Trash2 size={14} aria-hidden="true" />
+                  </Button>
+                </div>
               </div>
             </Card>
           ))}
         </div>
       )}
-      {editor !== undefined && (
+      {editor && (
         <TemplateForm
-          item={editor ?? undefined}
+          item={editor.kind === "edit" ? editor.item : undefined}
+          draft={editor.kind === "new" ? editor.draft : undefined}
           onClose={() => edit(undefined)}
         />
       )}

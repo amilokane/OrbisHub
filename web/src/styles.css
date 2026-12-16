@@ -294,7 +294,7 @@ dialog {
 }
 .sidebarHead {
   flex: none;
-  height: 60px;
+  height: 58px;
   padding: 0 20px;
   display: flex;
   align-items: center;
@@ -303,6 +303,82 @@ dialog {
   --mark-size: 28px;
   font-size: 17px;
   font-weight: 650;
+}
+.sidebarSearchWrap {
+  flex: none;
+  padding: 0 12px 6px;
+}
+.sidebarSearchTrigger {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 33px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: color-mix(in oklch, var(--foreground) 3.5%, var(--card));
+  color: var(--muted-foreground);
+  font-size: 12px;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms
+    ease;
+}
+.sidebarSearchTrigger:hover {
+  background: var(--card);
+  border-color: color-mix(in oklch, var(--foreground) 16%, var(--border));
+  color: var(--foreground);
+}
+.sidebarSearchText {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sidebarSearchKbd {
+  flex: none;
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--card);
+  color: var(--muted-foreground);
+  font: 550 10px / 1.35 var(--font-mono);
+}
+.sidebarSection + .sidebarSection {
+  margin-top: 12px;
+}
+.sidebarGroupLabel {
+  padding: 0 11px 5px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: color-mix(in oklch, var(--muted-foreground) 82%, transparent);
+  user-select: none;
+}
+.sidebarNav a {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  height: 36px;
+  padding: 0 11px;
+  border-radius: 8px;
+  white-space: nowrap;
+  color: var(--muted-foreground);
+  font-weight: 500;
+}
+.sidebarStatusDot {
+  margin-inline-start: auto;
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--warning);
+}
+.sidebarStatusDot[data-tone="danger"] {
+  background: var(--destructive);
 }
 .shellIcon {
   display: grid;
@@ -336,18 +412,6 @@ dialog {
   width: 36px;
   margin: 8px 11px 10px;
   border-color: color-mix(in oklch, var(--foreground) 10%, transparent);
-}
-.sidebarNav a {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex: none;
-  height: 36px;
-  padding: 0 11px;
-  border-radius: 8px;
-  white-space: nowrap;
-  color: var(--muted-foreground);
-  font-weight: 500;
 }
 .sidebarNav a.active {
   color: var(--foreground);
@@ -450,6 +514,25 @@ dialog {
   padding-inline: 0;
   justify-content: center;
 }
+.collapsed .sidebarSearchWrap {
+  padding-inline: 12px;
+}
+.collapsed .sidebarSearchTrigger {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  margin-inline: auto;
+  justify-content: center;
+}
+.collapsed .sidebarSection + .sidebarSection {
+  margin-top: 6px;
+}
+.collapsed .sidebarStatusDot {
+  position: absolute;
+  top: 7px;
+  right: 9px;
+  margin: 0;
+}
 .collapsed .brandWordmark,
 .shellHeader .brandWordmark {
   position: absolute;
@@ -495,6 +578,16 @@ dialog {
 }
 .shellHeader .brand {
   --mark-size: 24px;
+}
+.shellHeaderTitle {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.shellHeaderSearch {
+  margin-inline-start: auto;
 }
 .drawerTrigger {
   width: 32px;

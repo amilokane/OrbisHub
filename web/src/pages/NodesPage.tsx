@@ -1,6 +1,16 @@
 import { useMutation } from "@tanstack/react-query";
-import { Boxes, Layers, Plus, Server, X } from "lucide-react";
-import { useState } from "react";
+import {
+  ArrowDownWideNarrow,
+  Boxes,
+  Check,
+  ChevronDown,
+  Layers,
+  Plus,
+  Server,
+  Tag,
+  X,
+} from "lucide-react";
+import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
@@ -13,11 +23,18 @@ import {
   useResource,
 } from "../api";
 import { NodeForm } from "../components/NodeForm";
-import { ConfirmDialog, EmptyState, ErrorState } from "../components/common";
 import {
+  ConfirmDialog,
+  EmptyState,
+  ErrorState,
+  PageHeader,
+} from "../components/common";
+import {
+  ActionMenu,
   type ListView,
   SearchBox,
   ViewSwitch,
+  useNarrowViewport,
 } from "../components/common/ManagementTools";
 import { Button, Dialog, Skeleton } from "../components/ui";
 import { Deployment } from "../features/hosts/Deployment";
@@ -42,6 +59,62 @@ import {
 import "../features/hosts/hosts.css";
 
 const storageKey = "orbishub.hosts.view";
+const hostSorts = [
+  "default",
+  "rate",
+  "traffic",
+  "expiry",
+  "latency",
+  "cpu",
+] as const;
+type HostSort = (typeof hostSorts)[number];
+
+function avgLatencyMs(node: Node): number {
+  if (!node.online || !node.latency?.points?.length) {
+    return Number.POSITIVE_INFINITY;
+  }
+  const ok = node.latency.points.filter((p) => p.ok && p.latency_ms > 0);
+  if (!ok.length) return Number.POSITIVE_INFINITY;
+  return ok.reduce((sum, p) => sum + p.latency_ms, 0) / ok.length;
+}
+
+function compareNodes(a: Node, b: Node, sort: HostSort): number {
+  switch (sort) {
+    case "rate": {
+      if (a.online !== b.online) return a.online ? -1 : 1;
+      const diff =
+        (b.up_rate ?? 0) +
+        (b.down_rate ?? 0) -
+        ((a.up_rate ?? 0) + (a.down_rate ?? 0));
+      return diff || a.id - b.id;
+    }
+    case "traffic": {
+      const diff = (b.traffic_used ?? 0) - (a.traffic_used ?? 0);
+      return diff || a.id - b.id;
+    }
+    case "expiry": {
+      const ta = a.expire_at
+        ? Date.parse(a.expire_at)
+        : Number.POSITIVE_INFINITY;
+      const tb = b.expire_at
+        ? Date.parse(b.expire_at)
+        : Number.POSITIVE_INFINITY;
+      return ta - tb || a.id - b.id;
+    }
+    case "latency": {
+      const diff = avgLatencyMs(a) - avgLatencyMs(b);
+      return diff || a.id - b.id;
+    }
+    case "cpu": {
+      if (a.online !== b.online) return a.online ? -1 : 1;
+      const diff = (b.cpu_percent ?? 0) - (a.cpu_percent ?? 0);
+      return diff || a.id - b.id;
+    }
+    default:
+      return 0;
+  }
+}
+
 export default function NodesPage() {
   const { t } = useTranslation();
   const q = useResource<Node[]>("nodes", 10000);
@@ -50,6 +123,9 @@ export default function NodesPage() {
   const tab = params.get("tab") === "kernels" ? "kernels" : "hosts";
   const [search, find] = useState("");
   const [status, filter] = useState<"all" | "online" | "offline">("all");
+  const sort =
+    hostSorts.find((value) => value === params.get("sort")) ?? "default";
+  const activeTag = params.get("tag")?.trim() ?? "";
   const [localModal, setLocalModal] = useState<{
     action: HostAction | "create" | "fleet";
     id?: number;
@@ -58,18 +134,29 @@ export default function NodesPage() {
     localModal ??
     (params.get("create") === "1"
       ? { action: "create" as const, id: undefined }
-      : null);
+      : params.get("fleet") === "1"
+        ? { action: "fleet" as const, id: undefined }
+        : null);
   function open(next: typeof localModal) {
     setLocalModal(next);
-    if (params.has("create")) {
+    if (params.has("create") || params.has("fleet")) {
       const updated = new URLSearchParams(params);
       updated.delete("create");
+      updated.delete("fleet");
       setParams(updated, { replace: true });
     }
+  }
+  function updateParam(key: string, value: string) {
+    const next = new URLSearchParams(params);
+    if (value) next.set(key, value);
+    else next.delete(key);
+    setParams(next, { replace: true });
   }
   const [view, setView] = useState<ListView>(() =>
     localStorage.getItem(storageKey) === "table" ? "table" : "cards",
   );
+  const narrow = useNarrowViewport();
+  const effectiveView: ListView = narrow ? "cards" : view;
   const chooseView = (next: ListView) => {
     setView(next);
     localStorage.setItem(storageKey, next);
@@ -78,18 +165,36 @@ export default function NodesPage() {
   const targets = settings.data?.latency_targets ?? [];
   const online = hosts.filter((n) => n.online).length;
   const counts = { all: hosts.length, online, offline: hosts.length - online };
+  const tagCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const h of hosts) {
+      for (const raw of h.tags ?? []) {
+        const tag = raw.trim();
+        if (tag) map.set(tag, (map.get(tag) ?? 0) + 1);
+      }
+    }
+    return Array.from(map.entries()).sort(
+      (a, b) => b[1] - a[1] || a[0].localeCompare(b[0]),
+    );
+  }, [hosts]);
   const onAction = (action: HostAction, id: number) => open({ action, id });
   const node = hosts.find((n) => n.id === modal?.id);
   const query = search.trim().toLowerCase();
-  const visible = hosts.filter(
-    (n) =>
-      (!params.has("node") || String(n.id) === params.get("node")) &&
-      (status === "all" || (status === "online") === n.online) &&
-      [n.name, n.host, ...(n.tags ?? [])]
-        .join(" ")
-        .toLowerCase()
-        .includes(query),
-  );
+  const visible = useMemo(() => {
+    const filtered = hosts.filter(
+      (n) =>
+        (!params.has("node") || String(n.id) === params.get("node")) &&
+        (status === "all" || (status === "online") === n.online) &&
+        (!activeTag ||
+          (n.tags ?? []).some((tag) => tag.trim() === activeTag)) &&
+        [n.name, n.host, ...(n.tags ?? [])]
+          .join(" ")
+          .toLowerCase()
+          .includes(query),
+    );
+    if (sort === "default") return filtered;
+    return [...filtered].sort((a, b) => compareNodes(a, b, sort));
+  }, [hosts, params, status, activeTag, query, sort]);
   const totals = hosts.reduce(
     (sum, n) => ({
       up: sum.up + (n.online ? (n.up_rate ?? 0) : 0),
@@ -139,10 +244,16 @@ export default function NodesPage() {
   });
   return (
     <>
-      <header className="hostPageHead">
-        <h1>{t("hosts")}</h1>
-        <p>{t("nodesDesc")}</p>
-      </header>
+      <PageHeader title={t("hosts")} desc={t("nodesDesc")}>
+        {hosts.length > 0 && (
+          <Button className="subtle" onClick={() => open({ action: "fleet" })}>
+            <Layers size={15} aria-hidden="true" /> {t("fleet.button")}
+          </Button>
+        )}
+        <Button className="primary" onClick={() => open({ action: "create" })}>
+          <Plus size={15} aria-hidden="true" /> {t("create")}
+        </Button>
+      </PageHeader>
       <nav className="hostTabs" aria-label={t("hostViews.tabs")}>
         {(["hosts", "kernels"] as const).map((kind) => {
           const next = new URLSearchParams(params);
@@ -168,21 +279,30 @@ export default function NodesPage() {
               value={search}
               onChange={find}
             />
-            <ViewSwitch value={view} onChange={chooseView} cardsFirst />
-            {hosts.length > 0 && (
-              <Button
-                className="subtle"
-                onClick={() => open({ action: "fleet" })}
-              >
-                <Layers size={15} aria-hidden="true" /> {t("fleet.button")}
-              </Button>
-            )}
-            <Button
-              className="primary"
-              onClick={() => open({ action: "create" })}
-            >
-              <Plus size={15} aria-hidden="true" /> {t("create")}
-            </Button>
+            <div className="toolbarGroup hostToolbarControls">
+              <ActionMenu
+                aria-label={t("hostsUI.sortLabel")}
+                trigger={
+                  <>
+                    <ArrowDownWideNarrow size={15} />
+                    {t(`hostsUI.sort.${sort}`)}
+                    <ChevronDown size={12} />
+                  </>
+                }
+                groups={[
+                  hostSorts.map((value) => ({
+                    id: value,
+                    label: t(`hostsUI.sort.${value}`),
+                    icon: sort === value ? <Check size={14} /> : undefined,
+                    onSelect: () =>
+                      updateParam("sort", value === "default" ? "" : value),
+                  })),
+                ]}
+              />
+              {!narrow && (
+                <ViewSwitch value={view} onChange={chooseView} cardsFirst />
+              )}
+            </div>
           </div>
           <div className="hostFilters">
             <fieldset
@@ -211,11 +331,7 @@ export default function NodesPage() {
                 <button
                   type="button"
                   aria-label={t("hostsUI.clearHostFilter")}
-                  onClick={() => {
-                    const next = new URLSearchParams(params);
-                    next.delete("node");
-                    setParams(next);
-                  }}
+                  onClick={() => updateParam("node", "")}
                 >
                   {t("charts.hostId", { id: params.get("node") })}
                   <X size={12} aria-hidden="true" />
@@ -230,6 +346,40 @@ export default function NodesPage() {
               })}
             </small>
           </div>
+          {tagCounts.length > 0 && (
+            <fieldset
+              className="hostPills hostTagFilters"
+              aria-label={t("hostsUI.tagFilter")}
+            >
+              <span className="hostTagFilterIcon" aria-hidden="true">
+                <Tag size={13} />
+              </span>
+              {tagCounts.map(([tag, count]) => (
+                <button
+                  type="button"
+                  key={tag}
+                  aria-pressed={activeTag === tag}
+                  onClick={() =>
+                    updateParam("tag", activeTag === tag ? "" : tag)
+                  }
+                >
+                  <span>{tag}</span>
+                  <span className="pillCount">{count}</span>
+                </button>
+              ))}
+              {activeTag && (
+                <button
+                  type="button"
+                  className="hostTagClear"
+                  aria-label={t("hostsUI.clearTagFilter")}
+                  onClick={() => updateParam("tag", "")}
+                >
+                  <X size={12} aria-hidden="true" />
+                  {t("usersUI.clear")}
+                </button>
+              )}
+            </fieldset>
+          )}
         </>
       )}
       {q.error ? (
@@ -249,6 +399,7 @@ export default function NodesPage() {
                 filter("all");
                 const next = new URLSearchParams(params);
                 next.delete("node");
+                next.delete("tag");
                 setParams(next);
               }}
             >
@@ -256,7 +407,7 @@ export default function NodesPage() {
             </Button>
           )}
         </EmptyState>
-      ) : view === "cards" ? (
+      ) : effectiveView === "cards" ? (
         <div className="managementGrid hostGrid">
           {visible.map((n) => (
             <HostCard

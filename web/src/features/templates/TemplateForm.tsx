@@ -3,13 +3,22 @@ import { useTranslation } from "react-i18next";
 import type { SubTemplate } from "../../api";
 import { Button, Dialog, Switch } from "../../components/ui";
 import { useWrite } from "../subscription";
+export type TemplateDraft = {
+  name: string;
+  format: SubTemplate["format"];
+  content: string;
+  is_default?: boolean;
+};
+
 export default function TemplateForm({
   item,
+  draft,
   onClose,
-}: { item?: SubTemplate; onClose: () => void }) {
+}: { item?: SubTemplate; draft?: TemplateDraft; onClose: () => void }) {
   const { t } = useTranslation();
   const write = useWrite("templates", onClose);
   const [invalid, setInvalid] = useState<"invalidJsonObject" | "invalidYaml">();
+  const seed = item ?? draft;
   return (
     <Dialog title={t(item ? "editTemplate" : "newTemplate")} onClose={onClose}>
       <form
@@ -57,12 +66,12 @@ export default function TemplateForm({
             required
             name="name"
             pattern=".*\S.*"
-            defaultValue={item?.name}
+            defaultValue={seed?.name}
           />
         </label>
         <label>
           {t("format")}
-          <select name="format" defaultValue={item?.format}>
+          <select name="format" defaultValue={seed?.format}>
             {(["mihomo", "singbox"] as const).map((s) => (
               <option key={s} value={s}>
                 {t(s)}
@@ -75,7 +84,7 @@ export default function TemplateForm({
           <Switch
             id="template-default"
             name="default"
-            defaultChecked={item?.is_default}
+            defaultChecked={seed?.is_default}
           />
         </label>
         <label>
@@ -99,7 +108,7 @@ export default function TemplateForm({
               );
               setInvalid(undefined);
             }}
-            defaultValue={item?.content}
+            defaultValue={seed?.content}
           />
         </label>
         {invalid && (

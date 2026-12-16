@@ -1,0 +1,226 @@
+html:has(.cmdBackdrop) {
+  overflow: hidden;
+}
+
+.cmdBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  align-items: start;
+  justify-items: center;
+  padding: min(14vh, 112px) 16px 24px;
+  background: rgb(0 0 0 / 42%);
+  backdrop-filter: blur(4px);
+}
+
+.cmdDialog {
+  position: static;
+  inset: auto;
+  margin: 0;
+  width: min(580px, 100%);
+  max-height: min(72dvh, 540px);
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: var(--shadow-popover);
+}
+
+.cmdInputRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.cmdInputRow > svg {
+  flex: none;
+  color: var(--muted-foreground);
+}
+
+.cmdInputRow input {
+  flex: 1;
+  min-width: 0;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 14px;
+  box-shadow: none;
+}
+
+.cmdInputRow input:focus,
+.cmdInputRow input:focus-visible {
+  outline: none;
+  border-color: transparent;
+}
+
+.cmdEsc {
+  flex: none;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font: 550 11px / 1.3 var(--font-mono);
+}
+
+.cmdList {
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  min-height: 0;
+}
+
+.cmdGroup + .cmdGroup {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.cmdGroupLabel {
+  padding: 4px 10px 5px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--muted-foreground);
+}
+
+.cmdItem {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--foreground);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  transition: background-color 100ms ease;
+}
+
+.cmdItem[data-active="true"] {
+  background: var(--muted);
+}
+
+.cmdItemIcon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  background: color-mix(in oklch, var(--foreground) 5%, transparent);
+  color: var(--muted-foreground);
+}
+
+.cmdItem[data-active="true"] .cmdItemIcon {
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: var(--shadow-card);
+}
+
+.cmdItemBody {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.cmdItemText {
+  display: grid;
+  min-width: 0;
+  gap: 1px;
+}
+
+.cmdItemTitle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 560;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cmdItemSub {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cmdItemMeta {
+  flex: none;
+  font: 11px / 1.3 var(--font-mono);
+  color: var(--muted-foreground);
+}
+
+.cmdEmpty {
+  padding: 28px 16px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--muted-foreground);
+}
+
+.cmdFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--border);
+  background: color-mix(in oklch, var(--muted) 45%, var(--card));
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+
+.cmdHints {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.cmdHints span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.cmdHints kbd {
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--card);
+  font: 550 10px / 1.4 var(--font-mono);
+  color: var(--foreground);
+}
+
+@media (max-width: 640px) {
+  .cmdBackdrop {
+    padding: 12px 10px;
+  }
+  .cmdDialog {
+    max-height: 82dvh;
+  }
+  .cmdFoot {
+    display: none;
+  }
+}

@@ -1,6 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { ArrowRight, Pencil, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import {
@@ -77,7 +78,9 @@ async function refreshRelays() {
   ]);
 }
 
-export function RelaysTab() {
+export function RelaysTab({
+  headerActions,
+}: { headerActions?: HTMLElement | null } = {}) {
   const { t } = useTranslation();
   const [search, setSearch] = useState("");
   const [mode, setMode] = useState("");
@@ -154,8 +157,16 @@ export function RelaysTab() {
         .includes(query),
     );
 
+  const createButton = (
+    <Button className="primary" onClick={() => open({ type: "form" })}>
+      <Plus size={15} />
+      {t("relayUI.create")}
+    </Button>
+  );
+
   return (
     <>
+      {headerActions && createPortal(createButton, headerActions)}
       <div className="managementToolbar">
         <SearchBox
           label={t("relayUI.search")}
@@ -175,10 +186,7 @@ export function RelaysTab() {
               </option>
             ))}
           </Select>
-          <Button className="primary" onClick={() => open({ type: "form" })}>
-            <Plus size={15} />
-            {t("relayUI.create")}
-          </Button>
+          {!headerActions && createButton}
         </div>
       </div>
       {!routes.length && (

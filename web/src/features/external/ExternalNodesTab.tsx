@@ -11,6 +11,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import {
@@ -315,7 +316,9 @@ function ExternalCard({
   );
 }
 
-export function ExternalNodesTab() {
+export function ExternalNodesTab({
+  headerActions,
+}: { headerActions?: HTMLElement | null } = {}) {
   const { t } = useTranslation();
   const nodes = useResource<ExternalNode[]>("external-nodes");
   const subs = useResource<ExternalSubscription[]>("external-subscriptions");
@@ -442,41 +445,66 @@ export function ExternalNodesTab() {
     });
   };
 
+  const pageActions = (
+    <>
+      <Button onClick={() => open({ kind: "add" })}>
+        <Plus size={15} />
+        {t("externalNodes.add")}
+      </Button>
+      <Button onClick={() => open({ kind: "import" })}>
+        <Link2 size={15} />
+        {t("externalNodes.import")}
+      </Button>
+      <Button className="primary" onClick={() => open({ kind: "addSub" })}>
+        <Rss size={15} />
+        {t("externalNodes.addSub")}
+      </Button>
+    </>
+  );
+
   return (
     <>
-      <section className="externalSubsSection">
-        <div className="externalSubHeader">
-          <h3>
-            <Rss size={15} />
-            {t("externalNodes.subsTitle")}
-            {!!subs.data?.length && <Badge>{subs.data.length}</Badge>}
-          </h3>
-          <Button className="primary" onClick={() => open({ kind: "addSub" })}>
-            <Plus size={15} />
-            {t("externalNodes.addSub")}
-          </Button>
-        </div>
-        {!!subs.data?.length && (
-          <div className="managementGrid">
-            {subs.data.map((sub) => {
-              const filterKey = `sub:${sub.id}`;
-              return (
-                <SubscriptionCard
-                  key={sub.id}
-                  sub={sub}
-                  activeFilter={sourceFilter === filterKey}
-                  onToggleFilter={() =>
-                    setSourceFilter((cur) =>
-                      cur === filterKey ? "" : filterKey,
-                    )
-                  }
-                  open={open}
-                />
-              );
-            })}
+      {headerActions && createPortal(pageActions, headerActions)}
+      {(!headerActions || !!subs.data?.length) && (
+        <section className="externalSubsSection">
+          <div className="externalSubHeader">
+            <h3>
+              <Rss size={15} />
+              {t("externalNodes.subsTitle")}
+              {!!subs.data?.length && <Badge>{subs.data.length}</Badge>}
+            </h3>
+            {!headerActions && (
+              <Button
+                className="primary"
+                onClick={() => open({ kind: "addSub" })}
+              >
+                <Plus size={15} />
+                {t("externalNodes.addSub")}
+              </Button>
+            )}
           </div>
-        )}
-      </section>
+          {!!subs.data?.length && (
+            <div className="managementGrid">
+              {subs.data.map((sub) => {
+                const filterKey = `sub:${sub.id}`;
+                return (
+                  <SubscriptionCard
+                    key={sub.id}
+                    sub={sub}
+                    activeFilter={sourceFilter === filterKey}
+                    onToggleFilter={() =>
+                      setSourceFilter((cur) =>
+                        cur === filterKey ? "" : filterKey,
+                      )
+                    }
+                    open={open}
+                  />
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
 
       <div className="managementToolbar">
         <div className="toolbarGroup externalFilters">
@@ -511,16 +539,18 @@ export function ExternalNodesTab() {
             ))}
           </Select>
         </div>
-        <div className="toolbarGroup">
-          <Button onClick={() => open({ kind: "add" })}>
-            <Plus size={15} />
-            {t("externalNodes.add")}
-          </Button>
-          <Button onClick={() => open({ kind: "import" })}>
-            <Link2 size={15} />
-            {t("externalNodes.import")}
-          </Button>
-        </div>
+        {!headerActions && (
+          <div className="toolbarGroup">
+            <Button onClick={() => open({ kind: "add" })}>
+              <Plus size={15} />
+              {t("externalNodes.add")}
+            </Button>
+            <Button onClick={() => open({ kind: "import" })}>
+              <Link2 size={15} />
+              {t("externalNodes.import")}
+            </Button>
+          </div>
+        )}
       </div>
 
       {(matches.length > 0 || selectedIds.size > 0) && (

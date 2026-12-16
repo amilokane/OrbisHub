@@ -549,13 +549,48 @@
   "sidebarUI": {
     "accountSecurity": "前往 {{username}} 的账号安全设置",
     "switchLanguage": "切换到{{language}}",
-    "switchTheme": "切换到{{theme}}模式"
+    "switchTheme": "切换到{{theme}}模式",
+    "groups": {
+      "infrastructure": "基础设施",
+      "deliverySystem": "分发与系统"
+    },
+    "alerts": {
+      "hostsOffline": "{{count}} 台启用主机离线",
+      "hostsExpiring": "{{count}} 台主机即将到期",
+      "relaysBroken": "{{count}} 条中转链路异常",
+      "certsFailed": "{{count}} 张证书异常",
+      "certsExpiring": "{{count}} 张证书即将到期"
+    }
+  },
+  "commandPalette": {
+    "title": "快捷跳转",
+    "trigger": "搜索…",
+    "triggerHint": "打开快捷搜索 ({{shortcut}})",
+    "placeholder": "搜索主机、用户、页面或设置…",
+    "results": "搜索结果",
+    "empty": "未找到匹配项",
+    "hintNavigate": "选择",
+    "hintOpen": "跳转",
+    "hintClose": "关闭",
+    "count": "共 {{count}} 项",
+    "groups": {
+      "actions": "快捷操作",
+      "hosts": "主机",
+      "users": "用户",
+      "pages": "页面与设置"
+    }
+  },
+  "templateUI": {
+    "lines": "{{count}} 行",
+    "setDefault": "设为默认",
+    "clone": "克隆模板",
+    "copySuffix": "副本"
   },
   "workspace": "工作空间",
   "platform": "基础设施",
   "access": "管理",
   "home": "系统总览",
-  "nodes": "节点管理",
+  "nodes": "节点编排",
   "nodeTabs": {
     "description": "管理托管入站、外部代理节点及两跳中转链路。",
     "managed": "托管节点",
@@ -1680,6 +1715,17 @@
     "all": "全部",
     "statusFilter": "按在线状态筛选",
     "clearHostFilter": "清除主机筛选",
+    "sortLabel": "主机排序",
+    "sort": {
+      "default": "默认顺序",
+      "rate": "实时速率最高",
+      "traffic": "流量用量最高",
+      "expiry": "最快到期",
+      "latency": "平均延迟最低",
+      "cpu": "CPU 负载最高"
+    },
+    "tagFilter": "按标签筛选主机",
+    "clearTagFilter": "清除标签筛选",
     "statusKernel": "状态 / 内核",
     "rate": "实时速率",
     "traffic": "主机流量",

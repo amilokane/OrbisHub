@@ -7,6 +7,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
@@ -14,6 +15,18 @@ import { Input } from "../ui";
 import "./management.css";
 
 export type ListView = "table" | "cards";
+
+const narrowViewport = matchMedia("(max-width: 640px)");
+function subscribeNarrowViewport(update: () => void) {
+  narrowViewport.addEventListener("change", update);
+  return () => narrowViewport.removeEventListener("change", update);
+}
+export function useNarrowViewport() {
+  return useSyncExternalStore(
+    subscribeNarrowViewport,
+    () => narrowViewport.matches,
+  );
+}
 
 export type ActionMenuItem = {
   id: string;

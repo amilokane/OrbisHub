@@ -34,6 +34,7 @@ import {
   type ListView,
   SearchBox,
   ViewSwitch,
+  useNarrowViewport,
 } from "../components/common/ManagementTools";
 import { Button, Skeleton } from "../components/ui";
 import { MULTI_IP_ALERT_THRESHOLD } from "../features/clientDetect";
@@ -124,6 +125,8 @@ export default function UsersPage() {
   const [view, setView] = useState<ListView>(() =>
     localStorage.getItem(viewKey) === "cards" ? "cards" : "table",
   );
+  const narrow = useNarrowViewport();
+  const effectiveView: ListView = narrow ? "cards" : view;
   const [shareUser, setShareUser] = useState<User>();
   const [selected, setSelected] = useState<Set<number>>(() => new Set());
   useEffect(() => {
@@ -472,13 +475,15 @@ export default function UsersPage() {
                   })),
                 ]}
               />
-              <ViewSwitch
-                value={view}
-                onChange={(next) => {
-                  setView(next);
-                  localStorage.setItem(viewKey, next);
-                }}
-              />
+              {!narrow && (
+                <ViewSwitch
+                  value={view}
+                  onChange={(next) => {
+                    setView(next);
+                    localStorage.setItem(viewKey, next);
+                  }}
+                />
+              )}
             </div>
           </div>
           <fieldset
@@ -557,7 +562,7 @@ export default function UsersPage() {
                 </Button>
               )}
             </div>
-          ) : view === "table" ? (
+          ) : effectiveView === "table" ? (
             <UserTable {...viewProps} />
           ) : (
             <UserCards {...viewProps} />

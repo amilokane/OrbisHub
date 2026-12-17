@@ -1051,59 +1051,21 @@ a.activityRow:hover {
   font-weight: 570;
 }
 
-.rankContent {
-  flex: 1;
-  display: grid;
-  min-width: 0;
-  gap: 5px;
-}
-
-.rankInfo,
-.activityLine,
-.pullSource {
+.activityLine {
   display: flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
 }
 
-.rankInfo {
-  justify-content: space-between;
-}
-
-.rankMetaGroup {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex: none;
-  font-family: var(--font-mono);
-  font-size: 11px;
-}
-
-.rankSplit {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--muted-foreground);
-  font-size: 10px;
-}
-
-.rankTotalBytes small {
-  font-size: 10px;
-  font-weight: 450;
-}
-
-.rankInfo > strong,
 .activityLine strong,
-.pullSource code,
 .todoRow strong {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.activityLine time,
-.pullSource time {
+.activityLine time {
   margin-inline-start: auto;
   flex: none;
   color: var(--muted-foreground);
@@ -1114,22 +1076,9 @@ a.activityRow:hover {
   height: 4px;
 }
 
-.pullMainCol {
-  flex: 1;
-  display: grid;
-  gap: 3px;
-  min-width: 0;
-}
-
 .activityLine .badge {
   font: 550 10px / 1.4 var(--font-mono);
   padding: 1px 5px;
-}
-
-.pullFormatTag {
-  font-size: 11px;
-  color: var(--muted-foreground);
-  white-space: nowrap;
 }
 
 .pullWarnBadge {
@@ -1142,17 +1091,6 @@ a.activityRow:hover {
   background: color-mix(in oklch, var(--warning) 14%, transparent);
   font: 560 10px / 1.5 var(--font-mono);
   white-space: nowrap;
-}
-
-.pullSource {
-  justify-content: space-between;
-  font-size: 11px;
-  color: var(--muted-foreground);
-}
-
-.pullSource code {
-  font-family: var(--font-mono);
-  font-size: 11px;
 }
 
 .todoRow > div,
@@ -1238,10 +1176,6 @@ a.activityRow:hover {
 
 .healthDomainTile strong {
   font: 600 13px / 1.3 var(--font-mono);
-}
-
-.operationsPanel {
-  scroll-margin: 16px;
 }
 
 @container overview (max-width: 1024px) {

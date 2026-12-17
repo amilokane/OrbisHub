@@ -46,7 +46,7 @@ func (s *Server) StartScheduler(parent context.Context) func() {
 			}
 		}()
 	}
-	users := map[int64]bool{}
+	users := map[int64]int64{}
 	nodes := map[int64]bool{}
 	lastEpoch := s.restoreEpoch.Load()
 	start(0, 5*time.Second, func(now time.Time) error {
@@ -55,25 +55,32 @@ func (s *Server) StartScheduler(parent context.Context) func() {
 	})
 	start(50*time.Millisecond, time.Minute, func(now time.Time) error {
 		if curEpoch := s.restoreEpoch.Load(); curEpoch != lastEpoch {
-			users = map[int64]bool{}
+			// A snapshot can predate today's UTC boundary. Retry on the next
+			// maintenance tick until the restored accounts have been checked.
+			if err := s.resetMonthly(now); err != nil {
+				return err
+			}
+			users = map[int64]int64{}
 			nodes = map[int64]bool{}
 			lastEpoch = curEpoch
 		}
-		next := map[int64]bool{}
+		// Quota transitions are handled by the booking transaction and admin edits.
+		// Heartbeat reconciliation retries missed configuration pushes.
+		next := map[int64]int64{}
 		var crossed db.Crossing
-		r, e := s.store.Reader().Query(`SELECT id,username FROM users WHERE enabled AND ((expire_at>0 AND expire_at<=?) OR (traffic_limit>0 AND traffic_used>=traffic_limit))`, now.Unix())
+		r, e := s.store.Reader().Query(`SELECT id,username,expire_at FROM users WHERE enabled AND expire_at>0 AND expire_at<=?`, now.Unix())
 		if e != nil {
 			return e
 		}
 		for r.Next() {
 			var name string
-			var id int64
-			if e = r.Scan(&id, &name); e != nil {
+			var id, expiry int64
+			if e = r.Scan(&id, &name, &expiry); e != nil {
 				r.Close()
 				return e
 			}
-			next[id] = true
-			if !users[id] {
+			next[id] = expiry
+			if users[id] != expiry {
 				crossed.Users = append(crossed.Users, name)
 				crossed.UserIDs = append(crossed.UserIDs, id)
 			}
@@ -83,26 +90,42 @@ func (s *Server) StartScheduler(parent context.Context) func() {
 		if e != nil {
 			return e
 		}
-		users = next
-		if len(crossed.Users) > 0 {
-			s.enforce(0, crossed)
+		// Keep expiry writes in the same database generation as the scan.
+		s.restoreMu.RLock()
+		if s.restoreEpoch.Load() != lastEpoch {
+			s.restoreMu.RUnlock()
+			return nil
 		}
-		if unsuspended, err := s.store.ClearExpiredSuspensions(now.Unix()); err == nil && len(unsuspended) > 0 {
-			if s.ipGuard != nil {
-				for _, uid := range unsuspended {
-					s.ipGuard.clearUser(uid)
-				}
+		var expired db.Crossing
+		for i, uid := range crossed.UserIDs {
+			expiry := next[uid]
+			result, err := s.store.DB.Exec(`INSERT INTO user_activity_logs(user_id,username,category,action,actor,client_ip,detail,created_at)
+    SELECT id,username,'system','expired','system','',?,? FROM users WHERE id=? AND expire_at=? AND enabled
+    AND NOT EXISTS(SELECT 1 FROM user_activity_logs WHERE user_id=? AND action='expired' AND created_at>=?)`, "account expired ("+formatExpirySummary(expiry)+"); proxy access suspended", now.Unix(), uid, expiry, uid, expiry)
+			if err != nil {
+				delete(next, uid)
+				log.Printf("record expiry for user %d: %v", uid, err)
+				continue
 			}
-			if ins, err := s.store.ListAllInbounds(); err == nil {
-				seen := map[db.NodeKernelRef]bool{}
-				for _, in := range ins {
-					k := db.NodeKernelRef{NodeID: in.NodeID, KernelType: in.KernelType}
-					if in.Enabled && !seen[k] {
-						seen[k] = true
-						s.backgroundSync(in.NodeID, in.KernelType)
-					}
-				}
+			if n, _ := result.RowsAffected(); n > 0 {
+				expired.UserIDs = append(expired.UserIDs, uid)
+				expired.Users = append(expired.Users, crossed.Users[i])
 			}
+		}
+		users = next
+		unsuspended, clearErr := s.store.ClearExpiredSuspensions(now.Unix())
+		if clearErr != nil {
+			log.Printf("clear expired suspensions: %v", clearErr)
+		} else if s.ipGuard != nil {
+			for _, uid := range unsuspended {
+				s.ipGuard.clearUser(uid)
+			}
+		}
+		s.restoreMu.RUnlock()
+		// No restore barrier is held during network delivery.
+		if len(expired.Users) > 0 || len(unsuspended) > 0 {
+			expired.QuotaRestored = len(unsuspended) > 0
+			s.enforce(0, expired, lastEpoch)
 		}
 		ns, e := s.store.ListNodes()
 		if e != nil {
@@ -110,17 +133,35 @@ func (s *Server) StartScheduler(parent context.Context) func() {
 		}
 		nextNodes := map[int64]bool{}
 		for _, n := range ns {
-			if n.ExpireAt != nil && !n.ExpireAt.After(now) || n.TrafficLimit > 0 && n.TrafficUsed >= n.TrafficLimit {
+			if n.ExpireAt != nil && !n.ExpireAt.After(now) {
 				nextNodes[n.ID] = true
 				if !nodes[n.ID] {
-					s.enforce(n.ID, db.Crossing{Node: true})
+					s.enforce(n.ID, db.Crossing{Node: true}, lastEpoch)
 				}
 			}
 		}
 		nodes = nextNodes
 		return s.checkScheduledAlerts(now, ns)
 	})
-	start(100*time.Millisecond, time.Hour, s.resetMonthly)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for ctx.Err() == nil {
+			now := time.Now().UTC()
+			next := now.Truncate(24 * time.Hour).Add(24 * time.Hour)
+			if err := s.resetMonthly(now); err != nil {
+				log.Printf("monthly reset: %v", err)
+				next = time.Now().Add(time.Minute)
+			}
+			timer := time.NewTimer(time.Until(next))
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+		}
+	}()
 	start(150*time.Millisecond, 5*time.Minute, func(time.Time) error {
 		return s.forOnlineNodes(ctx, func(id int64) error {
 			_, err := s.ProbeNode(ctx, id)
@@ -144,7 +185,7 @@ func (s *Server) StartScheduler(parent context.Context) func() {
 		return s.syncDueDDNS(ctx, now)
 	})
 	start(450*time.Millisecond, 15*time.Minute, func(now time.Time) error {
-		_, err := s.executeScheduledBackup(ctx, false)
+		_, err := s.executeScheduledBackup(ctx, false, nil)
 		return err
 	})
 	start(500*time.Millisecond, 30*time.Minute, func(now time.Time) error {
@@ -193,6 +234,9 @@ func (s *Server) renewDueCertificates(ctx context.Context, now time.Time) error 
 				return err
 			}
 			if err := s.renewCertificate(ctx, epoch, &current); err != nil {
+				if errors.Is(err, errCertificateRestore) || ctx.Err() != nil {
+					return nil
+				}
 				log.Printf("certificate %d renewal failed", current.ID)
 				errMsg := err.Error()
 				certCopy := current
@@ -216,6 +260,8 @@ func (s *Server) renewDueCertificates(ctx context.Context, now time.Time) error 
 }
 
 func (s *Server) resetMonthly(now time.Time) error {
+	s.restoreMu.RLock()
+	defer s.restoreMu.RUnlock()
 	changed, e := s.store.ResetMonthlyTraffic(now)
 	if e != nil {
 		return e
@@ -225,14 +271,7 @@ func (s *Server) resetMonthly(now time.Time) error {
 		if e != nil {
 			return e
 		}
-		seen := map[db.NodeKernelRef]bool{}
-		for _, i := range ins {
-			k := db.NodeKernelRef{NodeID: i.NodeID, KernelType: i.KernelType}
-			if i.Enabled && !seen[k] {
-				seen[k] = true
-				s.backgroundSync(i.NodeID, i.KernelType)
-			}
-		}
+		s.syncEntries(ins)
 	}
 	return nil
 }

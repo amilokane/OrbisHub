@@ -1,8 +1,9 @@
 package db
 
 import (
-	"github.com/orbishub/orbishub/internal/model"
 	"time"
+
+	"github.com/orbishub/orbishub/internal/model"
 )
 
 const templateCols = `id,name,format,content,is_default,created_at,updated_at`
@@ -12,13 +13,13 @@ func scanTemplate(r scanner) (t model.SubTemplate, e error) {
 	return
 }
 func (s *Store) GetTemplate(id int64) (model.SubTemplate, error) {
-	return scanTemplate(s.DB.QueryRow(`SELECT `+templateCols+` FROM sub_templates WHERE id=?`, id))
+	return scanTemplate(s.Reader().QueryRow(`SELECT `+templateCols+` FROM sub_templates WHERE id=?`, id))
 }
 func (s *Store) DefaultTemplate(f string) (model.SubTemplate, error) {
-	return scanTemplate(s.DB.QueryRow(`SELECT `+templateCols+` FROM sub_templates WHERE format=? AND is_default=1`, f))
+	return scanTemplate(s.Reader().QueryRow(`SELECT `+templateCols+` FROM sub_templates WHERE format=? AND is_default=1`, f))
 }
 func (s *Store) ListTemplates() ([]model.SubTemplate, error) {
-	r, e := s.DB.Query(`SELECT ` + templateCols + ` FROM sub_templates ORDER BY id`)
+	r, e := s.Reader().Query(`SELECT ` + templateCols + ` FROM sub_templates ORDER BY id`)
 	if e != nil {
 		return nil, e
 	}
@@ -57,7 +58,7 @@ func (s *Store) SaveTemplate(t model.SubTemplate) (model.SubTemplate, error) {
 		}
 		t.CreatedAt = now
 	} else {
-		e = affected(tx.Exec(`UPDATE sub_templates SET name=?,format=?,content=?,is_default=?,updated_at=? WHERE id=?`, t.Name, t.Format, t.Content, t.IsDefault, now, t.ID))
+		e = tx.QueryRow(`UPDATE sub_templates SET name=?,format=?,content=?,is_default=?,updated_at=? WHERE id=? RETURNING created_at`, t.Name, t.Format, t.Content, t.IsDefault, now, t.ID).Scan(&t.CreatedAt)
 		if e != nil {
 			return t, e
 		}

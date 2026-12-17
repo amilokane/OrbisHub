@@ -75,7 +75,11 @@ func (a Adapter) RenderServerConfig(ctx spec.RenderContext) ([]byte, error) {
 			if len(c.RealityServerNames) == 0 {
 				return nil, fmt.Errorf("inbound %d: missing Reality server names", i.ID)
 			}
-			st["realitySettings"] = obj{"target": c.RealityDest, "serverNames": c.RealityServerNames, "privateKey": c.RealityPrivateKey, "shortIds": c.RealityShortIDs}
+			shortIDs := c.RealityShortIDs
+			if len(shortIDs) == 0 {
+				shortIDs = []string{""}
+			}
+			st["realitySettings"] = obj{"target": c.RealityDest, "serverNames": c.RealityServerNames, "privateKey": c.RealityPrivateKey, "shortIds": shortIDs}
 		}
 		listen := i.Listen
 		if listen == "" {
@@ -99,9 +103,11 @@ func (a Adapter) RenderServerConfig(ctx spec.RenderContext) ([]byte, error) {
 	if len(routing.CustomDNS) > 0 {
 		servers := make([]string, 0, len(routing.CustomDNS))
 		for _, raw := range routing.CustomDNS {
-			if s := strings.TrimSpace(raw); s != "" {
-				servers = append(servers, s)
+			s := strings.TrimSpace(raw)
+			if s == "" || strings.HasPrefix(strings.ToLower(s), "tls://") {
+				continue
 			}
+			servers = append(servers, s)
 		}
 		if len(servers) > 0 {
 			cfg["dns"] = obj{"servers": servers}
@@ -118,14 +124,38 @@ func (a Adapter) RenderServerConfig(ctx spec.RenderContext) ([]byte, error) {
 	case "ipv6_only":
 		directOut["settings"] = obj{"domainStrategy": "UseIPv6"}
 	}
+	var pfTags []string
+	for _, pf := range ctx.PortForwards {
+		if pf.ListenPort <= 0 || pf.TargetHost == "" || pf.TargetPort <= 0 {
+			continue
+		}
+		tag := fmt.Sprintf("pf-%d", pf.RelayID)
+		pfTags = append(pfTags, tag)
+		ins = append(ins, obj{
+			"tag":      tag,
+			"listen":   "::",
+			"port":     pf.ListenPort,
+			"protocol": "dokodemo-door",
+			"settings": obj{
+				"address": pf.TargetHost,
+				"port":    pf.TargetPort,
+				"network": "tcp,udp",
+			},
+		})
+	}
 	out := []obj{directOut, {"protocol": "blackhole", "tag": "block"}}
 	rules := []obj{}
+	var balancers []obj
+	var obsSelectors []string
 	sources, _, err := ctx.SourceRejectRule(a.Type())
 	if err != nil {
 		return nil, err
 	}
 	if len(sources) > 0 {
 		rules = append(rules, obj{"type": "field", "source": sources, "outboundTag": "block"})
+	}
+	if len(pfTags) > 0 {
+		rules = append(rules, obj{"type": "field", "inboundTag": pfTags, "outboundTag": "direct"})
 	}
 	if routing.BlockBT {
 		rules = append(rules, obj{"type": "field", "protocol": []string{"bittorrent"}, "outboundTag": "block"})
@@ -141,12 +171,39 @@ func (a Adapter) RenderServerConfig(ctx spec.RenderContext) ([]byte, error) {
 		rules = append(rules, obj{"type": "field", "domain": prefixed, "outboundTag": "block"})
 	}
 	for _, relay := range ctx.Relays {
-		tag := "block"
-		if !relay.Reject && spec.SupportsRelay(a.Type(), relay.Target.Protocol, relay.Target.Config.Transport) {
-			tag = fmt.Sprintf("relay-%d", relay.RelayID)
+		inTag := []string{fmt.Sprintf("in-%d", relay.EntryInboundID)}
+		if relay.Reject || !spec.SupportsRelay(a.Type(), relay.Target.Protocol, relay.Target.Config.Transport) {
+			rules = append(rules, obj{"type": "field", "inboundTag": inTag, "outboundTag": "block"})
+			continue
+		}
+		tag := fmt.Sprintf("relay-%d", relay.RelayID)
+		if relay.Strategy == "url_test" && len(relay.Backups) > 0 {
+			prefix := tag + "-"
+			memberCount := 1
+			out = append(out, relayOutbound(relay.Target, fmt.Sprintf("%s0", prefix), relay.Insecure))
+			for idx, bk := range relay.Backups {
+				if !spec.SupportsRelay(a.Type(), bk.Target.Protocol, bk.Target.Config.Transport) {
+					continue
+				}
+				out = append(out, relayOutbound(bk.Target, fmt.Sprintf("%s%d", prefix, idx+1), bk.Insecure))
+				memberCount++
+			}
+			if memberCount > 1 {
+				balTag := tag + "-bal"
+				obsSelectors = append(obsSelectors, prefix)
+				balancers = append(balancers, obj{
+					"tag":      balTag,
+					"selector": []string{prefix},
+					"strategy": obj{"type": "leastPing"},
+				})
+				rules = append(rules, obj{"type": "field", "inboundTag": inTag, "balancerTag": balTag})
+				continue
+			}
+			out[len(out)-1]["tag"] = tag
+		} else {
 			out = append(out, relayOutbound(relay.Target, tag, relay.Insecure))
 		}
-		rules = append(rules, obj{"type": "field", "inboundTag": []string{fmt.Sprintf("in-%d", relay.EntryInboundID)}, "outboundTag": tag})
+		rules = append(rules, obj{"type": "field", "inboundTag": inTag, "outboundTag": tag})
 	}
 	addUnlock := func(tag string, u *model.NodeUnlockConfig, allowAll bool) error {
 		proxy, err := unlockOutbound(tag, u)
@@ -188,23 +245,16 @@ func (a Adapter) RenderServerConfig(ctx spec.RenderContext) ([]byte, error) {
 			return nil, err
 		}
 	}
-	for _, pf := range ctx.PortForwards {
-		if pf.ListenPort <= 0 || pf.TargetHost == "" || pf.TargetPort <= 0 {
-			continue
+	routingObj := obj{"domainStrategy": "IPIfNonMatch", "rules": rules}
+	if len(balancers) > 0 {
+		routingObj["balancers"] = balancers
+		cfg["observatory"] = obj{
+			"subjectSelector": obsSelectors,
+			"probeURL":        "https://www.gstatic.com/generate_204",
+			"probeInterval":   "3m",
 		}
-		ins = append(ins, obj{
-			"tag":      fmt.Sprintf("pf-%d", pf.RelayID),
-			"listen":   "0.0.0.0",
-			"port":     pf.ListenPort,
-			"protocol": "dokodemo-door",
-			"settings": obj{
-				"address": pf.TargetHost,
-				"port":    pf.TargetPort,
-				"network": "tcp,udp",
-			},
-		})
 	}
-	cfg["routing"] = obj{"domainStrategy": "IPIfNonMatch", "rules": rules}
+	cfg["routing"] = routingObj
 	cfg["outbounds"] = out
 	cfg["inbounds"] = ins
 	return json.MarshalIndent(cfg, "", "  ")

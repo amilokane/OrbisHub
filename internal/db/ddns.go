@@ -46,7 +46,7 @@ func (s *Store) SetNodeDDNS(nodeID int64, cfg *model.NodeDDNSConfig, secretJSON 
 
 func (s *Store) GetNodeDDNSSecret(nodeID int64) (string, error) {
 	var raw string
-	err := s.DB.QueryRow(`SELECT dns_config_json FROM node_ddns_secrets WHERE node_id=?`, nodeID).Scan(&raw)
+	err := s.Reader().QueryRow(`SELECT dns_config_json FROM node_ddns_secrets WHERE node_id=?`, nodeID).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "{}", nil
 	}

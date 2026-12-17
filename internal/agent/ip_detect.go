@@ -3,13 +3,12 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"io"
-	"net/http"
 	"net/netip"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/orbishub/orbishub/internal/model"
 	p "github.com/orbishub/orbishub/internal/protocol"
 )
 
@@ -81,10 +80,13 @@ func detectPublicIPWithPolicy(parent context.Context, req p.DetectPublicIPPayloa
 				candidate = strings.TrimSpace(body)
 			}
 			addr, err := netip.ParseAddr(candidate)
-			if err != nil || !addr.IsGlobalUnicast() || addr.IsPrivate() {
+			if err != nil {
 				continue
 			}
 			addr = addr.Unmap()
+			if !addr.IsGlobalUnicast() || model.IsBlockedPublicAddr(addr) {
+				continue
+			}
 			if addr.Is6() != wantV6 {
 				continue
 			}
@@ -116,7 +118,3 @@ func detectPublicIPWithPolicy(parent context.Context, req p.DetectPublicIPPayloa
 		DetectedAt:        time.Now().Unix(),
 	}
 }
-
-// Keep unused imports guard happy if refactored.
-var _ = io.Discard
-var _ = http.StatusOK

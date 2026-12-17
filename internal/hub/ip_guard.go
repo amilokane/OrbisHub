@@ -2,6 +2,7 @@ package hub
 
 import (
 	"fmt"
+	"log"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -27,16 +28,18 @@ type ipGuardEntry struct {
 }
 
 type ipGuardTracker struct {
-	mu      sync.Mutex
-	byUser  map[int64]map[string]ipGuardEntry
-	nodeIPs map[string]bool
-	nodeTS  time.Time
+	mu           sync.Mutex
+	byUser       map[int64]map[string]ipGuardEntry
+	lastActivity map[int64]int64
+	nodeIPs      map[string]bool
+	nodeTS       time.Time
 }
 
 func newIPGuardTracker() *ipGuardTracker {
 	return &ipGuardTracker{
-		byUser:  make(map[int64]map[string]ipGuardEntry),
-		nodeIPs: make(map[string]bool),
+		byUser:       make(map[int64]map[string]ipGuardEntry),
+		lastActivity: make(map[int64]int64),
+		nodeIPs:      make(map[string]bool),
 	}
 }
 
@@ -91,12 +94,7 @@ func (g *ipGuardTracker) refreshNodeIPs(store *db.Store, now time.Time) map[stri
 	return next
 }
 
-func (g *ipGuardTracker) observe(userID int64, rawIP string, nodeID int64, nodeName string, now int64, excluded map[string]bool) (count int, keys []string) {
-	key := NormalizeSourceIP(rawIP)
-	if key == "" || excluded[key] {
-		return 0, nil
-	}
-	cutoff := now - int64(ipGuardWindow/time.Second)
+func (g *ipGuardTracker) observeBatch(userID int64, incoming map[string]ipGuardEntry, cutoff int64, limit int) []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	m := g.byUser[userID]
@@ -104,28 +102,30 @@ func (g *ipGuardTracker) observe(userID int64, rawIP string, nodeID int64, nodeN
 		m = make(map[string]ipGuardEntry)
 		g.byUser[userID] = m
 	}
-	m[key] = ipGuardEntry{rawIP: rawIP, nodeID: nodeID, nodeName: nodeName, lastSeen: now}
+	for k, v := range incoming {
+		if v.lastSeen > m[k].lastSeen {
+			m[k] = v
+		}
+	}
 	for k, v := range m {
 		if v.lastSeen < cutoff {
 			delete(m, k)
 		}
 	}
-	keys = make([]string, 0, len(m))
+	if limit <= 0 || len(m) <= limit {
+		return nil
+	}
+	keys := make([]string, 0, len(m))
 	for k := range m {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
-	return len(keys), keys
+	return keys
 }
 
 func (g *ipGuardTracker) listForUser(userID int64, now int64) []model.OnlineIPEntry {
 	cutoff := now - int64(ipGuardWindow/time.Second)
 	g.mu.Lock()
-	defer g.mu.Unlock()
 	m := g.byUser[userID]
-	if len(m) == 0 {
-		return []model.OnlineIPEntry{}
-	}
 	out := make([]model.OnlineIPEntry, 0, len(m))
 	for k, v := range m {
 		if v.lastSeen < cutoff {
@@ -140,7 +140,11 @@ func (g *ipGuardTracker) listForUser(userID int64, now int64) []model.OnlineIPEn
 			LastSeen: v.lastSeen,
 		})
 	}
+	g.mu.Unlock()
 	sort.Slice(out, func(i, j int) bool {
+		if out[i].LastSeen == out[j].LastSeen {
+			return out[i].Key < out[j].Key
+		}
 		return out[i].LastSeen > out[j].LastSeen
 	})
 	return out
@@ -172,47 +176,94 @@ func (g *ipGuardTracker) counts(now int64) map[int64]int {
 func (g *ipGuardTracker) clearUser(userID int64) {
 	g.mu.Lock()
 	delete(g.byUser, userID)
+	delete(g.lastActivity, userID)
 	g.mu.Unlock()
+}
+
+func (g *ipGuardTracker) shouldRecordActivity(userID, now int64, force bool) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !force {
+		if prev := g.lastActivity[userID]; prev > 0 && now-prev < int64(ipGuardWindow/time.Second) {
+			return false
+		}
+	}
+	g.lastActivity[userID] = now
+	return true
 }
 
 func (g *ipGuardTracker) clearAll() {
 	g.mu.Lock()
 	clear(g.byUser)
-	clear(g.nodeIPs)
+	clear(g.lastActivity)
+	// Replace rather than clearing in place so concurrent readers holding a
+	// previous snapshot from refreshNodeIPs never race with map writes.
+	g.nodeIPs = make(map[string]bool)
 	g.nodeTS = time.Time{}
 	g.mu.Unlock()
 }
 
-func (s *Server) processIPGuardBatch(nodeID int64, inserts []db.AccessLogInsert) {
+func (s *Server) processIPGuardBatch(nodeID int64, epoch uint64, inserts []db.AccessLogInsert) {
 	if s.ipGuard == nil || len(inserts) == 0 {
 		return
 	}
 	now := time.Now()
 	nowUnix := now.Unix()
+	s.restoreMu.RLock()
+	if s.restoreEpoch.Load() != epoch {
+		s.restoreMu.RUnlock()
+		return
+	}
 	excluded := s.ipGuard.refreshNodeIPs(s.store, now)
+	s.restoreMu.RUnlock()
 	nodeName := fmt.Sprintf("node #%d", nodeID)
-	if n, err := s.store.GetNode(nodeID); err == nil && n.Name != "" {
+	if n, err := s.store.GetNodeConfig(nodeID); err == nil && n.Name != "" {
 		nodeName = n.Name
 	}
-	touched := make(map[int64][]string)
+	cutoff := nowUnix - int64(ipGuardWindow/time.Second)
+	touched := make(map[int64]map[string]ipGuardEntry)
+	var ids []int64
 	for _, ins := range inserts {
-		if ins.UserID <= 0 || ins.SourceIP == "" {
+		at := ins.OccurredAt
+		if at == 0 || at > nowUnix {
+			at = nowUnix
+		}
+		if ins.UserID <= 0 || at < cutoff {
 			continue
 		}
-		cnt, keys := s.ipGuard.observe(ins.UserID, ins.SourceIP, nodeID, nodeName, nowUnix, excluded)
-		if cnt > 0 {
-			touched[ins.UserID] = keys
+		key := NormalizeSourceIP(ins.SourceIP)
+		if key == "" || excluded[key] {
+			continue
+		}
+		entries := touched[ins.UserID]
+		if entries == nil {
+			entries = make(map[string]ipGuardEntry)
+			touched[ins.UserID] = entries
+			ids = append(ids, ins.UserID)
+		}
+		if at > entries[key].lastSeen {
+			entries[key] = ipGuardEntry{rawIP: ins.SourceIP, nodeID: nodeID, nodeName: nodeName, lastSeen: at}
 		}
 	}
-	for uid, keys := range touched {
-		u, err := s.store.GetUser(uid)
-		if err != nil || !u.Enabled {
-			continue
-		}
+	users, err := s.store.IPGuardUsers(ids)
+	if err != nil {
+		log.Printf("read IP guard policies: %v", err)
+		return
+	}
+	for _, u := range users {
+		uid := u.ID
 		limit := u.Policy.MaxOnlineIPs
-		if limit <= 0 || len(keys) <= limit {
+		s.restoreMu.RLock()
+		if s.restoreEpoch.Load() != epoch {
+			s.restoreMu.RUnlock()
+			return
+		}
+		keys := s.ipGuard.observeBatch(uid, touched[uid], cutoff, limit)
+		s.restoreMu.RUnlock()
+		if len(keys) == 0 {
 			continue
 		}
+		sort.Strings(keys)
 		action := u.Policy.IPBurstAction
 		if action == "" {
 			action = "alert_only"
@@ -225,16 +276,35 @@ func (s *Server) processIPGuardBatch(nodeID int64, inserts []db.AccessLogInsert)
 			}
 			mins = min(mins, 1440)
 			until := nowUnix + int64(mins*60)
-			if err := s.store.SetUserSuspendedUntil(u.ID, until); err == nil {
+			s.gate.Lock()
+			if s.restoreEpoch.Load() != epoch {
+				s.gate.Unlock()
+				return
+			}
+			changed, err := s.store.SuspendIfActive(u.ID, nowUnix, until, limit)
+			s.gate.Unlock()
+			if err != nil {
+				log.Printf("IP guard suspension: %v", err)
+				continue
+			}
+			if changed {
 				suspendedMins = mins
-				s.enforce(0, db.Crossing{Users: []string{u.Username}, UserIDs: []int64{u.ID}})
+				s.enforce(0, db.Crossing{Users: []string{u.Username}, UserIDs: []int64{u.ID}}, epoch)
 			}
 		}
 		detail := fmt.Sprintf("active IPs %d > limit %d (%s)", len(keys), limit, strings.Join(keys[:min(len(keys), 5)], ", "))
 		if suspendedMins > 0 {
 			detail += fmt.Sprintf(" · suspended %dm", suspendedMins)
 		}
-		s.recordUserActivity(nil, u.ID, u.Username, "system", "ip_burst", detail)
+		s.restoreMu.RLock()
+		if s.restoreEpoch.Load() != epoch {
+			s.restoreMu.RUnlock()
+			return
+		}
+		if s.ipGuard.shouldRecordActivity(u.ID, nowUnix, suspendedMins > 0) {
+			s.recordUserActivity(nil, u.ID, u.Username, "system", "ip_burst", detail)
+		}
+		s.restoreMu.RUnlock()
 		ipCopy := slices.Clone(keys)
 		userCopy := u
 		s.notifyRendered(
@@ -243,7 +313,7 @@ func (s *Server) processIPGuardBatch(nodeID int64, inserts []db.AccessLogInsert)
 			func(settings model.SystemSettings, ts time.Time) notify.Message {
 				return notify.BuildUserIPBurst(userCopy.ID, userCopy.Username, len(ipCopy), limit, ipCopy, suspendedMins, settings.HubPublicURL, ts)
 			},
-			0,
+			-1,
 		)
 	}
 }

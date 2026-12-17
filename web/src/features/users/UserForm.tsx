@@ -682,7 +682,10 @@ export default function UserForm({
   onClose,
 }: { user?: User; onClose: () => void }) {
   const { t } = useTranslation();
-  const write = useWrite("users", onClose);
+  const write = useWrite("users", () => {
+    void invalidateUserData();
+    onClose();
+  });
   const groups = useResource<PolicyGroup[]>("policy-groups");
   const [initialDate] = useState(() => localDate(u?.expire_at ?? 0));
   const [expiry, setExpiry] = useState(initialDate);

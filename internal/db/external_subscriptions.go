@@ -91,11 +91,11 @@ func queryExternalSubscriptions(ctx context.Context, q interface {
 }
 
 func (s *Store) ListExternalSubscriptions() ([]model.ExternalSubscription, error) {
-	return queryExternalSubscriptions(context.Background(), s.DB)
+	return queryExternalSubscriptions(context.Background(), s.Reader())
 }
 
 func (s *Store) GetExternalSubscription(id int64) (model.ExternalSubscription, error) {
-	return scanExternalSubscription(s.DB.QueryRow(`SELECT `+externalSubCols+` FROM external_subscriptions WHERE id=?`, id))
+	return scanExternalSubscription(s.Reader().QueryRow(`SELECT `+externalSubCols+` FROM external_subscriptions WHERE id=?`, id))
 }
 
 func (s *Store) CreateExternalSubscription(sub model.ExternalSubscription) (model.ExternalSubscription, error) {
@@ -209,8 +209,16 @@ func (s *Store) ReplaceSubscriptionNodes(subID int64, nodes []model.ExternalNode
 		return model.ExternalSubscription{}, nil, err
 	}
 	ids, removed := matchSubscriptionNodes(old, nodes)
-	for _, id := range removed {
-		if _, err := tx.Exec("DELETE FROM external_nodes WHERE id=?", id); err != nil {
+	const chunkSize = 400
+	for start := 0; start < len(removed); start += chunkSize {
+		end := min(start+chunkSize, len(removed))
+		chunk := removed[start:end]
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		marks := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
+		if _, err := tx.Exec("DELETE FROM external_nodes WHERE id IN ("+marks+")", args...); err != nil {
 			return model.ExternalSubscription{}, nil, err
 		}
 	}

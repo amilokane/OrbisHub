@@ -13,7 +13,9 @@ func retainStopTokens(ctx context.Context, tx *sql.Tx, restoredNodes []BackupRow
 	// identity. Removed identities with connection history remain eligible.
 	restored := make([]string, 0, len(restoredNodes))
 	for _, row := range restoredNodes {
-		restored = append(restored, row["token"].(string))
+		if tok, ok := row["token"].(string); ok {
+			restored = append(restored, tok)
+		}
 	}
 	tokens, err := json.Marshal(restored)
 	if err != nil {
@@ -53,7 +55,7 @@ func reconcileStopTokens(ctx context.Context, tx *sql.Tx) error {
 
 func (s *Store) IsPendingStopToken(token string) (bool, error) {
 	var pending bool
-	err := s.DB.QueryRow("SELECT EXISTS(SELECT 1 FROM pending_stop_tokens WHERE token=?)", token).Scan(&pending)
+	err := s.Reader().QueryRow("SELECT EXISTS(SELECT 1 FROM pending_stop_tokens WHERE token=?)", token).Scan(&pending)
 	return pending, err
 }
 

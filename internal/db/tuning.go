@@ -17,7 +17,6 @@ CREATE TABLE IF NOT EXISTS tuning_operations (
 	operation TEXT NOT NULL,
 	PRIMARY KEY(node_id,id)
 );
-CREATE INDEX IF NOT EXISTS tuning_node ON tuning_operations(node_id);
 CREATE UNIQUE INDEX IF NOT EXISTS tuning_one_active ON tuning_operations(node_id)
 	WHERE json_extract(operation,'$.state') IN ('queued','running','awaiting_confirm');`
 
@@ -37,7 +36,7 @@ func scanTuning(row scanner) (TuningRecord, error) {
 }
 
 func (s *Store) TuningHistory(node int64) ([]TuningRecord, error) {
-	rows, err := s.DB.Query("SELECT operation, admin FROM tuning_operations WHERE node_id=? ORDER BY rowid DESC LIMIT 50", node)
+	rows, err := s.Reader().Query("SELECT operation, admin FROM tuning_operations WHERE node_id=? ORDER BY rowid DESC LIMIT 50", node)
 	if err != nil {
 		return nil, err
 	}
@@ -54,11 +53,11 @@ func (s *Store) TuningHistory(node int64) ([]TuningRecord, error) {
 }
 
 func (s *Store) LatestTuning(node int64) (TuningRecord, error) {
-	return scanTuning(s.DB.QueryRow("SELECT operation, admin FROM tuning_operations WHERE node_id=? ORDER BY rowid DESC LIMIT 1", node))
+	return scanTuning(s.Reader().QueryRow("SELECT operation, admin FROM tuning_operations WHERE node_id=? ORDER BY rowid DESC LIMIT 1", node))
 }
 
 func (s *Store) TuningByID(node int64, id string) (TuningRecord, error) {
-	return scanTuning(s.DB.QueryRow("SELECT operation, admin FROM tuning_operations WHERE node_id=? AND id=?", node, id))
+	return scanTuning(s.Reader().QueryRow("SELECT operation, admin FROM tuning_operations WHERE node_id=? AND id=?", node, id))
 }
 
 // On Hub startup the original WebSocket is gone. Only a subsequent read of the

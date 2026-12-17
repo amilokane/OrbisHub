@@ -12,7 +12,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
@@ -107,13 +107,23 @@ export default function UsersPage() {
     "external-subscriptions",
     { enabled: isList },
   );
-  const nodeNames = new Map(nodes.data?.map((node) => [node.id, node.name]));
-  const subNames = new Map(externalSubs.data?.map((sub) => [sub.id, sub.name]));
-  const inboundNames = new Map(
-    inbounds.data?.map((inbound) => [
-      inbound.id,
-      `${nodeNames.get(inbound.node_id) ?? `#${inbound.node_id}`} / ${inbound.name || inbound.protocol}`,
-    ]),
+  const nodeNames = useMemo(
+    () => new Map(nodes.data?.map((node) => [node.id, node.name])),
+    [nodes.data],
+  );
+  const subNames = useMemo(
+    () => new Map(externalSubs.data?.map((sub) => [sub.id, sub.name])),
+    [externalSubs.data],
+  );
+  const inboundNames = useMemo(
+    () =>
+      new Map(
+        inbounds.data?.map((inbound) => [
+          inbound.id,
+          `${nodeNames.get(inbound.node_id) ?? `#${inbound.node_id}`} / ${inbound.name || inbound.protocol}`,
+        ]),
+      ),
+    [inbounds.data, nodeNames],
   );
   const term = params.get("q") ?? "";
   const logView: UserLogView =
@@ -247,7 +257,7 @@ export default function UsersPage() {
         ? t(pending.action)
         : "";
 
-  const allUsers = users.data ?? [];
+  const allUsers = useMemo(() => users.data ?? [], [users.data]);
   const create = params.get("create") === "1";
   const modal = create
     ? "create"
@@ -314,55 +324,64 @@ export default function UsersPage() {
     setParams(next, { replace: true });
   }
   const query = term.trim().toLowerCase();
-  const counts = {
-    all: 0,
-    active: 0,
-    suspended: 0,
-    sharing: 0,
-    expiring: 0,
-    disabled: 0,
-    expired: 0,
-    exhausted: 0,
-  };
-  const visible: User[] = [];
-  const now = Date.now();
-  for (const user of allUsers) {
-    if (
-      !matchesPolicy(user.policy, policyFilter) ||
-      (query &&
-        !user.username.toLowerCase().includes(query) &&
-        !user.remark.toLowerCase().includes(query))
-    )
-      continue;
-    const state = status(user);
-    counts.all++;
-    counts[state]++;
-    const expiring = isUserExpiring(user, now);
-    const sharing = user.unique_ips_24h >= MULTI_IP_ALERT_THRESHOLD;
-    if (expiring) counts.expiring++;
-    if (sharing) counts.sharing++;
-    if (
-      filter === "all" ||
-      state === filter ||
-      (filter === "expiring" && expiring) ||
-      (filter === "sharing" && sharing)
-    )
-      visible.push(user);
-  }
-  visible.sort((a, b) => compareUsers(a, b, sort));
+  const { counts, visible } = useMemo(() => {
+    const nextCounts = {
+      all: 0,
+      active: 0,
+      suspended: 0,
+      sharing: 0,
+      expiring: 0,
+      disabled: 0,
+      expired: 0,
+      exhausted: 0,
+    };
+    const nextVisible: User[] = [];
+    const now = Date.now();
+    for (const user of allUsers) {
+      if (
+        !matchesPolicy(user.policy, policyFilter) ||
+        (query &&
+          !user.username.toLowerCase().includes(query) &&
+          !user.remark.toLowerCase().includes(query))
+      )
+        continue;
+      const state = status(user);
+      nextCounts.all++;
+      nextCounts[state]++;
+      const expiring = isUserExpiring(user, now);
+      const sharing = user.unique_ips_24h >= MULTI_IP_ALERT_THRESHOLD;
+      if (expiring) nextCounts.expiring++;
+      if (sharing) nextCounts.sharing++;
+      if (
+        filter === "all" ||
+        state === filter ||
+        (filter === "expiring" && expiring) ||
+        (filter === "sharing" && sharing)
+      )
+        nextVisible.push(user);
+    }
+    nextVisible.sort((a, b) => compareUsers(a, b, sort));
+    return { counts: nextCounts, visible: nextVisible };
+  }, [allUsers, policyFilter, query, filter, sort]);
   const pageCount = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
   const currentPage = Math.min(page, pageCount);
   useEffect(() => {
     setPage((previous) => Math.min(previous, pageCount));
   }, [pageCount]);
-  const pageUsers = visible.slice(
-    (currentPage - 1) * PAGE_SIZE,
-    currentPage * PAGE_SIZE,
+  const pageUsers = useMemo(
+    () => visible.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE),
+    [visible, currentPage],
   );
-  const allSelectedUsers = allUsers.filter((user) => selected.has(user.id));
-  const hiddenSelectedCount =
-    allSelectedUsers.length -
-    visible.filter((user) => selected.has(user.id)).length;
+  const allSelectedUsers = useMemo(
+    () => allUsers.filter((user) => selected.has(user.id)),
+    [allUsers, selected],
+  );
+  const hiddenSelectedCount = useMemo(
+    () =>
+      allSelectedUsers.length -
+      visible.filter((user) => selected.has(user.id)).length,
+    [allSelectedUsers.length, visible, selected],
+  );
 
   const viewProps = {
     users: pageUsers,

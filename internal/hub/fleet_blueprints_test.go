@@ -11,6 +11,47 @@ import (
 	"github.com/orbishub/orbishub/internal/model"
 )
 
+func TestFleetBlueprintFailureIsLocalToNode(t *testing.T) {
+	f := setup(t)
+	f.login("first-password", 200)
+	var good, bad model.Node
+	f.request("POST", "/api/nodes", `{"name":"good","host":"good.test"}`, 201, &good)
+	f.request("POST", "/api/nodes", `{"name":"bad","host":"bad.test"}`, 201, &bad)
+	trigger := fmt.Sprintf(`CREATE TRIGGER fail_blueprint BEFORE INSERT ON inbounds WHEN NEW.node_id=%d AND NEW.protocol='vless' BEGIN SELECT RAISE(ABORT,'second write'); END`, bad.ID)
+	if _, err := f.store.DB.Exec(trigger); err != nil {
+		t.Fatal(err)
+	}
+	var response struct {
+		Results []struct {
+			NodeID  int64           `json:"node_id"`
+			Created []model.Inbound `json:"created"`
+			Error   string          `json:"error"`
+		} `json:"results"`
+	}
+	f.request("POST", "/api/fleet/blueprints/apply", fmt.Sprintf(`{"blueprint_id":"residential_exit","node_ids":[%d,%d]}`, good.ID, bad.ID), 200, &response)
+	if len(response.Results) != 2 {
+		t.Fatal(response)
+	}
+	for _, row := range response.Results {
+		want := 2
+		if row.NodeID == bad.ID {
+			want = 0
+		}
+		saved, err := f.store.ListInboundsByNode(row.NodeID)
+		if err != nil || len(saved) != want || len(row.Created) != want || (row.Error != "") != (want == 0) {
+			t.Fatalf("node %d committed %d rows, expected %d: %v %s", row.NodeID, len(saved), want, err, row.Error)
+		}
+	}
+	if _, err := f.store.DB.Exec("DROP TRIGGER fail_blueprint"); err != nil {
+		t.Fatal(err)
+	}
+	f.request("POST", fmt.Sprintf("/api/nodes/%d/blueprints/apply", bad.ID), `{"blueprint_id":"residential_exit"}`, 201, nil)
+	saved, err := f.store.ListInboundsByNode(bad.ID)
+	if err != nil || len(saved) != 2 || saved[0].Port == saved[1].Port {
+		t.Fatal("retry failed", err)
+	}
+}
+
 func TestInboundBlueprintsAndPortAllocation(t *testing.T) {
 	f := setup(t)
 	f.login("first-password", 200)

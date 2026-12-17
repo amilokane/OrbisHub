@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -63,21 +64,33 @@ func openOutbox(dir string) (*trafficOutbox, error) {
 }
 
 func (box *trafficOutbox) collect(s *MultiKernelSupervisor) error {
+	var err error
 	for _, k := range s.kernels {
-		c := &k.collector
+		err = errors.Join(err, box.store(&k.collector))
+	}
+	return err
+}
+func (box *trafficOutbox) store(c *TrafficCollector) error {
+	c.mu.Lock()
+	pending := c.pending
+	if len(pending) > 0 {
+		c.pending = nil
+	}
+	c.mu.Unlock()
+	if len(pending) == 0 {
+		return nil
+	}
+	if err := box.storePending(pending); err != nil {
 		c.mu.Lock()
-		err := box.store(c)
-		c.mu.Unlock()
-		if err != nil {
-			return err
+		for k, v := range pending {
+			c.addAt(k.collectedAt, k.key, v.Upload, v.Download)
 		}
+		c.mu.Unlock()
+		return err
 	}
 	return nil
 }
-func (box *trafficOutbox) store(c *TrafficCollector) error {
-	if len(c.pending) == 0 {
-		return nil
-	}
+func (box *trafficOutbox) storePending(pending map[sampleKey]count) error {
 	tx, err := box.db.Begin()
 	if err != nil {
 		return err
@@ -89,14 +102,18 @@ func (box *trafficOutbox) store(c *TrafficCollector) error {
 	}
 	var lostBatches, lostUpload, lostDownload int64
 	// Reserve room for the envelope and keep every report within the WS frame limit.
-	var entries []p.TrafficReportPayload
-	size := 0
+	var buf bytes.Buffer
+	var batchCount int
+	var batchUpload, batchDownload int64
 	flush := func() error {
-		defer func() { entries = nil; size = 0 }()
-		raw, err := json.Marshal(entries)
-		if err != nil {
-			return err
+		if batchCount == 0 {
+			return nil
 		}
+		buf.WriteByte(']')
+		raw := append([]byte(nil), buf.Bytes()...)
+		up, down := batchUpload, batchDownload
+		buf.Reset()
+		batchCount, batchUpload, batchDownload = 0, 0, 0
 		if queued >= maxOutboxBatches {
 			// Only the oldest sequence can be in flight. Pack the unsent
 			// tail with complete samples, retaining per-user timestamps for
@@ -114,17 +131,15 @@ func (box *trafficOutbox) store(c *TrafficCollector) error {
 				return err
 			}
 			lostBatches++
-			for _, entry := range entries {
-				lostUpload += entry.Upload
-				lostDownload += entry.Download
-			}
+			lostUpload += up
+			lostDownload += down
 			return nil
 		}
 		_, err = tx.Exec("INSERT INTO batches(entries) VALUES(?)", raw)
 		queued++
 		return err
 	}
-	for k, v := range c.pending {
+	for k, v := range pending {
 		entry := p.TrafficReportPayload{
 			InboundTag: k.tag, UserID: k.userID, UserIdentifier: k.user,
 			CollectedAt: k.collectedAt, Upload: v.Upload, Download: v.Download,
@@ -133,13 +148,21 @@ func (box *trafficOutbox) store(c *TrafficCollector) error {
 		if err != nil {
 			return err
 		}
-		if size+len(encoded) > maxTrafficBatchBytes && len(entries) > 0 {
+		extra := len(encoded) + 1 // ',' or '[' plus closing ']'
+		if batchCount > 0 && buf.Len()+extra > maxTrafficBatchBytes {
 			if err = flush(); err != nil {
 				return err
 			}
 		}
-		size += len(encoded) + 1
-		entries = append(entries, entry)
+		if batchCount == 0 {
+			buf.WriteByte('[')
+		} else {
+			buf.WriteByte(',')
+		}
+		buf.Write(encoded)
+		batchCount++
+		batchUpload += v.Upload
+		batchDownload += v.Download
 	}
 	if err = flush(); err != nil {
 		return err
@@ -157,7 +180,6 @@ func (box *trafficOutbox) store(c *TrafficCollector) error {
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	clear(c.pending)
 	if lostBatches > 0 {
 		log.Printf("traffic outbox full: %d new batches could not be queued (%d upload bytes, %d download bytes); cumulative loss recorded in traffic.db overflow", lostBatches, lostUpload, lostDownload)
 	}
@@ -196,12 +218,10 @@ func (box *trafficOutbox) run(ctx context.Context, s *MultiKernelSupervisor, int
 		select {
 		case <-tick.C:
 		case <-ctx.Done():
+			return
 		}
 		if err := box.collect(s); err != nil {
 			log.Printf("persist traffic counters: %v", err)
-		}
-		if ctx.Err() != nil {
-			return
 		}
 	}
 }

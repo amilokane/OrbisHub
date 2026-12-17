@@ -22,9 +22,12 @@ export interface ExtraUnlockDraft {
 
 let nextExtraUnlockId = 1;
 
-export function extraUnlockToDraft(u?: NodeUnlockConfig): ExtraUnlockDraft {
+export function extraUnlockToDraft(
+  u?: NodeUnlockConfig,
+  stableId?: string,
+): ExtraUnlockDraft {
   return {
-    _id: `u-${nextExtraUnlockId++}`,
+    _id: stableId ?? `u-${nextExtraUnlockId++}`,
     name: u?.name ?? "",
     enabled: u?.enabled ?? true,
     type: u?.type || "wireguard",
@@ -74,7 +77,9 @@ export function routingDraft(routing: NodeRouting | null | undefined) {
     wg_mtu: u?.wg_mtu?.toString() ?? "",
     rule_presets: u?.rule_presets ?? [],
     custom_domains: u?.custom_domains?.join("\n") ?? "",
-    extra_unlocks: (routing?.extra_unlocks ?? []).map(extraUnlockToDraft),
+    extra_unlocks: (routing?.extra_unlocks ?? []).map((item, idx) =>
+      extraUnlockToDraft(item, `server-${idx}`),
+    ),
   };
 }
 export type RoutingDraft = ReturnType<typeof routingDraft>;

@@ -50,7 +50,7 @@ func (s *Server) beginNodeStop(n model.Node, q *peer) {
 		}
 	}
 	s.WS.mu.Unlock()
-	go func() {
+	s.goBackground(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		err := s.stopDataPlane(ctx, q, modern, installed)
@@ -93,7 +93,7 @@ func (s *Server) beginNodeStop(n model.Node, q *peer) {
 		if err != nil {
 			log.Printf("node %d shutdown pending: %v", n.ID, err)
 		}
-	}()
+	})
 }
 
 func (s *Server) stopDataPlane(ctx context.Context, q *peer, modern bool, installed map[string]bool) error {

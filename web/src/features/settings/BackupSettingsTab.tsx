@@ -68,7 +68,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 async function previewBackup(file: File): Promise<BackupPreview | FileError> {
   if (!file.name.toLowerCase().endsWith(".json")) return "extension";
-  if (file.size > 64 * 1024 * 1024) return "size";
+  if (file.size > 86 * 1024 * 1024) return "size";
   try {
     const backup: unknown = JSON.parse(await file.text());
     if (!isRecord(backup)) return "format";
@@ -80,6 +80,7 @@ async function previewBackup(file: File): Promise<BackupPreview | FileError> {
         counts: [],
       };
     }
+    if (file.size > 64 * 1024 * 1024) return "size";
     const ver =
       typeof backup.schema_version === "number" ? backup.schema_version : 0;
     if (
@@ -167,8 +168,9 @@ export function BackupSettingsTab({
   const [schedDraft, setSchedDraft] = useState<BackupScheduleConfig | null>(
     null,
   );
+  const [retentionText, setRetentionText] = useState<string | null>(null);
   const schedule = schedDraft ?? defaultSchedule(settings?.backup_schedule);
-  const schedDirty = schedDraft !== null;
+  const schedDirty = schedDraft !== null || retentionText !== null;
   const patchSchedule = (p: Partial<BackupScheduleConfig>) =>
     setSchedDraft((cur) => ({ ...(cur ?? schedule), ...p }));
 
@@ -180,11 +182,22 @@ export function BackupSettingsTab({
   const snapshots = useResource<BackupSnapshot[]>("backup/snapshots");
 
   const saveSchedule = useMutation({
-    mutationFn: () =>
-      api<Settings>("settings", "PUT", { backup_schedule: schedule }),
+    mutationFn: () => {
+      const parsed =
+        retentionText !== null
+          ? Number.parseInt(retentionText, 10)
+          : schedule.retention;
+      const retention = Number.isFinite(parsed)
+        ? Math.min(90, Math.max(1, parsed))
+        : schedule.retention;
+      return api<Settings>("settings", "PUT", {
+        backup_schedule: { ...schedule, retention },
+      });
+    },
     onSuccess: (updated) => {
       client.setQueryData(["settings"], updated);
       setSchedDraft(null);
+      setRetentionText(null);
       toast.success(t("saved"));
     },
     onError: (e) => toast.error(e.message),
@@ -196,11 +209,13 @@ export function BackupSettingsTab({
         "backup/run",
         "POST",
       ),
-    onSuccess: async (res) => {
+    onSettled: async () => {
       await Promise.all([
         client.invalidateQueries({ queryKey: ["backup/snapshots"] }),
         client.invalidateQueries({ queryKey: ["settings"] }),
       ]);
+    },
+    onSuccess: (res) => {
       toast.success(
         t("backupSettings.schedule.runSuccess", {
           file: res.filename,
@@ -226,7 +241,10 @@ export function BackupSettingsTab({
   async function exportFile() {
     setExporting(true);
     try {
-      await downloadBackup(exportPassphrase);
+      await downloadBackup(
+        exportPassphrase,
+        settings?.backup_passphrase_base64,
+      );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("failed"));
     } finally {
@@ -242,11 +260,15 @@ export function BackupSettingsTab({
     }
     setRestoring(true);
     try {
-      await restoreBackup(preview.file, restorePassphrase);
-      if (
-        !preview.encrypted &&
-        followPublicMount(hubPublicURL, preview.hubPublicURL)
-      )
+      const restored = await restoreBackup(
+        preview.file,
+        preview.encrypted ? restorePassphrase : undefined,
+        settings?.backup_passphrase_base64,
+      );
+      const nextURL =
+        restored.hub_public_url ??
+        (preview.encrypted ? undefined : preview.hubPublicURL);
+      if (nextURL !== undefined && followPublicMount(hubPublicURL, nextURL))
         return;
       selectedFile.current = null;
       setFilename("");
@@ -381,12 +403,23 @@ export function BackupSettingsTab({
                 type="number"
                 min={1}
                 max={90}
-                value={schedule.retention}
-                onChange={(e) =>
-                  patchSchedule({
-                    retention: Math.max(1, Number(e.target.value) || 7),
-                  })
-                }
+                value={retentionText ?? String(schedule.retention)}
+                onChange={(e) => setRetentionText(e.target.value)}
+                onBlur={(e) => {
+                  const raw = e.target.value.trim();
+                  if (!raw) {
+                    setRetentionText(null);
+                    return;
+                  }
+                  const parsed = Number.parseInt(raw, 10);
+                  const clamped = Number.isFinite(parsed)
+                    ? Math.min(90, Math.max(1, parsed))
+                    : schedule.retention;
+                  setRetentionText(null);
+                  if (clamped !== schedule.retention) {
+                    patchSchedule({ retention: clamped });
+                  }
+                }}
               />
             </Label>
             <Label>
@@ -443,6 +476,13 @@ export function BackupSettingsTab({
             </Label>
           </div>
 
+          {schedule.target_telegram &&
+            !schedule.passphrase.trim() &&
+            !schedule.passphrase_configured && (
+              <p role="alert" className="settingsFieldError">
+                {t("backupSettings.telegramEncryption")}
+              </p>
+            )}
           {schedule.target_webdav && (
             <div className="backupScheduleGrid">
               <Label>
@@ -488,7 +528,10 @@ export function BackupSettingsTab({
           <UnsavedBar
             dirty={schedDirty}
             busy={saveSchedule.isPending}
-            onDiscard={() => setSchedDraft(null)}
+            onDiscard={() => {
+              setSchedDraft(null);
+              setRetentionText(null);
+            }}
           />
         </form>
       </SectionCard>

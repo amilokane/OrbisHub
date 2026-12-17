@@ -42,6 +42,9 @@ var (
 	cachedAt           time.Time
 	cachedProxy        string
 	defaultUpdaterHTTP = newSafeClient()
+	selfUpgradeOnce    sync.Once
+	selfUpgradeOK      bool
+	selfUpgradeMode    string
 )
 
 func RequestRestart()     { restartFlag.Store(true) }
@@ -50,6 +53,13 @@ func RestartNeeded() bool { return restartFlag.Load() }
 // CanSelfUpgrade detects whether the running binary can be atomically replaced
 // in place and restarted by a process supervisor such as systemd.
 func CanSelfUpgrade() (bool, string) {
+	selfUpgradeOnce.Do(func() {
+		selfUpgradeOK, selfUpgradeMode = detectSelfUpgrade()
+	})
+	return selfUpgradeOK, selfUpgradeMode
+}
+
+func detectSelfUpgrade() (bool, string) {
 	if _, err := os.Stat("/.dockerenv"); err == nil {
 		return false, "docker"
 	}

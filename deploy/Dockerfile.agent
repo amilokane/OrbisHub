@@ -10,7 +10,7 @@ COPY internal ./internal
 ARG VERSION
 ARG VCS_REF
 ARG BUILD_TIME
-COPY deploy ./deploy
+COPY deploy/build-binary.sh ./deploy/
 RUN sh deploy/build-binary.sh
 
 FROM alpine:3.21

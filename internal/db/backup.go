@@ -425,6 +425,10 @@ func (b *Backup) Validate() error {
 			}
 		}
 		cols := strings.Split(table.columns, ",")
+		colSet := make(map[string]bool, len(cols))
+		for _, col := range cols {
+			colSet[col] = true
+		}
 		isOptionalCol := func(tbl, col string) bool {
 			return (tbl == "external_nodes" && col == "subscription_id") ||
 				(tbl == "users" && (col == "suspended_until" || col == "policy_group_id")) ||
@@ -432,10 +436,6 @@ func (b *Backup) Validate() error {
 		}
 		for _, row := range *table.rows {
 			id, _ := backupInteger(row[cols[0]])
-			colSet := make(map[string]bool, len(cols))
-			for _, col := range cols {
-				colSet[col] = true
-			}
 			for key := range row {
 				if !colSet[key] {
 					return fmt.Errorf("%s row %d: %w", table.name, id, invalidField("data", table.name))
@@ -465,7 +465,14 @@ func (b *Backup) Validate() error {
 		}
 		entry, _ := backupInteger(row["entry_inbound_id"])
 		exit, _ := backupInteger(row["exit_inbound_id"])
-		if err := graph.add(entry, exit); err != nil {
+		exits := make([]int64, 0, 1)
+		if exit > 0 {
+			exits = append(exits, exit)
+		}
+		if extraRaw, ok := row["extra_json"].(string); ok {
+			exits = append(exits, parseRelayBackupInboundIDs(extraRaw)...)
+		}
+		if err := graph.add(entry, exits...); err != nil {
 			return fmt.Errorf("%w: %w", ErrInvalidBackup, err)
 		}
 	}

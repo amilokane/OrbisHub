@@ -188,7 +188,7 @@ func (s *Server) fleetUpgradeKernels(w http.ResponseWriter, r *http.Request) {
 		result(w, nil, err)
 		return
 	}
-	epoch := s.restoreEpoch.Load()
+	epoch := r.Context().Value(restoreEpochKey{}).(uint64)
 	results := make([]fleetOpResult, len(nodes))
 	var wg errgroup.Group
 	wg.SetLimit(4)
@@ -245,7 +245,8 @@ func (s *Server) fleetUpgradeKernels(w http.ResponseWriter, r *http.Request) {
 				results[idx] = res
 				return nil
 			}
-			go s.backgroundSync(node.ID, in.KernelType)
+			nodeID, kt := node.ID, in.KernelType
+			s.goBackground(func() { s.backgroundSync(nodeID, kt) })
 			res.Status = "ok"
 			res.Version = ack.Runtime.Version
 			res.Message = "installed"
@@ -257,7 +258,7 @@ func (s *Server) fleetUpgradeKernels(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusOK, map[string]any{"results": results})
 }
 
-func (s *Server) nodeTargetKernels(node model.Node, requested string) []string {
+func nodeTargetKernels(node model.Node, requested string, inbounds []model.Inbound) []string {
 	if requested != "" {
 		return []string{requested}
 	}
@@ -267,11 +268,9 @@ func (s *Server) nodeTargetKernels(node model.Node, requested string) []string {
 			kinds = append(kinds, k.KernelType)
 		}
 	}
-	if ins, err := s.store.ListInboundsByNode(node.ID); err == nil {
-		for _, in := range ins {
-			if in.Enabled && !slices.Contains(kinds, in.KernelType) {
-				kinds = append(kinds, in.KernelType)
-			}
+	for _, in := range inbounds {
+		if in.Enabled && !slices.Contains(kinds, in.KernelType) {
+			kinds = append(kinds, in.KernelType)
 		}
 	}
 	if len(kinds) == 0 {
@@ -307,13 +306,22 @@ func (s *Server) fleetKernelBatchOp(w http.ResponseWriter, r *http.Request, op s
 		result(w, nil, err)
 		return
 	}
+	var inboundsByNode map[int64][]model.Inbound
+	if in.KernelType == "" {
+		if allIns, err := s.store.ListAllInbounds(); err == nil {
+			inboundsByNode = make(map[int64][]model.Inbound, len(nodes))
+			for _, ins := range allIns {
+				inboundsByNode[ins.NodeID] = append(inboundsByNode[ins.NodeID], ins)
+			}
+		}
+	}
 	var mu sync.Mutex
 	results := make([]fleetOpResult, 0, len(nodes))
 	var wg errgroup.Group
 	wg.SetLimit(8)
 	for _, n := range nodes {
 		node := n
-		for _, kind := range s.nodeTargetKernels(node, in.KernelType) {
+		for _, kind := range nodeTargetKernels(node, in.KernelType, inboundsByNode[node.ID]) {
 			kt := kind
 			wg.Go(func() error {
 				res := fleetOpResult{NodeID: node.ID, NodeName: node.Name, Kernel: kt}

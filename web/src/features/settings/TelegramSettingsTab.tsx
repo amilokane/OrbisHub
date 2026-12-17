@@ -25,8 +25,8 @@ import {
   Webhook,
   XCircle,
 } from "lucide-react";
-import { Fragment, type ReactNode, useEffect, useState } from "react";
-import { useForm } from "react-hook-form";
+import { Fragment, type ReactNode, useEffect, useMemo, useState } from "react";
+import { Controller, useForm } from "react-hook-form";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import {
@@ -50,6 +50,7 @@ import {
   Skeleton,
   Switch,
 } from "../../components/ui";
+import { useDebouncedValue } from "../../hooks/useDebouncedValue";
 import "./telegram.css";
 
 const logPath = "notifications/logs?limit=50";
@@ -229,12 +230,20 @@ function NotificationPreviewCard({
     Number.isFinite(quotaPct) && quotaPct >= 1 && quotaPct <= 100
       ? quotaPct
       : 80;
+  const debouncedLat = useDebouncedValue(safeLat, 250);
+  const debouncedLoss = useDebouncedValue(safeLoss, 250);
+  const debouncedQuota = useDebouncedValue(safeQuota, 250);
 
   const previews = useQuery({
-    queryKey: ["notifications-preview", safeLat, safeLoss, safeQuota],
+    queryKey: [
+      "notifications-preview",
+      debouncedLat,
+      debouncedLoss,
+      debouncedQuota,
+    ],
     queryFn: () =>
       api<NotificationPreview[]>(
-        `notifications/preview?latency_threshold_ms=${safeLat}&loss_threshold_pct=${safeLoss}&quota_threshold_pct=${safeQuota}`,
+        `notifications/preview?latency_threshold_ms=${debouncedLat}&loss_threshold_pct=${debouncedLoss}&quota_threshold_pct=${debouncedQuota}`,
       ),
     staleTime: 30000,
   });
@@ -524,6 +533,7 @@ export function TelegramSettingsTab({
   const [channelsDirty, setChannelsDirty] = useState(false);
   const {
     register,
+    control,
     watch,
     getValues,
     handleSubmit,
@@ -746,6 +756,40 @@ export function TelegramSettingsTab({
                   {...register("bot_commands_enabled")}
                 />
               </Label>
+              {watch("bot_commands_enabled") && (
+                <div className="tgFieldGroup">
+                  <Label htmlFor="telegram-admins">
+                    {t("telegramSettings.adminIDs")}
+                  </Label>
+                  <Controller
+                    control={control}
+                    name="admin_user_ids"
+                    render={({ field }) => (
+                      <Input
+                        key={(settings.telegram.admin_user_ids ?? []).join(",")}
+                        defaultValue={field.value?.join(", ") ?? ""}
+                        ref={field.ref}
+                        onBlur={field.onBlur}
+                        id="telegram-admins"
+                        disabled={isSubmitting}
+                        className="font-mono"
+                        placeholder="123456789, 987654321"
+                        onChange={(e) =>
+                          field.onChange([
+                            ...new Set(
+                              e.target.value.split(/[,，\s]+/).filter(Boolean),
+                            ),
+                          ])
+                        }
+                      />
+                    )}
+                  />
+                  <small>{t("telegramSettings.adminHint")}</small>
+                  {!watch("admin_user_ids")?.length && (
+                    <p role="alert">{t("telegramSettings.missingAdmins")}</p>
+                  )}
+                </div>
+              )}
             </div>
           </SectionCard>
 
@@ -856,19 +900,22 @@ function ExtraChannelsCard({
   onDirtyChange: (dirty: boolean) => void;
 }) {
   const { t } = useTranslation();
-  const [webhook, setWebhook] = useState<WebhookConfig>(() =>
-    initialWebhook(settings.webhook),
+  const savedWebhook = useMemo(
+    () => initialWebhook(settings.webhook),
+    [settings.webhook],
   );
-  const [bark, setBark] = useState<BarkConfig>(() =>
-    initialBark(settings.bark),
-  );
+  const savedBark = useMemo(() => initialBark(settings.bark), [settings.bark]);
+  const [webhookDraft, setWebhookDraft] = useState<WebhookConfig | null>(null);
+  const [barkDraft, setBarkDraft] = useState<BarkConfig | null>(null);
+  const webhook = webhookDraft ?? savedWebhook;
+  const bark = barkDraft ?? savedBark;
+  const setWebhook = (next: WebhookConfig) => setWebhookDraft(next);
+  const setBark = (next: BarkConfig) => setBarkDraft(next);
   const [showWebhookSecret, setShowWebhookSecret] = useState(false);
   const [showBarkKey, setShowBarkKey] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState<"webhook" | "bark" | null>(null);
 
-  const savedWebhook = initialWebhook(settings.webhook);
-  const savedBark = initialBark(settings.bark);
   const dirty =
     webhook.enabled !== savedWebhook.enabled ||
     webhook.url !== savedWebhook.url ||
@@ -884,8 +931,8 @@ function ExtraChannelsCard({
   }, [dirty, onDirtyChange]);
 
   function discardChannels() {
-    setWebhook(initialWebhook(settings.webhook));
-    setBark(initialBark(settings.bark));
+    setWebhookDraft(null);
+    setBarkDraft(null);
   }
 
   async function saveChannels() {
@@ -894,8 +941,8 @@ function ExtraChannelsCard({
     try {
       const updated = await api<Settings>("settings", "PUT", { webhook, bark });
       client.setQueryData(["settings"], updated);
-      setWebhook(initialWebhook(updated.webhook));
-      setBark(initialBark(updated.bark));
+      setWebhookDraft(null);
+      setBarkDraft(null);
       toast.success(t("saved"));
     } catch (error) {
       toast.error((error as Error).message);

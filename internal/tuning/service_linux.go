@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -51,6 +52,7 @@ func Serve(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	restorePortHopBackend(ctx, e.state)
 	if uninstall {
 		if err := e.watchdog(ctx, true); err != nil {
 			return err
@@ -72,9 +74,16 @@ func Serve(ctx context.Context, args []string) error {
 		return err
 	}
 	if err = e.boot(ctx, bootID); err != nil {
-		// systemd retries after devices and routes become available. Only
-		// accept new operations once startup recovery and replay have finished.
-		return fmt.Errorf("tuning startup recovery: %w", err)
+		// External drift during pending recovery (e.g. an administrator replaced
+		// the root qdisc) would otherwise crash-loop the helper forever and block
+		// status/port-hopping queries. Stay online so status remains observable.
+		if e.state.Pending != nil && e.state.Current != nil && strings.HasPrefix(e.state.Current.Message, "Recovery pending:") {
+			log.Printf("tuning startup recovery deferred due to host drift: %v", err)
+		} else {
+			// systemd retries after devices and routes become available. Only
+			// accept new operations once startup recovery and replay have finished.
+			return fmt.Errorf("tuning startup recovery: %w", err)
+		}
 	}
 	path := filepath.Join(runDir, "control.sock")
 	if stat, err := os.Lstat(path); err == nil {

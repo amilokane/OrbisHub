@@ -1,6 +1,7 @@
 package db
 
 import (
+	"database/sql"
 	"encoding/json"
 	"github.com/google/uuid"
 	"github.com/orbishub/orbishub/internal/crypto"
@@ -37,20 +38,80 @@ func scanUser(r scanner, withPullDetails bool) (u model.User, e error) {
 func (s *Store) GetUser(id int64) (model.User, error) {
 	return scanUser(s.Reader().QueryRow(usersWithPullDetails+` WHERE users.id=? GROUP BY users.id`, id), true)
 }
+func (s *Store) UserByName(name string) (model.User, error) {
+	return scanUser(s.Reader().QueryRow(`SELECT `+userCols+`,0,0,NULL FROM users WHERE username=?`, name), false)
+}
+
+func (s *Store) ResetAndUnsuspendUser(id int64, name string) error {
+	now := time.Now().UTC()
+	return affected(s.DB.Exec(`UPDATE users SET traffic_used=0,upload_used=0,download_used=0,suspended_until=0,last_reset_at=?,updated_at=? WHERE id=? AND username=?`, now, now, id, name))
+}
+
 func (s *Store) UserByToken(t string) (model.User, error) {
 	return scanUser(s.Reader().QueryRow(`SELECT `+userCols+`,0,0,NULL FROM users WHERE sub_token=?`, t), false)
 }
+
+// IPGuardUsers fetches only the policy and current suspension for the touched accounts.
+func (s *Store) IPGuardUsers(ids []int64) ([]model.User, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.Reader().Query(`SELECT id,username,suspended_until,policy_json FROM users WHERE enabled AND id IN (SELECT value FROM json_each(?))`, string(raw))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.User
+	for rows.Next() {
+		var u model.User
+		var policy string
+		if err = rows.Scan(&u.ID, &u.Username, &u.SuspendedUntil, &policy); err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal([]byte(policy), &u.Policy); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) AlertUsers() ([]model.User, error) {
+	rows, err := s.Reader().Query(`SELECT id,username,traffic_used,traffic_limit,expire_at,suspended_until FROM users WHERE enabled AND (traffic_limit>0 OR expire_at>0) ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.User
+	for rows.Next() {
+		u := model.User{Enabled: true}
+		if err = rows.Scan(&u.ID, &u.Username, &u.TrafficUsed, &u.TrafficLimit, &u.ExpireAt, &u.SuspendedUntil); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) ListUsers() ([]model.User, error) {
 	return s.queryUserRows(usersWithPullDetails+` GROUP BY users.id ORDER BY users.id`, true)
 }
 func (s *Store) queryUsers(query string) ([]model.User, error) {
 	return s.queryUserRows(query, false)
 }
-func (s *Store) queryUserRows(query string, withPullDetails bool) ([]model.User, error) {
-	r, e := s.Reader().Query(query)
+func (s *Store) queryUserRows(query string, withPullDetails bool, args ...any) ([]model.User, error) {
+	r, e := s.Reader().Query(query, args...)
 	if e != nil {
 		return nil, e
 	}
+	return scanUsers(r, withPullDetails)
+}
+
+func scanUsers(r *sql.Rows, withPullDetails bool) ([]model.User, error) {
 	defer r.Close()
 	out := []model.User{}
 	for r.Next() {
@@ -129,6 +190,15 @@ func (s *Store) PatchUser(id int64, p UserPatch) (model.User, error) {
 		return model.User{}, err
 	}
 	return s.GetUser(id)
+}
+
+func (s *Store) SuspendIfActive(id, now, until int64, limit int) (bool, error) {
+	result, err := s.DB.Exec(`UPDATE users SET suspended_until=?, updated_at=? WHERE id=? AND enabled AND suspended_until<=? AND json_extract(policy_json,'$.max_online_ips')=? AND json_extract(policy_json,'$.ip_burst_action')='temp_suspend'`, until, time.Now().UTC(), id, now, limit)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
 }
 
 func (s *Store) SetUserSuspendedUntil(id int64, until int64) error {

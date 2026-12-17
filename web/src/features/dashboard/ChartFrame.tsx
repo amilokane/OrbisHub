@@ -10,13 +10,6 @@ export const colors = {
   upload: "var(--chart-2)",
   total: "var(--chart-3)",
 };
-export const axis = {
-  axisLine: false,
-  tickLine: false,
-  tickMargin: 7,
-  tick: { fontSize: 11, fill: "var(--muted-foreground)" },
-};
-export const grid = { strokeDasharray: "3 4", stroke: "var(--border)" };
 
 export function metricValue(row: Traffic, metric: Metric) {
   return metric === "total" ? row.upload + row.download : row[metric];

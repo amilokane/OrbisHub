@@ -93,7 +93,7 @@
   font-variant-numeric: tabular-nums;
 }
 .userWorking {
-  animation: userWorking 1.2s linear infinite;
+  animation: ui-spin 1.2s linear infinite;
 }
 .userBatchDialog {
   display: grid;
@@ -162,11 +162,6 @@
 }
 .userCardProperties .userLastPull {
   flex-basis: 100%;
-}
-@keyframes userWorking {
-  to {
-    transform: rotate(360deg);
-  }
 }
 @keyframes userBatchAppear {
   from {

@@ -78,42 +78,7 @@
   gap: 8px;
 }
 
-/* Shared Panel Header + Icon Tiles */
-.tgPanelCard {
-  display: grid;
-  align-content: start;
-  gap: 16px;
-  min-width: 0;
-}
-
-.tgPanelHead {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px 14px;
-}
-
-.tgPanelTitle {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  min-width: 0;
-}
-
-.tgPanelTitle h2 {
-  margin: 0;
-  font-size: 15.5px;
-  line-height: 1.35;
-}
-
-.tgPanelTitle p {
-  margin: 3px 0 0;
-  font-size: 12px;
-  line-height: 1.45;
-  color: var(--muted-foreground);
-}
-
+/* Shared Icon Tiles */
 .tgIconTile {
   display: grid;
   flex: none;
@@ -739,11 +704,4 @@
 
 .tgLogEmpty p {
   margin: 0;
-}
-
-.telegramUnsaved {
-  margin-inline-end: auto;
-  color: var(--foreground);
-  font-weight: 600;
-  font-size: 12.5px;
 }

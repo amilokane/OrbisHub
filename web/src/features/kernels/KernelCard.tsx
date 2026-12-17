@@ -56,6 +56,30 @@ function classifyLogLine(line: string): "error" | "warn" | "info" {
   return "info";
 }
 
+function KernelHash({ hash }: { hash: string }) {
+  const { t } = useTranslation();
+  async function copyFullHash() {
+    try {
+      if (await copyText(hash)) toast.success(t("copied"));
+      else toast.error(t("failed"));
+    } catch {
+      toast.error(t("failed"));
+    }
+  }
+  return (
+    <button
+      type="button"
+      className="kernelHash"
+      title={hash}
+      aria-label={t("hostDetail.kernel.copyHash")}
+      onClick={copyFullHash}
+    >
+      <span>{hash.slice(0, 12)}</span>
+      <Copy size={11} aria-hidden="true" />
+    </button>
+  );
+}
+
 function Preview({ path }: { path: string }) {
   const { t } = useTranslation();
   const [redact, setRedact] = useState(true);
@@ -70,22 +94,9 @@ function Preview({ path }: { path: string }) {
   const hasSynced =
     q.data.sync_status === "synced" || q.data.sync_status === "drifted";
 
-  async function copyFullHash() {
-    if (!fullHash) return;
-    try {
-      if (!(await copyText(fullHash))) {
-        toast.error(t("failed"));
-        return;
-      }
-      toast.success(t("copied"));
-    } catch {
-      toast.error(t("failed"));
-    }
-  }
-
   return (
-    <div className="kernelDrawerStack">
-      <div className="kernelDrawerToolbar">
+    <div className="kernelModalStack">
+      <div className="kernelModalToolbar">
         <div className="row wrap">
           <Badge className={inSync ? "success" : hasSynced ? "warning" : ""}>
             {t(
@@ -96,18 +107,7 @@ function Preview({ path }: { path: string }) {
                   : "hostDetail.kernel.notSynced",
             )}
           </Badge>
-          {fullHash && (
-            <button
-              type="button"
-              className="kernelHash kernelDrawerHash"
-              title={fullHash}
-              aria-label={t("hostDetail.kernel.copyHash")}
-              onClick={copyFullHash}
-            >
-              <span>{fullHash.slice(0, 12)}</span>
-              <Copy size={11} aria-hidden="true" />
-            </button>
-          )}
+          {fullHash && <KernelHash hash={fullHash} />}
         </div>
         <div className="row wrap">
           <Label className="kernelRedactToggle">
@@ -144,8 +144,8 @@ function Logs({ path }: { path: string }) {
     return true;
   });
   return (
-    <div className="kernelDrawerStack">
-      <div className="kernelDrawerToolbar">
+    <div className="kernelModalStack">
+      <div className="kernelModalToolbar">
         <div className="row wrap">
           <Select
             aria-label={t("lines")}
@@ -266,32 +266,46 @@ export function KernelCard({
     onError: (e) => toast.error(e.message),
   });
   const unavailable = !node.online || mutation.isPending;
-  const installLabel = t(
-    state?.installed ? "install" : "hostDetail.kernel.install",
-  );
+  const installed = Boolean(state?.installed || state?.running);
+  const running = state?.running && node.online;
+  const mode = running
+    ? "isRunning"
+    : installed
+      ? "isInstalled"
+      : "isUninstalled";
+  const sync = node.sync_results?.[cap.type];
+  const stats = node.access_logs?.[cap.type];
+  const installLabel = t(installed ? "install" : "hostDetail.kernel.install");
   const [refreshingReleases, setRefreshingReleases] = useState(false);
 
   const statusBadge = (
-    <Badge className={state?.running && node.online ? "success" : ""}>
-      {(state?.installed || state?.running) && <b />}
+    <Badge className={running ? "success" : ""}>
+      {installed && <b />}
       {t(
-        state?.running && node.online
-          ? "running"
-          : state?.installed
-            ? "stopped"
-            : "notInstalled",
+        !installed
+          ? "notInstalled"
+          : !node.online
+            ? "offline"
+            : running
+              ? "running"
+              : "stopped",
       )}
     </Badge>
   );
-
-  const configBadge = state?.last_error?.trim() ? (
+  const configBadge = sync?.error ? (
+    <Badge className="danger">
+      {t(`hostDetail.syncFailure.${sync.error}`)}
+    </Badge>
+  ) : sync?.pending ? (
+    <Badge className="info">{t("hostDetail.syncPending")}</Badge>
+  ) : state?.last_error?.trim() ? (
     <Badge className="danger">{t("hostDetail.kernel.configError")}</Badge>
-  ) : state?.config_hash ? (
-    <Badge className="success">{t("hostDetail.kernel.configApplied")}</Badge>
-  ) : state?.installed ? (
-    <Badge>{t("hostDetail.kernel.configMissing")}</Badge>
+  ) : sync || state?.config_hash ? (
+    <Badge className="success">
+      {t(sync ? "hostDetail.syncOK" : "hostDetail.kernel.configApplied")}
+    </Badge>
   ) : (
-    <span className="muted">—</span>
+    <Badge>{t("hostDetail.kernel.configMissing")}</Badge>
   );
 
   return (
@@ -301,23 +315,35 @@ export function KernelCard({
       icon={<Box size={16} />}
       title={cap.name}
       actions={statusBadge}
-      className="kernelControl"
+      className={`kernelControl ${mode}`}
       bodyClassName="kernelControlBody"
     >
-      <dl className="kernelMeta">
-        <div>
-          <dt>{t("version")}</dt>
-          <dd>
-            <code title={state?.version}>
-              {state?.version || t("hostsUI.unknown")}
-            </code>
-          </dd>
-        </div>
-        <div>
-          <dt>{t("hostDetail.kernel.syncStatus")}</dt>
-          <dd>{configBadge}</dd>
-        </div>
-      </dl>
+      {installed && (
+        <>
+          <dl className="kernelMeta">
+            <div>
+              <dt>{t("version")}</dt>
+              <dd>
+                <code title={state?.version}>
+                  {state?.version || t("hostsUI.unknown")}
+                </code>
+              </dd>
+            </div>
+            <div>
+              <dt>{t("hostDetail.kernel.syncStatus")}</dt>
+              <dd>{configBadge}</dd>
+            </div>
+          </dl>
+          <div className="kernelDetails">
+            {state?.config_hash && <KernelHash hash={state.config_hash} />}
+            {stats && (
+              <small className={stats.dropped ? "hasDropped" : undefined}>
+                {t("hostDetail.logStats", { kernel: cap.name, ...stats })}
+              </small>
+            )}
+          </div>
+        </>
+      )}
       {state?.last_error && (
         <p className="kernelError" role="alert">
           <AlertCircle size={15} aria-hidden="true" />
@@ -326,7 +352,7 @@ export function KernelCard({
       )}
       <footer className="kernelActions">
         <div className="kernelOperations">
-          {state?.installed && (
+          {installed && (
             <>
               <Button
                 className="sm subtle"
@@ -347,7 +373,7 @@ export function KernelCard({
             </>
           )}
           <Button
-            className={state?.installed ? "sm" : "sm primary"}
+            className={installed ? "sm" : "primary"}
             disabled={unavailable}
             onClick={() => {
               setVersion("latest");
@@ -381,8 +407,8 @@ export function KernelCard({
       </footer>
       {modal && (
         <Dialog
-          variant={modal === "install" ? "modal" : "drawer"}
-          size={modal === "install" ? "md" : "lg"}
+          variant="modal"
+          size={modal === "install" ? "md" : "xl"}
           title={`${cap.name} · ${modal === "install" ? installLabel : t(modal)}`}
           onClose={() => {
             if (!mutation.isPending) open(null);
@@ -466,7 +492,7 @@ export function KernelCard({
                   >
                     <RefreshCw
                       size={14}
-                      className={refreshingReleases ? "realitySpin" : undefined}
+                      className={refreshingReleases ? "uiSpin" : undefined}
                       aria-hidden="true"
                     />
                   </Button>

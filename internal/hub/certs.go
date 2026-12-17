@@ -233,7 +233,7 @@ func (s *Server) certificate(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, "dns_provider conflicts with acme_challenge")
 			return
 		}
-		if *in.DNSProvider != "alidns" && *in.DNSProvider != "cloudflare" && *in.DNSProvider != "dnspod" {
+		if *in.DNSProvider != "alidns" && *in.DNSProvider != "cloudflare" && *in.DNSProvider != "dnspod" && *in.DNSProvider != "porkbun" && *in.DNSProvider != "desec" {
 			fail(w, 400, "unsupported DNS provider")
 			return
 		}

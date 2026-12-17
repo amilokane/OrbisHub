@@ -70,6 +70,9 @@ func layers(args []string, defaults map[string]string) (map[string]string, map[s
 		raw = map[string]any{}
 	}
 	for k, v := range raw {
+		if v == nil {
+			continue
+		}
 		if a, ok := v.([]any); ok {
 			s := []string{}
 			for _, i := range a {

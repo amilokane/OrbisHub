@@ -49,14 +49,15 @@ func (s *Server) recordAccessLogs(nodeID int64, raw json.RawMessage) bool {
 			OccurredAt:     e.OccurredAt,
 		})
 	}
+	epoch := s.restoreEpoch.Load()
 	if err := s.store.RecordUserAccessLogs(nodeID, inserts); err != nil {
 		log.Printf("record access log batch (node %d): %v", nodeID, err)
 	}
-	s.goBackground(func() { s.processIPGuardBatch(nodeID, inserts) })
+	s.goBackground(func() { s.processIPGuardBatch(nodeID, epoch, inserts) })
 	return true
 }
 
-func (s *Server) recordUserActivity(r *http.Request, userID int64, username, category, action, detail string) {
+func (s *Server) userActivity(r *http.Request, category, action, detail string) model.UserActivityLog {
 	actor := "system"
 	clientIP := ""
 	if r != nil {
@@ -72,9 +73,7 @@ func (s *Server) recordUserActivity(r *http.Request, userID int64, username, cat
 		detail = detail[:512]
 	}
 	detail = strings.ToValidUTF8(detail, "")
-	entry := model.UserActivityLog{
-		UserID:    userID,
-		Username:  username,
+	return model.UserActivityLog{
 		Category:  category,
 		Action:    action,
 		Actor:     actor,
@@ -82,6 +81,11 @@ func (s *Server) recordUserActivity(r *http.Request, userID int64, username, cat
 		Detail:    detail,
 		CreatedAt: time.Now().Unix(),
 	}
+}
+
+func (s *Server) recordUserActivity(r *http.Request, userID int64, username, category, action, detail string) {
+	entry := s.userActivity(r, category, action, detail)
+	entry.UserID, entry.Username = userID, username
 	if err := s.store.AddUserActivityLog(entry); err != nil {
 		log.Printf("record user activity (%s/%s): %v", username, action, err)
 	}
@@ -332,10 +336,11 @@ func (s *Server) exportUserActivityLogs(w http.ResponseWriter, r *http.Request) 
 func parseUserAccessFilter(r *http.Request, defaultLimit, maxLimit int) (db.UserAccessLogFilter, error) {
 	q := r.URL.Query()
 	filter := db.UserAccessLogFilter{
-		Network:  strings.ToLower(strings.TrimSpace(q.Get("network"))),
-		Outbound: strings.TrimSpace(q.Get("outbound")),
-		Query:    strings.TrimSpace(q.Get("q")),
-		Limit:    defaultLimit,
+		SkipTotals: q.Get("skip_totals") == "1",
+		Network:    strings.ToLower(strings.TrimSpace(q.Get("network"))),
+		Outbound:   strings.TrimSpace(q.Get("outbound")),
+		Query:      strings.TrimSpace(q.Get("q")),
+		Limit:      defaultLimit,
 	}
 	if filter.Network != "" && filter.Network != "tcp" && filter.Network != "udp" {
 		return filter, fmt.Errorf("invalid network")

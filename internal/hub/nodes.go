@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/orbishub/orbishub/internal/model"
@@ -281,6 +282,9 @@ func (s *Server) reset(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	s.gate.Lock()
 	defer s.gate.Unlock()
+	if !s.requestEpochCurrent(w, r) {
+		return
+	}
 	n, e := s.store.GetNode(id)
 	if e != nil {
 		result(w, nil, e)
@@ -296,6 +300,7 @@ func (s *Server) reset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.WS.Disconnect(id)
+	s.syncDependentRelaysAsync(id, s.restoreEpoch.Load())
 	n, e = s.store.GetNode(id)
 	s.WS.merge(&n)
 	result(w, n, e)
@@ -370,6 +375,7 @@ func validateSubPath(path string) error {
 }
 
 func sanitizeSettings(m model.SystemSettings) model.SystemSettings {
+	m.BackupPassphraseBase64 = true
 	m.Telegram.BotTokenConfigured = strings.TrimSpace(m.Telegram.BotToken) != ""
 	m.Telegram.BotToken = ""
 	m.Webhook.SecretConfigured = strings.TrimSpace(m.Webhook.Secret) != ""
@@ -414,6 +420,9 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 	}
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
+	if !s.requestEpochCurrent(w, r) {
+		return
+	}
 	m, e := s.store.GetAll()
 	if e != nil {
 		result(w, nil, e)
@@ -467,8 +476,8 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 		m.UnlockProbeScheduleHours = *in.UnlockProbeScheduleHours
 	}
 	if in.PortalAnnouncement != nil {
-		if len(*in.PortalAnnouncement) > 2000 {
-			fail(w, 400, "portal announcement exceeds 2000 bytes")
+		if utf8.RuneCountInString(*in.PortalAnnouncement) > 2000 {
+			fail(w, 400, "portal announcement exceeds 2000 characters")
 			return
 		}
 		m.PortalAnnouncement = strings.TrimSpace(*in.PortalAnnouncement)
@@ -533,8 +542,10 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 		}
 		if clearFlags.ClearPassphrase {
 			m.BackupSchedule.Passphrase = ""
-		} else if strings.TrimSpace(m.BackupSchedule.Passphrase) == "" {
+		} else if trimmed := strings.TrimSpace(m.BackupSchedule.Passphrase); trimmed == "" {
 			m.BackupSchedule.Passphrase = existingPass
+		} else {
+			m.BackupSchedule.Passphrase = trimmed
 		}
 		if clearFlags.ClearWebDAVPassword {
 			m.BackupSchedule.WebDAVPassword = ""

@@ -47,6 +47,7 @@ type Server struct {
 	certMu                sync.Mutex
 	settingsMu            sync.Mutex
 	inboundMu             sync.Mutex
+	backupMu              sync.Mutex
 	syncLocks             [32]sync.Mutex
 	latencyProbes         nodeProbeLock
 	routeProbes           nodeProbeLock
@@ -59,7 +60,6 @@ type Server struct {
 	notificationClient    *http.Client
 	externalSubClient     *http.Client
 	warpClient            *http.Client
-	warpEndpointURL       string
 	ddnsClient            *http.Client
 	ddnsEndpointOverride  *ddnsEndpoints
 	notificationsInFlight sync.Map
@@ -126,6 +126,7 @@ func (s *Server) currentSubPath() string {
 }
 
 func cloneSettings(m model.SystemSettings) model.SystemSettings {
+	m.Telegram.AdminUserIDs = slices.Clone(m.Telegram.AdminUserIDs)
 	if m.LatencyTargets != nil {
 		m.LatencyTargets = slices.Clone(m.LatencyTargets)
 	}
@@ -142,10 +143,17 @@ func (s *Server) cachedSettings() (model.SystemSettings, error) {
 		return cloneSettings(*p), nil
 	}
 	m, err := s.store.GetAll()
-	if err == nil {
-		s.setSettingsCache(m)
+	if err != nil {
+		return m, err
 	}
-	return m, err
+	snapshot := cloneSettings(m)
+	// A concurrent settings update or restore takes precedence over this read.
+	if !s.settingsSnap.CompareAndSwap(nil, &snapshot) {
+		if current := s.settingsSnap.Load(); current != nil {
+			return cloneSettings(*current), nil
+		}
+	}
+	return m, nil
 }
 
 func BootstrapAdmin(cfg config.HubConfig, s *db.Store) (generated bool, err error) {
@@ -330,7 +338,8 @@ func NewServer(cfg config.HubConfig, store *db.Store, webFS fs.FS) *Server {
 				if o != "" && o == strings.TrimSpace(allow) {
 					w.Header().Add("Vary", "Origin")
 					w.Header().Set("Access-Control-Allow-Origin", o)
-					w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Idempotency-Key, X-Backup-Passphrase")
+					w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Idempotency-Key, X-Backup-Passphrase, X-Backup-Passphrase-Base64")
+					w.Header().Set("Access-Control-Expose-Headers", "Content-Disposition, X-Backup-Encrypted")
 					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 					if r.Method == "OPTIONS" {
 						w.WriteHeader(204)
@@ -528,7 +537,9 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if usedRecovery {
-			a, _ = s.store.AdminByID(a.ID)
+			if refreshed, rerr := s.store.AdminByID(a.ID); rerr == nil {
+				a = refreshed
+			}
 		}
 	}
 	if s.loginLimiter != nil {

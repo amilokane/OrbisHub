@@ -271,10 +271,6 @@ func (linuxHost) set(ctx context.Context, s profile, key, value string) error {
 		_, err := tool(ctx, "tc", "qdisc", "del", "dev", s.Interface, "root")
 		return err
 	}
-	args := []string{"qdisc", "replace", "dev", s.Interface, "root"}
-	if value == "fq" {
-		args = append(args, "handle", "7fe1:")
-	}
-	_, err := tool(ctx, "tc", append(args, value)...)
+	_, err := tool(ctx, "tc", "qdisc", "replace", "dev", s.Interface, "root", "handle", "7fe1:", value)
 	return err
 }

@@ -203,7 +203,7 @@ export function LatencyCell({
           <p className="latencyEmpty">{t(emptyLabel)}</p>
         )}
         {!targets.length && (
-          <Link className="latencySettingsLink" to="/settings">
+          <Link className="latencySettingsLink" to="/settings?tab=latency">
             {t("latencyUI.openSettings")}
           </Link>
         )}

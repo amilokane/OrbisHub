@@ -279,8 +279,7 @@ func probeSingleRealitySNI(ctx context.Context, job sniProbeJob, timeout time.Du
 	}
 
 	if checkHTTP {
-		probeRealityHTTPHead(ctx, &res, min(timeout, 2500*time.Millisecond), allowLocal)
-		if res.TLSVersion != "" {
+		if probeRealityHTTPHead(ctx, &res, min(timeout, 2500*time.Millisecond), allowLocal) {
 			return res
 		}
 	}
@@ -338,7 +337,7 @@ func setRealityTLS(res *p.RealitySNIProbeResult, state tls.ConnectionState, elap
 	res.OK = state.Version == tls.VersionTLS13 && res.ALPN == "h2"
 }
 
-func probeRealityHTTPHead(ctx context.Context, res *p.RealitySNIProbeResult, timeout time.Duration, allowLocal bool) {
+func probeRealityHTTPHead(ctx context.Context, res *p.RealitySNIProbeResult, timeout time.Duration, allowLocal bool) bool {
 	dialer := &net.Dialer{Timeout: timeout}
 	if !allowLocal {
 		dialer.Control = checkProbeAddress
@@ -371,7 +370,7 @@ func probeRealityHTTPHead(ctx context.Context, res *p.RealitySNIProbeResult, tim
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodHead, "https://"+res.Domain+"/", nil)
 	if err != nil {
-		return
+		return false
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0")
 	// Trace callbacks may outlive Do when a dial is canceled.
@@ -405,13 +404,21 @@ func probeRealityHTTPHead(ctx context.Context, res *p.RealitySNIProbeResult, tim
 			elapsed = time.Since(start)
 		}
 	}
-	if state.HandshakeComplete {
+	handshakeOK := state.HandshakeComplete
+	if handshakeOK {
 		setRealityTLS(res, state, elapsed)
 		res.ResolvedIP = remoteIP
 	}
 	mu.Unlock()
 	if err != nil {
-		return
+		if !handshakeOK {
+			if os.IsTimeout(err) || reqCtx.Err() != nil {
+				res.Error = "timeout"
+			} else {
+				res.Error = err.Error()
+			}
+		}
+		return true
 	}
 	resp.Body.Close()
 	res.HTTPStatus = resp.StatusCode
@@ -419,4 +426,5 @@ func probeRealityHTTPHead(ctx context.Context, res *p.RealitySNIProbeResult, tim
 	if resp.Header.Get("Cf-Ray") != "" || strings.Contains(strings.ToLower(resp.Header.Get("Server")), "cloudflare") {
 		res.IsCloudflare = true
 	}
+	return res.TLSVersion != ""
 }

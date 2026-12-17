@@ -20,7 +20,7 @@ COPY --from=ui /ui/dist ./web/dist
 ARG VERSION
 ARG VCS_REF
 ARG BUILD_TIME
-COPY deploy ./deploy
+COPY deploy/embed.go deploy/install-agent.sh deploy/install-tuning.sh deploy/build-binary.sh ./deploy/
 RUN sh deploy/build-binary.sh
 
 FROM alpine:3.21

@@ -5,7 +5,7 @@
 <p><strong>轻量、单二进制、控制面与数据面分离的自托管代理节点与订阅管理平台</strong></p>
 
 <p>
-  <a href="internal/version/version.go"><img src="https://img.shields.io/badge/version-1.3.9-2563eb?style=flat-square" alt="Version" /></a>
+  <a href="internal/version/version.go"><img src="https://img.shields.io/badge/version-1.4.3-2563eb?style=flat-square" alt="Version" /></a>
   <a href="go.mod"><img src="https://img.shields.io/badge/Go-1.27+-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go" /></a>
   <a href="web/package.json"><img src="https://img.shields.io/badge/React_19-TypeScript-3178C6?style=flat-square&logo=react&logoColor=white" alt="Frontend" /></a>
   <a href="internal/db"><img src="https://img.shields.io/badge/SQLite-WAL-003B57?style=flat-square&logo=sqlite&logoColor=white" alt="SQLite" /></a>
@@ -84,7 +84,7 @@ curl -fsSL https://raw.githubusercontent.com/amilokane/OrbisHub/main/deploy/inst
 
 # 指定版本或使用 GitHub 加速代理
 curl -fsSL https://raw.githubusercontent.com/amilokane/OrbisHub/main/deploy/install.sh \
-  | sudo bash -s -- --mode systemd --version v1.3.9 --github-proxy https://ghproxy.example hub.example.com
+  | sudo bash -s -- --mode systemd --version v1.4.3 --github-proxy https://ghproxy.example hub.example.com
 ```
 
 **手动 Docker Compose 部署（配合已有反代）**：
@@ -143,6 +143,15 @@ curl -fsSL https://hub.example.com/install/tuning.sh | sudo bash
 > 内核建议：`sing-box >= 1.12`、`Xray >= v24.11`。内核升级自动执行预检与启动观察，失败自动回滚。
 
 ## 安全与运维
+
+### v1.4.3 升级说明
+
+- 升级前保留一致的 SQLite 快照、配置与证书。JSON 备份适合迁移配置，导入时会清理部分流量明细和历史日志。先升级 Hub，再升级 Agent。新版 Agent 上报访问日志队列和丢弃量，旧版节点在控制台显示数据不可用。
+- 在 Telegram 设置中填写管理员个人数字 ID，多个 ID 用逗号分隔。机器人仅处理已授权用户的私聊指令。原通知 Chat ID 继续用于通知和已勾选的 Telegram 备份。机器人备份遵循已选投递目标，向 Telegram 投递文件需要设置加密口令。
+- 原始备份 JSON 最大 64 MiB，加密文件最大 86 MiB。使用反向代理时请检查上传限制并转发备份口令请求头。新版控制台支持中文口令，恢复后按生效的管理路径跳转。
+- 四层转发的主备出口须使用兼容的客户端协议、传输、认证和 TLS 参数。单出口沿用原有行为，管理连接断开时仍可转发。配置主备后，托管出口须完成 Agent 握手并保持在线。升级后请在中转页检查已跳过的备用出口和接管状态。月度重置按 UTC 零点执行。
+
+### 日常运维
 
 - **反向代理**：自定义反代需转发 WebSocket Upgrade，并在控制台配置 `hub_public_url`（支持子路径部署）。启用 `ORBISHUB_TRUST_PROXY=true` 时请仅监听 `127.0.0.1:8080` 并配置 `ORBISHUB_TRUSTED_PROXIES`。
 - **备份与升级**：升级建议顺序为 **导出 JSON 备份 → 升级 Hub → 批量升级 Agent**；切勿对 Compose 运行 `docker compose down -v`。新版备份格式 `orbishub-backup` 向下兼容历史 `nodahub-backup` 文件。

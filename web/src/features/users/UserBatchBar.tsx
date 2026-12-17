@@ -48,18 +48,17 @@ function BatchPolicyDialog({
   const invalidPolicy =
     (emptyManaged && !hasExternalAccess(policy)) || emptyExternal;
   function apply() {
-    const { mode, deny_nodes, deny_inbounds, external_mode, external_sub_ids } =
-      policy;
     onApply(
-      mode === "filtered"
+      policy.mode === "filtered"
         ? policy
         : {
-            ...policyDraft(),
-            mode,
-            deny_nodes,
-            deny_inbounds,
-            external_mode,
-            external_sub_ids,
+            ...policy,
+            node_ids: [],
+            inbound_ids: [],
+            tags: [],
+            protocols: [],
+            require_node_id: false,
+            require_inbound_id: false,
           },
     );
   }

@@ -77,7 +77,8 @@ func SafeHTTPClient() *http.Client {
 	return &http.Client{
 		Timeout: 10 * time.Second,
 		Transport: &http.Transport{
-			Proxy:                 http.ProxyFromEnvironment,
+			// Do not honor environment proxies so dialer.Control always enforces SSRF IP checks directly.
+			Proxy:                 nil,
 			DialContext:           dialer.DialContext,
 			ForceAttemptHTTP2:     true,
 			MaxIdleConns:          10,
@@ -156,6 +157,7 @@ func sendTelegram(ctx context.Context, client *http.Client, c model.TelegramConf
 	}
 	// The token is part of the URL. Do not follow redirects or forward a Referer.
 	sender := *client
+	sender.Timeout = 0
 	sender.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := sender.Do(req)
 	if err != nil {
@@ -214,6 +216,7 @@ func SendTelegramDocument(ctx context.Context, client *http.Client, c model.Tele
 		client = defaultSafeClient
 	}
 	sender := *client
+	sender.Timeout = 0
 	sender.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := sender.Do(req)
 	if err != nil {

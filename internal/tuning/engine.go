@@ -34,23 +34,26 @@ type pending struct {
 	Deadline int64
 }
 type diskState struct {
-	Current   *p.TuningOperation
-	Pending   *pending
-	Installed []applied
-	Previous  []p.TuningOperation
-	PortHops  []p.PortHopRule `json:"port_hops,omitempty"`
+	Current        *p.TuningOperation
+	Pending        *pending
+	Installed      []applied
+	Previous       []p.TuningOperation
+	PortHops       []p.PortHopRule `json:"port_hops,omitempty"`
+	PortHopBackend string          `json:"port_hop_backend,omitempty"`
 }
 type host interface {
 	inspect(context.Context) (profile, error)
 	set(context.Context, profile, string, string) error
 }
 type engine struct {
-	mu            sync.Mutex
-	target        host
-	file          string
-	now           func() time.Time
-	state         diskState
-	leaseDeadline time.Time
+	mu               sync.Mutex
+	target           host
+	file             string
+	now              func() time.Time
+	state            diskState
+	leaseDeadline    time.Time
+	recoveryFailures int
+	nextRecoveryAt   time.Time
 }
 
 func openEngine(h host, file string) (*engine, error) {
@@ -260,7 +263,16 @@ func (e *engine) syncPortHops(ctx context.Context, raw []p.PortHopRule) error {
 	}
 	next := e.state
 	next.PortHops = rules
-	return e.save(next)
+	next.PortHopBackend = ""
+	if len(rules) > 0 {
+		next.PortHopBackend = ph.portHopBackend()
+	}
+	if err := e.save(next); err != nil {
+		// save updates e.state at rename, even if the final directory sync fails.
+		// Restore the committed rules so an unrecorded install cannot outlive us.
+		return errors.Join(err, ph.syncPortHops(ctx, e.state.PortHops))
+	}
+	return nil
 }
 func (e *engine) begin(ctx context.Context, req p.TuningRequest) error {
 	state := e.state
@@ -341,6 +353,9 @@ func (e *engine) begin(ctx context.Context, req p.TuningRequest) error {
 		}
 	}
 	if err != nil {
+		if state.Pending.Restore {
+			return e.recoveryError(err)
+		}
 		rbErr := e.undo(context.Background(), "failed", err.Error())
 		return errors.Join(err, rbErr)
 	}
@@ -459,10 +474,62 @@ func (e *engine) expired(pen *pending) bool {
 func (e *engine) watchdog(ctx context.Context, restarted bool) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if pen := e.state.Pending; pen != nil && (restarted || e.expired(pen) || strings.HasPrefix(e.state.Current.Message, "Recovery pending:")) {
-		return e.undo(ctx, "rolled_back", "Lost Hub confirmation; restored previous host settings.")
+	pen := e.state.Pending
+	if pen == nil {
+		return nil
 	}
+	inRecovery := e.state.Current != nil && strings.HasPrefix(e.state.Current.Message, "Recovery pending:")
+	if !restarted && !e.expired(pen) && !inRecovery {
+		return nil
+	}
+	if !restarted && inRecovery {
+		if e.recoveryFailures >= 10 {
+			return nil
+		}
+		if !e.nextRecoveryAt.IsZero() && e.now().Before(e.nextRecoveryAt) {
+			return nil
+		}
+	}
+	if err := e.undo(ctx, "rolled_back", "Lost Hub confirmation; restored previous host settings."); err != nil {
+		e.recoveryFailures++
+		delay := min(time.Second<<min(e.recoveryFailures, 6), 60*time.Second)
+		e.nextRecoveryAt = e.now().Add(delay)
+		return err
+	}
+	e.recoveryFailures = 0
+	e.nextRecoveryAt = time.Time{}
 	return nil
+}
+
+func collapseInstalled(batches []applied) applied {
+	var out applied
+	indexByKey := make(map[string]int)
+	for _, a := range batches {
+		if a.Interface != "" {
+			if out.Interface == "" {
+				out.Interface, out.MAC = a.Interface, a.MAC
+			}
+		}
+		for _, c := range a.Changes {
+			if c.Key == activeQueue && a.Interface != "" {
+				out.Interface, out.MAC = a.Interface, a.MAC
+			}
+			if idx, ok := indexByKey[c.Key]; ok {
+				out.Changes[idx].After = c.After
+			} else {
+				indexByKey[c.Key] = len(out.Changes)
+				out.Changes = append(out.Changes, c)
+			}
+		}
+	}
+	filtered := out.Changes[:0]
+	for _, c := range out.Changes {
+		if c.Before != c.After {
+			filtered = append(filtered, c)
+		}
+	}
+	out.Changes = filtered
+	return out
 }
 
 // Reapply committed settings once after reboot. Runtime restarts should not
@@ -482,16 +549,17 @@ func (e *engine) boot(ctx context.Context, bootID string) error {
 	if string(old) == bootID {
 		return nil
 	}
-	for _, a := range e.state.Installed {
-		if err = e.change(ctx, a, false); err != nil {
-			return err
+	if len(e.state.Installed) > 0 {
+		effective := collapseInstalled(e.state.Installed)
+		if len(effective.Changes) > 0 {
+			if err = e.change(ctx, effective, false); err != nil {
+				return err
+			}
 		}
 	}
 	if len(e.state.PortHops) > 0 {
-		if ph, ok := e.target.(portHopHost); ok {
-			if err = ph.syncPortHops(ctx, e.state.PortHops); err != nil {
-				return err
-			}
+		if err = e.syncPortHops(ctx, e.state.PortHops); err != nil {
+			return err
 		}
 	}
 	return os.WriteFile(file, []byte(bootID), 0600)

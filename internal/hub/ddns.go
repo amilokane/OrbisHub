@@ -169,6 +169,9 @@ func (s *Server) nodeDDNS(w http.ResponseWriter, r *http.Request) {
 	if cfg.IntervalMinutes == 0 {
 		cfg.IntervalMinutes = 5
 	}
+	if cfg.CertID != nil && *cfg.CertID <= 0 {
+		cfg.CertID = nil
+	}
 	if n.DDNS != nil {
 		cfg.LastIPv4 = n.DDNS.LastIPv4
 		cfg.LastIPv6 = n.DDNS.LastIPv6
@@ -219,6 +222,10 @@ func hasRequiredDDNSCreds(provider string, creds map[string]string) bool {
 		return creds["access_key_id"] != "" && creds["access_key_secret"] != ""
 	case "dnspod":
 		return creds["login_token"] != ""
+	case "porkbun":
+		return creds["api_key"] != "" && creds["secret_api_key"] != ""
+	case "desec":
+		return creds["api_token"] != ""
 	default:
 		return false
 	}
@@ -283,6 +290,14 @@ func (s *Server) persistDDNSOutcome(nodeID int64, epoch uint64, orig model.NodeD
 		}
 		hostUpdated = true
 		deps, _ = s.store.SourceDependents(nodeID, 0)
+		if detourEntries, derr := s.store.DetourEntriesForNode(nodeID); derr == nil {
+			deps = append(deps, detourEntries...)
+		}
+		if cur.NodeRole == "relay" {
+			if filtered, ferr := s.store.SourceFilteredInbounds(); ferr == nil {
+				deps = append(deps, filtered...)
+			}
+		}
 	}
 	if err := s.store.SetNodeDDNS(nodeID, &next, nil); err != nil {
 		return cur, hostUpdated, deps, false, err

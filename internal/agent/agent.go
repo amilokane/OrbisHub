@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/gorilla/websocket"
 	"github.com/orbishub/orbishub/internal/config"
 	p "github.com/orbishub/orbishub/internal/protocol"
@@ -29,7 +30,7 @@ type Client struct {
 	OnRestart       func()
 }
 
-func (c *Client) Run(ctx context.Context) error {
+func (c *Client) Run(ctx context.Context) (runErr error) {
 	u, e := url.Parse(c.Config.HubURL)
 	if e != nil {
 		return e
@@ -62,7 +63,16 @@ func (c *Client) Run(ctx context.Context) error {
 		worker, stop := context.WithCancel(ctx)
 		done := make(chan struct{})
 		go func() { defer close(done); outbox.run(worker, c.Supervisor, interval) }()
-		defer func() { stop(); <-done }()
+		defer func() {
+			// The worker may already be committing a periodic batch when the
+			// last kernel exits. Drain again after both it and the producers stop.
+			stop()
+			c.Supervisor.Close()
+			<-done
+			if err := outbox.collect(c.Supervisor); err != nil {
+				runErr = errors.Join(runErr, fmt.Errorf("persist final traffic counters: %w", err))
+			}
+		}()
 	}
 	start := time.Now()
 	delay := time.Second
@@ -306,15 +316,19 @@ func (c *Client) session(parent context.Context, conn *websocket.Conn, start tim
 					env, _ = p.NewEnvelope(p.CommandAck, m.RequestID, p.CommandAckPayload{Error: e.Error()})
 				}
 				env.RequestID = m.RequestID
-				if send(env) != nil {
-					cancel()
-					return
-				}
+				sendErr := send(env)
 				if m.Type == p.UpgradeAgent && e == nil {
 					updater.RequestRestart()
 					if c.OnRestart != nil {
 						time.AfterFunc(400*time.Millisecond, c.OnRestart)
 					}
+					if sendErr != nil {
+						cancel()
+					}
+					return
+				}
+				if sendErr != nil {
+					cancel()
 					return
 				}
 			}
@@ -376,6 +390,7 @@ func (c *Client) session(parent context.Context, conn *websocket.Conn, start tim
 			h.Kernels = status()
 			if c.Supervisor != nil {
 				m := c.Supervisor.trafficMetrics()
+				h.AccessLogs = m.AccessLogs
 				h.ConnectionsUnavailable = h.Kernels["xray"].Running
 				h.UpRate, h.DownRate, h.ActiveConnections = m.UpRate, m.DownRate, m.ActiveConnections
 			}

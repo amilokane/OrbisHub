@@ -32,7 +32,7 @@ var (
 	singConnPrefixRe = regexp.MustCompile(`\[(\d+)\s+[^\]]+\]\s+(.*)$`)
 	singInboundRe    = regexp.MustCompile(`^inbound/([a-zA-Z0-9_-]+)\[([^\]]+)\]:\s*(?:\[([^\]]+)\]\s+)?inbound\s+(packet\s+)?connection\s+(from|to)\s+(\S+)`)
 	singOutboundRe   = regexp.MustCompile(`^outbound/([a-zA-Z0-9_-]+)\[([^\]]+)\]:\s*(?:\[([^\]]+)\]\s+)?outbound\s+(?:packet\s+)?connection\s+to\s+(\S+)`)
-	singRouterRe     = regexp.MustCompile(`^router:\s*.*(?:=>\s*([a-zA-Z0-9_.-]+)|\baction=(reject|block)|\brejected\b)`)
+	singRouterRe     = regexp.MustCompile(`^router:\s*.*(?:=>\s*([a-zA-Z0-9_.-]+)|\baction=(?:reject|block)|\brejected\b)`)
 )
 
 type accessAggKey struct {
@@ -69,10 +69,12 @@ type pendingSingConn struct {
 // AccessLogCollector extracts per-user proxy access entries from kernel stdout/stderr
 // logs, aggregates duplicate connections within the reporting window, and caps memory.
 type AccessLogCollector struct {
-	mu      sync.Mutex
-	pending map[string]*pendingSingConn
-	batch   map[accessAggKey]accessAggVal
-	nowFn   func() time.Time
+	mu        sync.Mutex
+	pending   map[string]*pendingSingConn
+	batch     map[accessAggKey]accessAggVal
+	dropped   uint64
+	lastSweep time.Time
+	nowFn     func() time.Time
 }
 
 func (c *AccessLogCollector) now() time.Time {
@@ -333,6 +335,10 @@ func (c *AccessLogCollector) ensurePendingLocked(now time.Time) {
 	if len(c.pending) < maxPendingSingConns/2 {
 		return
 	}
+	if len(c.pending) < maxPendingSingConns && !c.lastSweep.IsZero() && now.Sub(c.lastSweep) < time.Second {
+		return
+	}
+	c.lastSweep = now
 	cutoff := now.Add(-10 * time.Second)
 	for id, st := range c.pending {
 		if st.updatedAt.Before(cutoff) {
@@ -392,6 +398,7 @@ func (c *AccessLogCollector) recordLocked(k accessAggKey, ts int64) {
 		return
 	}
 	if len(c.batch) >= maxAccessBatchItems {
+		c.dropped++
 		return
 	}
 	c.batch[k] = accessAggVal{hits: 1, lastTs: ts}
@@ -417,6 +424,7 @@ func (c *AccessLogCollector) Drain(maxItems int) []p.AccessLogEntry {
 		}
 	}
 
+	c.lastSweep = now
 	if len(c.batch) == 0 {
 		return nil
 	}

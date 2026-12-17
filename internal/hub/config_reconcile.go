@@ -5,11 +5,13 @@ import (
 	"time"
 
 	"github.com/orbishub/orbishub/internal/kernel"
+	"github.com/orbishub/orbishub/internal/model"
 )
 
 const configRetryInterval = 5 * time.Second
 
 type kernelSyncState struct {
+	result     model.SyncResult
 	hash       string
 	sizeError  string
 	syncing    bool
@@ -27,6 +29,11 @@ func (s *Server) scheduleConfigCheck(id int64, q *peer) {
 		return
 	}
 	now := time.Now()
+	if q.supportsTuning && !q.hopRecheck.IsZero() && !now.Before(q.hopRecheck) {
+		q.hopRecheck = time.Time{}
+		q.hopAttempt++
+		s.schedulePortHops(id, q, q.hopAttempt, true)
+	}
 	discover := !now.Before(q.nextDiscovery)
 	kinds := map[string]bool{}
 	for kind, runtime := range q.reported {
@@ -71,10 +78,18 @@ func (s *Server) scheduleConfigCheck(id int64, q *peer) {
 				kinds[in.KernelType] = true
 			}
 		}
-		for kind := range kinds {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			s.syncKernel(ctx, id, kind, q, true)
-			cancel()
-		}
+		s.syncNodeKinds(id, q, kinds, true)
 	})
+}
+
+func (s *Server) syncNodeKinds(id int64, q *peer, kinds map[string]bool, compare bool) {
+	lock := &s.syncLocks[uint64(id)%32]
+	lock.Lock()
+	defer lock.Unlock()
+	inputs := &nodeRenderInputs{}
+	for kind := range kinds {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		s.syncKernelLocked(ctx, id, kind, q, compare, inputs)
+		cancel()
+	}
 }

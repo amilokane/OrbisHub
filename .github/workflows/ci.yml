@@ -16,11 +16,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup Node.js & pnpm
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: "12.23.0"
+
+      - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: "24"
-      - run: npm install -g pnpm@12.23.0
+          cache: "pnpm"
+          cache-dependency-path: web/pnpm-lock.yaml
 
       - name: Check & Build Frontend
         run: |
@@ -39,7 +45,7 @@ jobs:
           CGO_ENABLED: "0"
           GOTOOLCHAIN: local
         run: |
-          test -z "$(gofmt -l cmd internal deploy)"
+          test -z "$(gofmt -l cmd internal deploy web/embed.go)"
           go vet ./...
           go test -v ./...
 
@@ -53,11 +59,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup Node.js & pnpm
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: "12.23.0"
+
+      - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: "24"
-      - run: npm install -g pnpm@12.23.0
+          cache: "pnpm"
+          cache-dependency-path: web/pnpm-lock.yaml
 
       - name: Build Frontend
         run: |

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation } from "react-router-dom";
 import { toast } from "sonner";
@@ -40,9 +40,14 @@ export function HostNetworkTab({
   const [attempted, setAttempted] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  const routingValues = routingDraftState ?? routingDraft(node.routing);
-  const ddnsValues = ddnsDraftState ?? initialDDNS(node.ddns);
-  const { routing, errors } = routingPayload(routingValues);
+  const baseRouting = useMemo(() => routingDraft(node.routing), [node.routing]);
+  const baseDdns = useMemo(() => initialDDNS(node.ddns), [node.ddns]);
+  const routingValues = routingDraftState ?? baseRouting;
+  const ddnsValues = ddnsDraftState ?? baseDdns;
+  const { routing, errors } = useMemo(
+    () => routingPayload(routingValues),
+    [routingValues],
+  );
 
   const routingDirty = routingDraftState !== null;
   const ddnsDirty = ddnsDraftState !== null;

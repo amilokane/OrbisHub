@@ -81,17 +81,25 @@ func (s *sampler) sample(dataDir string) (h p.HeartbeatPayload) {
 	if runtime.GOOS == "linux" {
 		b, _ := os.ReadFile("/proc/meminfo")
 		var free uint64
+		var gotTotal, gotAvail bool
 		for _, l := range strings.Split(string(b), "\n") {
-			f := strings.Fields(l)
-			if len(f) < 2 {
-				continue
+			if strings.HasPrefix(l, "MemTotal:") {
+				if f := strings.Fields(l); len(f) >= 2 {
+					if v, err := strconv.ParseUint(f[1], 10, 64); err == nil {
+						h.MemTotal = v * 1024
+						gotTotal = true
+					}
+				}
+			} else if strings.HasPrefix(l, "MemAvailable:") {
+				if f := strings.Fields(l); len(f) >= 2 {
+					if v, err := strconv.ParseUint(f[1], 10, 64); err == nil {
+						free = v * 1024
+						gotAvail = true
+					}
+				}
 			}
-			v, _ := strconv.ParseUint(f[1], 10, 64)
-			switch f[0] {
-			case "MemTotal:":
-				h.MemTotal = v * 1024
-			case "MemAvailable:":
-				free = v * 1024
+			if gotTotal && gotAvail {
+				break
 			}
 		}
 		if h.MemTotal > 0 && free <= h.MemTotal {

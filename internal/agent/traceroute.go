@@ -229,6 +229,7 @@ func tracePath(ctx context.Context, dst netip.Addr, maxHops int) ([]p.TraceRoute
 	for i := range result.hops {
 		result.hops[i].TTL = i + 1
 	}
+rounds:
 	for round := range traceRounds {
 		for ttl := 1; ttl <= maxHops; ttl++ {
 			seq := round*maxHops + ttl
@@ -260,7 +261,7 @@ func tracePath(ctx context.Context, dst netip.Addr, maxHops int) ([]p.TraceRoute
 			case reply := <-replies:
 				if result.record(reply) {
 					wait.Stop()
-					break collect
+					break rounds
 				}
 			}
 		}

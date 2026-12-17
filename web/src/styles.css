@@ -921,10 +921,23 @@ pre {
   .skeleton {
     animation: skeletonPulse 1.8s ease-in-out infinite alternate;
   }
+  .uiSpin {
+    animation: ui-spin 0.9s linear infinite;
+  }
 }
 @keyframes skeletonPulse {
   to {
     background-color: var(--muted);
+  }
+}
+@keyframes ui-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes onlineDotPulse {
+  to {
+    box-shadow: 0 0 0 3.5px color-mix(in oklch, var(--success) 5%, transparent);
   }
 }
 .tabs {

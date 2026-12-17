@@ -419,13 +419,7 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .fleetStatusDot[data-online="true"] {
-    animation: fleetPulse 3s ease-in-out infinite alternate;
-  }
-}
-
-@keyframes fleetPulse {
-  to {
-    box-shadow: 0 0 0 3.5px color-mix(in oklch, var(--success) 5%, transparent);
+    animation: onlineDotPulse 3s ease-in-out infinite alternate;
   }
 }
 

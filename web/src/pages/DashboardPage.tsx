@@ -73,7 +73,6 @@ export default function DashboardPage() {
     data?.relays ?? [],
     t,
   );
-  const healthStatus = undefined;
   const syncPaused = dashboard.isError || dashboard.fetchStatus === "paused";
   const summary = traffic.data;
   const trafficStatus = summary ? undefined : traffic.error ? (
@@ -157,7 +156,6 @@ export default function DashboardPage() {
               setOpen={setNotifyOpen}
               tab={tab}
               setTab={setTab}
-              healthStatus={healthStatus}
             />
           )}
         </div>

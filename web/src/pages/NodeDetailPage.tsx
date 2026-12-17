@@ -6,7 +6,7 @@ import {
   Route,
   SlidersHorizontal,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Link,
@@ -33,15 +33,12 @@ import { Deployment } from "../features/hosts/Deployment";
 import type { HostAction } from "../features/hosts/HostActions";
 import type { DDNSFormState } from "../features/hosts/HostDDNSCard";
 import { HostDetailHeader } from "../features/hosts/HostDetailHeader";
-import { HostKpiRow } from "../features/hosts/HostDetailTelemetry";
-import { HostNetworkTab } from "../features/hosts/HostNetworkTab";
 import { HostOverviewTab } from "../features/hosts/HostOverviewTab";
 import { HostRemoveDialog } from "../features/hosts/HostRemoveDialog";
 import { HostTuningCard } from "../features/hosts/HostTuningCard";
 import type { RoutingDraft } from "../features/hosts/routingModel";
 import "../features/hosts/hosts.css";
 import "../features/hosts/detail.css";
-import { InboundManager } from "../features/kernels/InboundManager";
 import { KernelCard } from "../features/kernels/KernelCard";
 import type { Inbound, KernelCapabilities } from "../features/kernels/types";
 import { LatencyTargetsModal } from "../features/latency/LatencyTargetsModal";
@@ -49,6 +46,17 @@ import {
   removeNodeCaches,
   updateNodeCaches,
 } from "../features/latency/latencyModel";
+
+const HostNetworkTab = lazy(() =>
+  import("../features/hosts/HostNetworkTab").then((m) => ({
+    default: m.HostNetworkTab,
+  })),
+);
+const InboundManager = lazy(() =>
+  import("../features/kernels/InboundManager").then((m) => ({
+    default: m.InboundManager,
+  })),
+);
 
 const tabs = [
   ["overview", LayoutGrid],
@@ -177,7 +185,7 @@ function Detail({ id }: { id: number }) {
   const n = node.data;
 
   useEffect(() => {
-    if (!n?.id) return;
+    if (!n?.id || !active) return;
     const el = summaryRef.current;
     if (!el || typeof IntersectionObserver === "undefined") return;
     const obs = new IntersectionObserver(
@@ -186,7 +194,7 @@ function Detail({ id }: { id: number }) {
     );
     obs.observe(el);
     return () => obs.disconnect();
-  }, [n?.id]);
+  }, [n?.id, active]);
 
   async function saved(updated: Node) {
     await updateNodeCaches(updated, () => updated);
@@ -267,8 +275,12 @@ function Detail({ id }: { id: number }) {
         <>
           <div ref={summaryRef}>
             <Card className="hostDetailSummary">
-              <HostDetailHeader node={n} onAction={open} />
-              <HostKpiRow node={n} onDeploy={() => open("deploy")} />
+              <HostDetailHeader
+                node={n}
+                caps={caps.data}
+                tabTarget={(tab, hash) => tabLink(params, tab, hash)}
+                onAction={open}
+              />
             </Card>
           </div>
           <HostTabs
@@ -286,12 +298,10 @@ function Detail({ id }: { id: number }) {
             {active === "overview" && (
               <HostOverviewTab
                 node={n}
-                caps={caps.data}
                 settings={settings.data}
                 settingsError={settings.error}
                 onRetrySettings={() => void settings.refetch()}
                 onConfigureTargets={() => open("targets")}
-                params={params}
               />
             )}
             {active === "inbounds" &&
@@ -302,12 +312,14 @@ function Detail({ id }: { id: number }) {
               ) : !list.data || !caps.data ? (
                 <Skeleton />
               ) : (
-                <InboundManager
-                  nodeId={id}
-                  hosts={[n]}
-                  kernels={caps.data}
-                  records={list.data}
-                />
+                <Suspense fallback={<Skeleton />}>
+                  <InboundManager
+                    nodeId={id}
+                    hosts={[n]}
+                    kernels={caps.data}
+                    records={list.data}
+                  />
+                </Suspense>
               ))}
             {active === "kernels" &&
               (caps.error ? (
@@ -322,13 +334,15 @@ function Detail({ id }: { id: number }) {
                 </div>
               ))}
             {active === "network" && (
-              <HostNetworkTab
-                node={n}
-                routingDraftState={routingDraftState}
-                setRoutingDraftState={setRoutingDraftState}
-                ddnsDraftState={ddnsDraftState}
-                setDdnsDraftState={setDdnsDraftState}
-              />
+              <Suspense fallback={<Skeleton />}>
+                <HostNetworkTab
+                  node={n}
+                  routingDraftState={routingDraftState}
+                  setRoutingDraftState={setRoutingDraftState}
+                  ddnsDraftState={ddnsDraftState}
+                  setDdnsDraftState={setDdnsDraftState}
+                />
+              </Suspense>
             )}
             {active === "system" && <HostTuningCard node={n} />}
           </section>

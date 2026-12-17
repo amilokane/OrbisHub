@@ -7,20 +7,52 @@ import {
   ShieldCheck,
   SlidersHorizontal,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { type Settings, useResource } from "../api";
 import { ConfirmDialog, ErrorState, PageHeader } from "../components/common";
 import { Skeleton } from "../components/ui";
-import { LatencySettingsCard } from "../features/latency/LatencySettingsCard";
-import { AuditLogsTab } from "../features/settings/AuditLogsTab";
-import { BackupSettingsTab } from "../features/settings/BackupSettingsTab";
 import { GeneralSettingsTab } from "../features/settings/GeneralSettingsTab";
-import { SecuritySettingsTab } from "../features/settings/SecuritySettingsTab";
-import { SystemUpdateTab } from "../features/settings/SystemUpdateTab";
-import { TelegramSettingsTab } from "../features/settings/TelegramSettingsTab";
 import "../features/settings/settings.css";
+
+const LatencySettingsCard = lazy(() =>
+  import("../features/latency/LatencySettingsCard").then((m) => ({
+    default: m.LatencySettingsCard,
+  })),
+);
+const AuditLogsTab = lazy(() =>
+  import("../features/settings/AuditLogsTab").then((m) => ({
+    default: m.AuditLogsTab,
+  })),
+);
+const BackupSettingsTab = lazy(() =>
+  import("../features/settings/BackupSettingsTab").then((m) => ({
+    default: m.BackupSettingsTab,
+  })),
+);
+const SecuritySettingsTab = lazy(() =>
+  import("../features/settings/SecuritySettingsTab").then((m) => ({
+    default: m.SecuritySettingsTab,
+  })),
+);
+const SystemUpdateTab = lazy(() =>
+  import("../features/settings/SystemUpdateTab").then((m) => ({
+    default: m.SystemUpdateTab,
+  })),
+);
+const TelegramSettingsTab = lazy(() =>
+  import("../features/settings/TelegramSettingsTab").then((m) => ({
+    default: m.TelegramSettingsTab,
+  })),
+);
 
 const tabs = [
   ["general", SlidersHorizontal],
@@ -112,34 +144,36 @@ export default function SettingsPage() {
         />
       )}
       <div className="settingsCanvas">
-        {active === "backup" ? (
-          <BackupSettingsTab
-            hubPublicURL={data?.hub_public_url}
-            settings={data}
-            onDirtyChange={changeDirty}
-          />
-        ) : active === "security" ? (
-          <SecuritySettingsTab />
-        ) : active === "audit" ? (
-          <AuditLogsTab />
-        ) : active === "update" ? (
-          <SystemUpdateTab />
-        ) : !data ? (
-          settings.error ? (
-            <ErrorState error={settings.error} retry={settings.refetch} />
+        <Suspense fallback={<Skeleton />}>
+          {active === "backup" ? (
+            <BackupSettingsTab
+              hubPublicURL={data?.hub_public_url}
+              settings={data}
+              onDirtyChange={changeDirty}
+            />
+          ) : active === "security" ? (
+            <SecuritySettingsTab />
+          ) : active === "audit" ? (
+            <AuditLogsTab />
+          ) : active === "update" ? (
+            <SystemUpdateTab />
+          ) : !data ? (
+            settings.error ? (
+              <ErrorState error={settings.error} retry={settings.refetch} />
+            ) : (
+              <Skeleton />
+            )
+          ) : active === "general" ? (
+            <GeneralSettingsTab onDirtyChange={changeDirty} settings={data} />
+          ) : active === "latency" ? (
+            <LatencySettingsCard
+              onDirtyChange={changeDirty}
+              saved={data.latency_targets}
+            />
           ) : (
-            <Skeleton />
-          )
-        ) : active === "general" ? (
-          <GeneralSettingsTab onDirtyChange={changeDirty} settings={data} />
-        ) : active === "latency" ? (
-          <LatencySettingsCard
-            onDirtyChange={changeDirty}
-            saved={data.latency_targets}
-          />
-        ) : (
-          <TelegramSettingsTab onDirtyChange={changeDirty} settings={data} />
-        )}
+            <TelegramSettingsTab onDirtyChange={changeDirty} settings={data} />
+          )}
+        </Suspense>
       </div>
     </div>
   );

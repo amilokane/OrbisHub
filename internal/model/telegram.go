@@ -3,6 +3,7 @@ package model
 import (
 	"errors"
 	"net/url"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -19,6 +20,7 @@ type TelegramEvents struct {
 }
 
 type TelegramConfig struct {
+	AdminUserIDs       []string       `json:"admin_user_ids,omitempty"`
 	Enabled            bool           `json:"enabled"`
 	BotToken           string         `json:"bot_token"`
 	BotTokenConfigured bool           `json:"bot_token_configured,omitempty"`
@@ -38,6 +40,12 @@ func DefaultTelegramConfig() TelegramConfig {
 }
 
 func (c TelegramConfig) Validate() error {
+	for _, id := range c.AdminUserIDs {
+		n, err := strconv.ParseInt(id, 10, 64)
+		if err != nil || n <= 0 || strconv.FormatInt(n, 10) != id {
+			return errors.New("invalid Telegram administrator user ID")
+		}
+	}
 	if c.APIBase != "" {
 		u, err := url.Parse(c.APIBase)
 		if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||

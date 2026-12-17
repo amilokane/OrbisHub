@@ -8,7 +8,9 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/orbishub/orbishub/internal/kernel/spec"
 	"github.com/orbishub/orbishub/internal/model"
 	"gopkg.in/yaml.v3"
 )
@@ -159,7 +161,7 @@ func parseClashProxy(m map[string]any) (model.ExternalNode, error) {
 	switch netType {
 	case "", "tcp":
 		c.Transport = "tcp"
-	case "ws", "grpc", "xhttp":
+	case "udp", "ws", "grpc", "xhttp":
 		c.Transport = netType
 	default:
 		return n, fmt.Errorf("unsupported transport %q", netType)
@@ -371,6 +373,9 @@ func parseSingboxOutbound(m map[string]any, typ string) (model.ExternalNode, err
 	case "trojan", "anytls":
 		c.Password = yamlString(m["password"])
 	case "shadowsocks":
+		if yamlString(m["plugin"]) != "" {
+			return n, errors.New("Shadowsocks plugins are not supported")
+		}
 		c.SSMethod = yamlString(m["method"])
 		c.Password = yamlString(m["password"])
 	case "hysteria2":
@@ -379,6 +384,28 @@ func parseSingboxOutbound(m map[string]any, typ string) (model.ExternalNode, err
 		c.Hy2DownMbps = yamlInt(m["down_mbps"])
 		if obfs, ok := yamlMap(m["obfs"]); ok {
 			c.Hy2ObfsPass = yamlString(obfs["password"])
+		}
+		if rawPorts := yamlStringSlice(m["server_ports"]); len(rawPorts) > 0 {
+			ranges, normalized, err := spec.ParsePortHopRanges(strings.Join(rawPorts, ","))
+			if err != nil {
+				return n, err
+			}
+			c.Hy2HopPorts = normalized
+			if n.Port == 0 && len(ranges) > 0 {
+				n.Port = ranges[0].Start
+				if n.Name == "" && n.Host != "" {
+					n.Name = net.JoinHostPort(n.Host, strconv.Itoa(n.Port))
+				}
+			}
+		}
+		if rawInterval := strings.TrimSpace(yamlString(m["hop_interval"])); rawInterval != "" {
+			if d, err := time.ParseDuration(rawInterval); err == nil {
+				if sec := int(d.Seconds()); sec >= 5 && sec <= 3600 {
+					c.Hy2HopInterval = sec
+				}
+			} else if sec := yamlInt(m["hop_interval"]); sec >= 5 && sec <= 3600 {
+				c.Hy2HopInterval = sec
+			}
 		}
 	case "tuic":
 		c.UUID = yamlString(m["uuid"])

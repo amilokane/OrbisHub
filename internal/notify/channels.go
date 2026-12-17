@@ -147,6 +147,7 @@ func UploadWebDAV(ctx context.Context, client *http.Client, baseURL, username, p
 		client = defaultSafeClient
 	}
 	sender := *client
+	sender.Timeout = 0
 	sender.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := sender.Do(req)
 	if err != nil {

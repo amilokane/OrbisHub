@@ -4,7 +4,14 @@ set -eu
 # The Docker context omits .git. Identify an untagged build by its actual inputs.
 revision=${VCS_REF:-}
 if [ -z "$revision" ]; then
-  digest=$(find cmd internal web go.mod go.sum -type f -exec sha256sum {} \; | LC_ALL=C sort | sha256sum | cut -c1-12)
+  inputs=""
+  for p in cmd internal web deploy go.mod go.sum; do
+    if [ -e "$p" ]; then
+      inputs="$inputs $p"
+    fi
+  done
+  # shellcheck disable=SC2086
+  digest=$(find $inputs -type f -exec sha256sum {} \; | LC_ALL=C sort | sha256sum | cut -c1-12)
   revision=source-$digest
 fi
 stamp=${BUILD_TIME:-$(date -u '+%Y-%m-%dT%H:%M:%SZ')}

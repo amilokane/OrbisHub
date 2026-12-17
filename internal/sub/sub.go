@@ -145,6 +145,9 @@ func ExportAll(u model.User, ns []model.Node, ins []model.Inbound, exts []model.
 		}
 	}
 	used := map[string]bool{"PROXY": true, "Auto": true, "DIRECT": true, "direct": true, "GLOBAL": true, "REJECT": true, residentialGroup: true}
+	for _, rg := range regionCatalog {
+		used[rg.label] = true
+	}
 	add := func(ep Endpoint, base string) Endpoint {
 		ep.Name = base
 		for j := 2; used[ep.Name]; j++ {
@@ -217,6 +220,8 @@ func ExportAll(u model.User, ns []model.Node, ins []model.Inbound, exts []model.
 			}
 			exit.Host = entry.Node.Host
 			exit.Port = r.ListenPort
+			exit.Config.Hy2HopPorts = ""
+			exit.Config.Hy2HopInterval = 0
 			exit.DialerProxy = ""
 			exit.RelayRequired = false
 			exit.Source = "relay"

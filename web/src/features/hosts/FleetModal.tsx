@@ -84,7 +84,7 @@ export function FleetModal({
           "POST",
           {
             node_ids: selectedIds,
-            kernel_type: kernelType,
+            kernel_type: kernelType || "singbox",
             version: version.trim() || "latest",
           },
         );
@@ -210,7 +210,11 @@ export function FleetModal({
           <Select
             value={action}
             onChange={(e) => {
-              setAction(e.target.value as FleetAction);
+              const next = e.target.value as FleetAction;
+              setAction(next);
+              if (next === "upgrade_kernels" && !kernelType) {
+                setKernelType("singbox");
+              }
               setResults(null);
             }}
           >

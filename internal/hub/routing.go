@@ -219,6 +219,9 @@ func (s *Server) nodeRouting(w http.ResponseWriter, r *http.Request) {
 	}
 	s.gate.Lock()
 	defer s.gate.Unlock()
+	if !s.requestEpochCurrent(w, r) {
+		return
+	}
 	ins, err := s.store.ListInboundsByNode(id)
 	if err != nil {
 		result(w, nil, err)
@@ -247,7 +250,8 @@ func (s *Server) nodeRouting(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, kind := range []string{spec.TypeSingbox, spec.TypeXray} {
 		if kinds[kind] {
-			go s.backgroundSync(id, kind)
+			k := kind
+			s.goBackground(func() { s.backgroundSync(id, k) })
 		}
 	}
 	reply(w, 200, node)

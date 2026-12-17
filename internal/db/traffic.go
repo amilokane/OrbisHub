@@ -3,6 +3,7 @@ package db
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"github.com/google/uuid"
 	"github.com/orbishub/orbishub/internal/model"
 	p "github.com/orbishub/orbishub/internal/protocol"
@@ -256,6 +257,14 @@ func (s *Store) bookTraffic(node int64, stream string, sequence int64, entries [
 			if _, e = userStmt.Exec(st.deltaUp, st.deltaDown, st.deltaUp+st.deltaDown, st.id); e != nil {
 				return cross, e
 			}
+		}
+	}
+	// The stream watermark, counters and one exhaustion event commit together.
+	for _, uid := range cross.UserIDs {
+		st := usersByID[uid]
+		detail := fmt.Sprintf("quota exhausted (%s / %s); proxy access suspended", formatBytesShort(st.used), formatBytesShort(st.limit))
+		if _, err := tx.Exec(`INSERT INTO user_activity_logs(user_id,username,category,action,actor,client_ip,detail,created_at) VALUES(?,?,'system','quota_exhausted','system','',?,?)`, uid, st.username, detail, now.Unix()); err != nil {
+			return cross, err
 		}
 	}
 	if len(hourly) > 0 {

@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/orbishub/orbishub/internal/kernel"
+	"github.com/orbishub/orbishub/internal/kernel/spec"
 	"github.com/orbishub/orbishub/internal/model"
 )
 
@@ -211,8 +212,9 @@ func parseShadowsocks(body string, n *model.ExternalNode, c *model.ExternalNodeC
 	if options.Has("plugin") {
 		return errors.New("Shadowsocks plugins are not supported")
 	}
-	auth, address, sip002 := strings.Cut(main, "@")
-	if sip002 {
+	var auth, address string
+	if idx := strings.LastIndexByte(main, '@'); idx >= 0 {
+		auth, address = main[:idx], main[idx+1:]
 		auth, err = url.PathUnescape(auth)
 		if err == nil && !strings.Contains(auth, ":") {
 			var decoded []byte
@@ -256,6 +258,13 @@ func normalizeExternalConfig(n model.ExternalNode, c model.ExternalNodeConfig) (
 	}
 	if c.Hy2DownMbps < 0 || c.Hy2UpMbps < 0 {
 		return c, errors.New("negative hysteria2 bandwidth")
+	}
+	if c.Hy2HopPorts != "" {
+		_, normalized, err := spec.ParsePortHopRanges(c.Hy2HopPorts)
+		if err != nil {
+			return c, err
+		}
+		c.Hy2HopPorts = normalized
 	}
 	transport, security := "tcp", "none"
 	switch n.Protocol {

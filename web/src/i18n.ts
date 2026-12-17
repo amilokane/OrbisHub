@@ -1,4 +1,8 @@
-import i18n, { type BackendModule, type ParseKeys } from "i18next";
+import i18n, {
+  type BackendModule,
+  type LanguageDetectorModule,
+  type ParseKeys,
+} from "i18next";
 import Detector from "i18next-browser-languagedetector";
 import { initReactI18next } from "react-i18next";
 import type en from "./locales/en-US.json";
@@ -31,13 +35,38 @@ const localeBackend: BackendModule = {
   },
 };
 
+const rawDetector = new Detector();
+const localeDetector: LanguageDetectorModule = {
+  type: "languageDetector",
+  init(services, detectorOptions) {
+    rawDetector.init(services, detectorOptions);
+  },
+  detect() {
+    const detected = rawDetector.detect();
+    const candidates = Array.isArray(detected)
+      ? detected
+      : detected
+        ? [detected]
+        : [];
+    for (const item of candidates) {
+      const lower = item.toLowerCase();
+      if (lower.startsWith("en")) return "en-US";
+      if (lower.startsWith("zh")) return "zh-CN";
+    }
+    return "zh-CN";
+  },
+  cacheUserLanguage(lng) {
+    rawDetector.cacheUserLanguage(lng);
+  },
+};
+
 i18n.on("languageChanged", (lng) => {
   document.documentElement.lang = lng;
 });
 
 export const i18nReady = i18n
   .use(localeBackend)
-  .use(Detector)
+  .use(localeDetector)
   .use(initReactI18next)
   .init({
     supportedLngs: Object.keys(localeLoaders),

@@ -65,12 +65,18 @@ type ProxyEndpoint struct {
 	Password string        `json:"password"`
 	Config   InboundConfig `json:"config"`
 }
+type RelayTarget struct {
+	Target   ProxyEndpoint
+	Insecure bool
+}
 type RelayOutbound struct {
 	RelayID        int64
 	EntryInboundID int64
 	Reject         bool
 	Target         ProxyEndpoint
 	Insecure       bool
+	Strategy       string
+	Backups        []RelayTarget
 }
 type PortForward struct {
 	RelayID    int64
@@ -86,11 +92,6 @@ func (e ProxyEndpoint) ServerName() string {
 	return e.Config.SNI
 }
 
-type CertFileRef struct {
-	ID      int64  `json:"id"`
-	CertPEM string `json:"cert_pem"`
-	KeyPEM  string `json:"key_pem"`
-}
 type RenderContext struct {
 	Node               model.Node
 	Inbounds           []model.Inbound

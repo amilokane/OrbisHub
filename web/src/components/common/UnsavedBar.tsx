@@ -1,6 +1,7 @@
 import { Save } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../ui";
+import "./management.css";
 
 export function UnsavedBar({
   dirty,

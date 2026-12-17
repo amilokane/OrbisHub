@@ -289,8 +289,8 @@ func (s *MultiKernelSupervisor) installKernel(parent context.Context, v p.Instal
 }
 
 func (k *managed) installBinary(ctx context.Context, bin string, observe time.Duration) (err error) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
+	k.opMu.Lock()
+	defer k.opMu.Unlock()
 	ver, err := k.driver.Version(ctx, bin)
 	if err != nil {
 		return err
@@ -319,6 +319,8 @@ func (k *managed) installBinary(ctx context.Context, bin string, observe time.Du
 	} else if !os.IsNotExist(err) {
 		return err
 	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
 	backup := filepath.Join(stage, "old")
 	_, err = os.Stat(k.bin)
 	had := err == nil

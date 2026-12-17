@@ -92,7 +92,7 @@ func (s *Server) applyPolicyGroup(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, "database restored during request")
 		return
 	}
-	beforeUsers, err := s.store.ListUsers()
+	beforeUsers, err := s.store.PolicyGroupMembers(id)
 	if err != nil {
 		result(w, nil, err)
 		return
@@ -101,7 +101,8 @@ func (s *Server) applyPolicyGroup(w http.ResponseWriter, r *http.Request) {
 	for _, u := range beforeUsers {
 		beforeMap[u.ID] = u
 	}
-	updated, err := s.store.ApplyPolicyGroupToMembers(id, in.IncludeQuota)
+	activity := s.userActivity(r, "admin", "policy_group_apply", "policy updated from group #"+strconv.FormatInt(id, 10))
+	updated, err := s.store.ApplyPolicyGroupToMembers(id, in.IncludeQuota, activity)
 	if err != nil {
 		result(w, nil, err)
 		return
@@ -110,7 +111,6 @@ func (s *Server) applyPolicyGroup(w http.ResponseWriter, r *http.Request) {
 	for _, next := range updated {
 		old := beforeMap[next.ID]
 		changes = append(changes, userSyncChange{old: old, next: next, kick: true})
-		s.recordUserActivity(r, next.ID, next.Username, "admin", "policy_group_apply", "policy updated from group #"+strconv.FormatInt(id, 10))
 	}
 	if len(changes) > 0 {
 		s.goBackground(func() { s.syncUsersBatch(changes, epoch) })

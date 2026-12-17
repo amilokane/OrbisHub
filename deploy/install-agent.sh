@@ -110,6 +110,9 @@ if [[ -n $data ]]; then
     install -d -m 0700 -o orbishub-agent -g orbishub-agent "$data"
   fi
 fi
+if [[ ! -e /var/lib/orbishub-agent ]]; then
+  install -d -m 0750 -o orbishub-agent -g orbishub-agent /var/lib/orbishub-agent
+fi
 install -d -m 0750 -o orbishub-agent -g orbishub-agent /var/lib/orbishub-agent/bin
 install -d /usr/local/bin
 stage=$(mktemp "${target}.XXXXXX")

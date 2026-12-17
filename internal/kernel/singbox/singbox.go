@@ -111,8 +111,8 @@ func (a Adapter) RenderServerConfig(ctx spec.RenderContext) ([]byte, error) {
 				}
 				tls["server_name"] = c.RealityServerNames[0]
 				shortIDs := c.RealityShortIDs
-				if shortIDs == nil {
-					shortIDs = []string{}
+				if len(shortIDs) == 0 {
+					shortIDs = []string{""}
 				}
 				tls["reality"] = obj{"enabled": true, "private_key": c.RealityPrivateKey, "short_id": shortIDs, "handshake": obj{"server": host, "server_port": n}}
 			} else {
@@ -137,13 +137,16 @@ func (a Adapter) RenderServerConfig(ctx spec.RenderContext) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	var pfTags []string
 	for _, pf := range ctx.PortForwards {
 		if pf.ListenPort <= 0 || pf.TargetHost == "" || pf.TargetPort <= 0 {
 			continue
 		}
+		tag := fmt.Sprintf("pf-%d", pf.RelayID)
+		pfTags = append(pfTags, tag)
 		ins = append(ins, obj{
 			"type":             "direct",
-			"tag":              fmt.Sprintf("pf-%d", pf.RelayID),
+			"tag":              tag,
 			"listen":           "::",
 			"listen_port":      pf.ListenPort,
 			"override_address": pf.TargetHost,
@@ -171,6 +174,9 @@ func (a Adapter) RenderServerConfig(ctx spec.RenderContext) ([]byte, error) {
 		}
 		rules = append(rules, rule)
 	}
+	if len(pfTags) > 0 {
+		rules = append(rules, obj{"inbound": pfTags, "outbound": "direct"})
+	}
 	if routing.BlockBT {
 		rules = append(rules, obj{"protocol": "bittorrent", "action": "reject"})
 	}
@@ -187,7 +193,32 @@ func (a Adapter) RenderServerConfig(ctx spec.RenderContext) ([]byte, error) {
 			continue
 		}
 		tag := fmt.Sprintf("relay-%d", relay.RelayID)
-		out = append(out, ClientOutbound(relay.Target, tag, relay.Insecure))
+		if relay.Strategy == "url_test" && len(relay.Backups) > 0 {
+			memberTags := []string{fmt.Sprintf("%s-0", tag)}
+			out = append(out, ClientOutbound(relay.Target, memberTags[0], relay.Insecure))
+			for idx, bk := range relay.Backups {
+				if !spec.SupportsRelay(a.Type(), bk.Target.Protocol, bk.Target.Config.Transport) {
+					continue
+				}
+				mtag := fmt.Sprintf("%s-%d", tag, idx+1)
+				memberTags = append(memberTags, mtag)
+				out = append(out, ClientOutbound(bk.Target, mtag, bk.Insecure))
+			}
+			if len(memberTags) > 1 {
+				out = append(out, obj{
+					"type":      "urltest",
+					"tag":       tag,
+					"outbounds": memberTags,
+					"url":       "https://www.gstatic.com/generate_204",
+					"interval":  "3m",
+					"tolerance": 50,
+				})
+			} else {
+				out[len(out)-1]["tag"] = tag
+			}
+		} else {
+			out = append(out, ClientOutbound(relay.Target, tag, relay.Insecure))
+		}
 		rules = append(rules, obj{"inbound": inbounds, "outbound": tag})
 	}
 	var endpoints []obj

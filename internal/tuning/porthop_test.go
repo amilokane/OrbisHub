@@ -68,6 +68,39 @@ func TestPortHopValidationAndEngine(t *testing.T) {
 	if len(host2.applied) != 1 || host2.applied[0].PortRanges[0] != "20000-20999" {
 		t.Fatalf("expected boot to replay port hops: %+v", host2.applied)
 	}
+	if eng2.state.PortHopBackend != "nftables" {
+		t.Fatal("backend missing after replay")
+	}
+	reply = eng2.run(t.Context(), p.TuningRequest{Action: "sync_port_hopping"})
+	if !reply.OK || len(host2.applied) != 0 {
+		t.Fatal("failed to clear", reply)
+	}
+	reopened, err := openEngine(host2, file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = reopened.boot(t.Context(), "boot-3"); err != nil || len(host2.applied) != 0 || len(reopened.state.PortHops) != 0 || reopened.state.PortHopBackend != "" {
+		t.Fatal("cleared rules returned after restart", err)
+	}
+}
+
+func TestPortHopJournalFailureRestoresCommittedRules(t *testing.T) {
+	host := &fakePortHopHost{}
+	eng, err := openEngine(host, filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := []p.PortHopRule{{ListenPort: 443, PortRanges: []string{"30000-30010"}}}
+	if err := eng.syncPortHops(t.Context(), rules); err != nil {
+		t.Fatal(err)
+	}
+	eng.file = filepath.Join(t.TempDir(), "missing", "state.json")
+	if err := eng.syncPortHops(t.Context(), nil); err == nil {
+		t.Fatal("expected journal failure")
+	}
+	if len(host.applied) != 1 || host.applied[0].ListenPort != 443 || len(eng.state.PortHops) != 1 {
+		t.Fatal("failed journal write changed the applied or recorded rules")
+	}
 }
 
 func TestPortHopNFTFallbackToIPTables(t *testing.T) {

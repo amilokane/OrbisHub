@@ -17,6 +17,7 @@ import (
 	"github.com/orbishub/orbishub/internal/kernel/spec"
 	"github.com/orbishub/orbishub/internal/model"
 	p "github.com/orbishub/orbishub/internal/protocol"
+	"golang.org/x/sync/errgroup"
 )
 
 type blueprintItemSpec struct {
@@ -135,13 +136,20 @@ func (s *Server) applyNodeBlueprint(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "unknown blueprint_id")
 		return
 	}
-	res, err := s.deployBlueprintToNode(r.Context(), id, bp, req)
+	epoch := r.Context().Value(restoreEpochKey{}).(uint64)
+	res, err := s.deployBlueprintToNode(r.Context(), epoch, id, bp, req)
 	if err != nil {
+		if errors.Is(err, errBlueprintRestore) {
+			fail(w, http.StatusConflict, err.Error())
+			return
+		}
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	reply(w, http.StatusCreated, res)
 }
+
+var errBlueprintRestore = errors.New("database restored during blueprint deployment")
 
 func (s *Server) fleetApplyBlueprint(w http.ResponseWriter, r *http.Request) {
 	var req applyBlueprintRequest
@@ -157,20 +165,28 @@ func (s *Server) fleetApplyBlueprint(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "select at least one node")
 		return
 	}
+	epoch := r.Context().Value(restoreEpochKey{}).(uint64)
 	nodes, err := s.selectFleetNodes(req.NodeIDs)
 	if err != nil {
 		result(w, nil, err)
 		return
 	}
-	results := make([]blueprintNodeResult, 0, len(nodes))
-	for _, n := range nodes {
-		res, err := s.deployBlueprintToNode(r.Context(), n.ID, bp, req)
-		if err != nil {
-			results = append(results, blueprintNodeResult{NodeID: n.ID, NodeName: n.Name, Created: []model.Inbound{}, Error: err.Error()})
-			continue
-		}
-		results = append(results, res)
+	results := make([]blueprintNodeResult, len(nodes))
+	var group errgroup.Group
+	group.SetLimit(4)
+	for i, n := range nodes {
+		idx, node := i, n
+		group.Go(func() error {
+			res, err := s.deployBlueprintToNode(r.Context(), epoch, node.ID, bp, req)
+			if err != nil {
+				results[idx] = blueprintNodeResult{NodeID: node.ID, NodeName: node.Name, Created: []model.Inbound{}, Error: err.Error()}
+				return nil
+			}
+			results[idx] = res
+			return nil
+		})
 	}
+	_ = group.Wait()
 	reply(w, http.StatusOK, map[string]any{"results": results})
 }
 
@@ -179,18 +195,8 @@ func (s *Server) pickAutoRealitySNI(ctx context.Context, nodeID int64) string {
 	if !online || !supported {
 		return ""
 	}
-	pools := make(map[string][]string, len(realityRegionalPools))
-	for k, list := range realityRegionalPools {
-		doms := make([]string, len(list))
-		for i, e := range list {
-			doms[i] = e.Domain
-		}
-		pools[k] = doms
-	}
-	global := make([]string, len(realityGlobalPool))
-	for i, e := range realityGlobalPool {
-		global[i] = e.Domain
-	}
+	pools := realityRegionalDomainMap()
+	global := realityGlobalDomainList()
 	cmdCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	ack, err := s.WS.SendCommand(cmdCtx, nodeID, p.ProbeRealitySNI, p.ProbeRealitySNIPayload{
@@ -275,8 +281,11 @@ func (s *Server) autoMatchCert(node model.Node, reqCertID *int64) (*model.Certif
 	return nil, nil
 }
 
-func allocateFreePort(existing []model.Inbound, preferred int, nets []string) int {
+func allocateFreePort(existing []model.Inbound, reservedPorts map[int]bool, preferred int, nets []string) int {
 	used := func(port int) bool {
+		if reservedPorts[port] {
+			return true
+		}
 		for _, other := range existing {
 			if !other.Enabled || other.Port != port {
 				continue
@@ -310,7 +319,21 @@ func allocateFreePort(existing []model.Inbound, preferred int, nets []string) in
 	return 0
 }
 
-func (s *Server) deployBlueprintToNode(ctx context.Context, nodeID int64, bp InboundBlueprint, req applyBlueprintRequest) (blueprintNodeResult, error) {
+func certSNIForNode(cert *model.Certificate, nodeHost string) string {
+	if cert == nil {
+		return ""
+	}
+	host := strings.TrimSuffix(strings.TrimSpace(nodeHost), ".")
+	if strings.HasPrefix(cert.Domain, "*.") && host != "" && matchCertHost(cert.Domain, host) {
+		return host
+	}
+	if strings.HasPrefix(cert.Domain, "*.") && host != "" {
+		return host
+	}
+	return cert.Domain
+}
+
+func (s *Server) deployBlueprintToNode(ctx context.Context, epoch uint64, nodeID int64, bp InboundBlueprint, req applyBlueprintRequest) (blueprintNodeResult, error) {
 	node, err := s.store.GetNode(nodeID)
 	if err != nil {
 		return blueprintNodeResult{}, err
@@ -324,6 +347,15 @@ func (s *Server) deployBlueprintToNode(ctx context.Context, nodeID int64, bp Inb
 	if err != nil {
 		return blueprintNodeResult{}, err
 	}
+	// Pre-validate certificate requirement before any DB writes so a missing TLS
+	// certificate never commits partial inbounds.
+	if cert == nil && !req.SkipTLSWithoutCert {
+		for _, item := range bp.Items {
+			if item.RequiresCert {
+				return blueprintNodeResult{}, fmt.Errorf("blueprint %q requires a TLS certificate for %s", bp.Name, item.Protocol)
+			}
+		}
+	}
 	sni := strings.TrimSpace(req.RealitySNI)
 	if sni == "" && req.AutoSNI {
 		sni = s.pickAutoRealitySNI(ctx, nodeID)
@@ -334,8 +366,15 @@ func (s *Server) deployBlueprintToNode(ctx context.Context, nodeID int64, bp Inb
 
 	s.inboundMu.Lock()
 	defer s.inboundMu.Unlock()
+	if s.restoreEpoch.Load() != epoch {
+		return blueprintNodeResult{}, errBlueprintRestore
+	}
 
 	existing, err := s.store.ListInboundsByNode(nodeID)
+	if err != nil {
+		return blueprintNodeResult{}, err
+	}
+	reservedPorts, err := s.portForwardPortsByNode(nodeID)
 	if err != nil {
 		return blueprintNodeResult{}, err
 	}
@@ -350,7 +389,9 @@ func (s *Server) deployBlueprintToNode(ctx context.Context, nodeID int64, bp Inb
 		SNI:      sni,
 		Created:  []model.Inbound{},
 	}
-	var createdEntries []model.Inbound
+	tlsSNI := certSNIForNode(cert, node.Host)
+	planned := make([]model.Inbound, 0, len(bp.Items))
+	simulated := slices.Clone(existing)
 	hasHy2 := false
 
 	for _, item := range bp.Items {
@@ -366,11 +407,8 @@ func (s *Server) deployBlueprintToNode(ctx context.Context, nodeID int64, bp Inb
 			continue
 		}
 		if item.RequiresCert && cert == nil {
-			if req.SkipTLSWithoutCert {
-				res.Skipped = append(res.Skipped, item.Key+": no TLS certificate selected")
-				continue
-			}
-			return blueprintNodeResult{}, fmt.Errorf("blueprint %q requires a TLS certificate for %s", bp.Name, item.Protocol)
+			res.Skipped = append(res.Skipped, item.Key+": no TLS certificate selected")
+			continue
 		}
 
 		cfg := spec.InboundConfig{
@@ -395,7 +433,7 @@ func (s *Server) deployBlueprintToNode(ctx context.Context, nodeID int64, bp Inb
 		case "hysteria2":
 			cid := cert.ID
 			certID = &cid
-			cfg.SNI = cert.Domain
+			cfg.SNI = tlsSNI
 			cfg.Hy2UpMbps = req.Hy2UpMbps
 			cfg.Hy2DownMbps = req.Hy2DownMbps
 			if req.Hy2Obfs {
@@ -404,11 +442,10 @@ func (s *Server) deployBlueprintToNode(ctx context.Context, nodeID int64, bp Inb
 			if strings.TrimSpace(req.Hy2HopPorts) != "" {
 				cfg.Hy2HopPorts = strings.TrimSpace(req.Hy2HopPorts)
 			}
-			hasHy2 = true
 		case "anytls":
 			cid := cert.ID
 			certID = &cid
-			cfg.SNI = cert.Domain
+			cfg.SNI = tlsSNI
 		case "shadowsocks":
 			psk, err := crypto.SS2022PSK(32)
 			if err != nil {
@@ -433,7 +470,7 @@ func (s *Server) deployBlueprintToNode(ctx context.Context, nodeID int64, bp Inb
 			ConfigJSON: string(cfgRaw),
 			Enabled:    true,
 		}
-		port := allocateFreePort(existing, item.PreferredPort, adapter.PortNetworks(probeInbound))
+		port := allocateFreePort(simulated, reservedPorts, item.PreferredPort, adapter.PortNetworks(probeInbound))
 		if port == 0 {
 			res.Skipped = append(res.Skipped, item.Key+": no free port")
 			continue
@@ -442,19 +479,20 @@ func (s *Server) deployBlueprintToNode(ctx context.Context, nodeID int64, bp Inb
 		if err := adapter.NormalizeInbound(&probeInbound); err != nil {
 			return blueprintNodeResult{}, err
 		}
-		created, err := s.store.CreateInbound(probeInbound)
-		if err != nil {
-			return blueprintNodeResult{}, err
-		}
-		existing = append(existing, created)
-		createdEntries = append(createdEntries, created)
-		res.Created = append(res.Created, created)
+		simulated = append(simulated, probeInbound)
+		planned = append(planned, probeInbound)
+		hasHy2 = hasHy2 || probeInbound.Protocol == "hysteria2"
 	}
 
+	createdEntries, err := s.store.CreateInbounds(planned)
+	if err != nil {
+		return blueprintNodeResult{}, err
+	}
+	res.Created = createdEntries
 	if len(createdEntries) > 0 {
 		s.syncEntries(createdEntries)
 	}
-	if hasHy2 {
+	if hasHy2 && len(createdEntries) > 0 {
 		s.syncNodePortHoppingAsync(nodeID, false)
 	}
 	return res, nil

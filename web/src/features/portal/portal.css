@@ -242,12 +242,7 @@
 }
 @media (prefers-reduced-motion: no-preference) {
   .portalRefresh[aria-busy="true"] svg {
-    animation: portalRefreshSpin 850ms linear infinite;
-  }
-}
-@keyframes portalRefreshSpin {
-  to {
-    transform: rotate(1turn);
+    animation: ui-spin 850ms linear infinite;
   }
 }
 

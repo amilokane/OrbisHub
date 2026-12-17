@@ -121,6 +121,18 @@ func (s *Server) endpoints(u model.User, now time.Time) ([]sub.Endpoint, error) 
 	if e != nil {
 		return nil, e
 	}
+	for i, r := range relays {
+		// ExportAll already filters single exits using the same active nodes,
+		// enabled inbounds and the requesting user's policy.
+		if r.Mode != "port_forward" || len(r.BackupExits) == 0 {
+			continue
+		}
+		choice, err := s.selectForward(r)
+		if err != nil {
+			return nil, err
+		}
+		relays[i] = choice.relay
+	}
 	return sub.ExportAll(u, ns, ins, exts, relays, now)
 }
 
@@ -383,7 +395,8 @@ type portalDailyTraffic struct {
 }
 
 func (s *Server) userDailyTraffic7d(userID int64, now time.Time) []portalDailyTraffic {
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	nowUTC := now.UTC()
+	today := time.Date(nowUTC.Year(), nowUTC.Month(), nowUTC.Day(), 0, 0, 0, 0, time.UTC)
 	start := today.AddDate(0, 0, -6)
 	buckets := make([]portalDailyTraffic, 7)
 	index := make(map[string]int, 7)
@@ -427,30 +440,35 @@ func (s *Server) publicResetSubToken(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusForbidden, "self-service token reset is disabled")
 		return
 	}
+	base, ok := s.publicURL(w, r, settings)
+	if !ok {
+		return
+	}
 	token := chi.URLParam(r, "token")
+	s.gate.Lock()
 	u, err := s.store.UserByToken(token)
 	if err != nil {
+		s.gate.Unlock()
 		result(w, nil, err)
 		return
 	}
 	if !u.Enabled {
+		s.gate.Unlock()
 		fail(w, http.StatusForbidden, "account disabled")
 		return
 	}
 	if err := s.store.ResetUserToken(u.ID); err != nil {
+		s.gate.Unlock()
 		result(w, nil, err)
 		return
 	}
 	updated, err := s.store.GetUser(u.ID)
+	s.gate.Unlock()
 	if err != nil {
 		result(w, nil, err)
 		return
 	}
 	s.recordUserActivity(r, updated.ID, updated.Username, "sub", "self_reset_token", "user rotated subscription token via self-service portal")
-	base, ok := s.publicURL(w, r, settings)
-	if !ok {
-		return
-	}
 	reply(w, http.StatusOK, map[string]string{
 		"sub_token":  updated.SubToken,
 		"portal_url": base + "/" + settings.SubPath + "/" + updated.SubToken,

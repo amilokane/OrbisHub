@@ -72,6 +72,7 @@ type process struct {
 	err  error
 }
 type managed struct {
+	opMu      sync.Mutex
 	mu        sync.Mutex
 	kind      string
 	collector TrafficCollector
@@ -226,9 +227,34 @@ func (k *managed) stop() {
 		k.proc = nil
 	}
 }
+
+// Pull counters while the stats endpoint is still reachable. Streaming
+// collectors keep draining until the kernel exits.
+func (c *TrafficCollector) sampleBeforeStop() {
+	c.mu.Lock()
+	poll := c.finalPoll
+	c.mu.Unlock()
+	if poll == nil {
+		return
+	}
+	deadline := time.NewTimer(2 * time.Second)
+	defer deadline.Stop()
+	done := make(chan struct{})
+	select {
+	case poll <- done:
+	case <-deadline.C:
+		return
+	}
+	select {
+	case <-done:
+	case <-deadline.C:
+	}
+}
+
 func (s *MultiKernelSupervisor) Close() {
 	for _, k := range s.kernels {
 		k.mu.Lock()
+		k.collector.sampleBeforeStop()
 		k.stop()
 		k.mu.Unlock()
 	}
@@ -291,22 +317,29 @@ func (s *MultiKernelSupervisor) ApplyConfig(ctx context.Context, v p.PushKernelC
 	if k == nil {
 		return errors.New("unknown kernel")
 	}
+	k.opMu.Lock()
+	defer k.opMu.Unlock()
 	k.mu.Lock()
-	defer k.mu.Unlock()
 	if k.proc != nil && v.ConfigHash != "" && k.state.ConfigHash == v.ConfigHash {
 		select {
 		case <-k.proc.done:
 		default:
+			k.mu.Unlock()
 			return nil
 		}
 	}
-	defer func() {
-		if err != nil {
-			k.state.LastError = err.Error()
+	version := k.state.Version
+	k.mu.Unlock()
+	setLastError := func(e error) {
+		k.mu.Lock()
+		if e != nil {
+			k.state.LastError = e.Error()
 		} else {
 			k.state.LastError = ""
 		}
-	}()
+		k.mu.Unlock()
+	}
+	defer func() { setLastError(err) }()
 	if err = os.MkdirAll(k.dir, 0700); err != nil {
 		return
 	}
@@ -329,7 +362,7 @@ func (s *MultiKernelSupervisor) ApplyConfig(ctx context.Context, v p.PushKernelC
 		}
 	}
 	tmp := filepath.Join(stage, "config.tmp.json")
-	local, err := inject(v.KernelType, v.Config, k.state.Version, v.StatsUserIDs)
+	local, err := inject(v.KernelType, v.Config, version, v.StatsUserIDs)
 	if err != nil {
 		return err
 	}
@@ -341,6 +374,8 @@ func (s *MultiKernelSupervisor) ApplyConfig(ctx context.Context, v p.PushKernelC
 	if err = k.driver.Validate(preflight, k.bin, tmp); err != nil {
 		return
 	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
 	bak := filepath.Join(k.dir, "config.bak.json")
 	cfg := k.config()
 	had := true
@@ -406,6 +441,7 @@ func (s *MultiKernelSupervisor) ApplyConfig(ctx context.Context, v p.PushKernelC
 	if err = os.Rename(hash, filepath.Join(k.dir, "config.hash")); err != nil {
 		return
 	}
+	_ = os.Remove(bak)
 	k.state.ConfigHash = v.ConfigHash
 	return nil
 }
@@ -417,17 +453,19 @@ func (s *MultiKernelSupervisor) Handle(ctx context.Context, env p.Envelope) (p.E
 	if env.Type == p.StopNode {
 		var err error
 		for _, k := range s.kernels {
+			k.opMu.Lock()
 			k.mu.Lock()
 			k.stop()
 			// No saved config means a subsequent Agent process or binary upgrade
 			// cannot resurrect the disabled node before Hub re-enables it.
-			for _, file := range []string{k.config(), filepath.Join(k.dir, "config.hash")} {
+			for _, file := range []string{k.config(), filepath.Join(k.dir, "config.hash"), filepath.Join(k.dir, "config.bak.json")} {
 				if e := os.Remove(file); e != nil && !errors.Is(e, os.ErrNotExist) {
 					err = errors.Join(err, e)
 				}
 			}
 			k.state.ConfigHash = ""
 			k.mu.Unlock()
+			k.opMu.Unlock()
 		}
 		if err != nil {
 			return p.Envelope{}, err
@@ -477,6 +515,7 @@ func (s *MultiKernelSupervisor) Handle(ctx context.Context, env p.Envelope) (p.E
 		ack.OK = true
 		return p.NewEnvelope(p.LogsAck, env.RequestID, p.LogsAckPayload{CommandAckPayload: ack, Lines: k.logs.tail(v.Lines)})
 	case p.RestartKernel:
+		k.opMu.Lock()
 		k.mu.Lock()
 		k.stop()
 		err = k.launch(ctx, s.Observe)
@@ -486,6 +525,7 @@ func (s *MultiKernelSupervisor) Handle(ctx context.Context, env p.Envelope) (p.E
 			k.state.LastError = ""
 		}
 		k.mu.Unlock()
+		k.opMu.Unlock()
 	case p.InstallKernel:
 		var v p.InstallKernelPayload
 		if err = json.Unmarshal(env.Payload, &v); err == nil {

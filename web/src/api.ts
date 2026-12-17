@@ -130,6 +130,7 @@ export interface TelegramConfig {
   chat_id: string;
   api_base: string;
   bot_commands_enabled?: boolean;
+  admin_user_ids?: string[];
   cooldown_minutes: number;
   latency_threshold_ms: number;
   loss_threshold_pct: number;
@@ -399,6 +400,8 @@ export interface RelayExitRef {
   exit_external_id?: number | null;
 }
 export interface Relay {
+  forward_status?: "unavailable" | "primary" | "backup";
+  skipped_incompatible?: boolean;
   id: number;
   name: string;
   mode: "client_chain" | "server_detour" | "port_forward";
@@ -454,6 +457,23 @@ export interface UserOnlineIPsResponse {
   window_seconds: number;
 }
 export interface Node {
+  access_logs?: Record<string, { queued: number; dropped: number }>;
+  sync_results?: Record<
+    string,
+    {
+      attempted_at: number;
+      pending?: boolean;
+      error?:
+        | "render"
+        | "delivery"
+        | "ack"
+        | "timeout"
+        | "rejected"
+        | "size"
+        | "persist";
+      retry_at?: number;
+    }
+  >;
   node_role?: NodeRole;
   access_mode?: AccessMode;
   pending_action?: "delete" | "disable";
@@ -595,6 +615,7 @@ export interface FleetOpResult {
   version?: string;
 }
 export interface Settings {
+  backup_passphrase_base64?: boolean;
   telegram: TelegramConfig;
   webhook?: WebhookConfig;
   bark?: BarkConfig;
@@ -672,7 +693,7 @@ async function authenticatedFetch(path: string, init?: RequestInit) {
   const headers = new Headers(init?.headers);
   if (token) headers.set("Authorization", `Bearer ${token}`);
   const res = await fetch(appPath(`/api/${path}`), { ...init, headers });
-  if (res.status === 401) {
+  if (res.status === 401 && token === localStorage.getItem("token")) {
     localStorage.removeItem("token");
     if (location.pathname !== appPath("/login")) logout(true);
   }
@@ -694,14 +715,43 @@ export async function api<T>(
   });
   return res.json();
 }
-export async function downloadBackup(passphrase?: string) {
-  const headers: HeadersInit = {};
-  if (passphrase?.trim()) {
-    headers["X-Backup-Passphrase"] = passphrase.trim();
+function backupHeaders(
+  passphrase?: string,
+  supportsBase64?: boolean,
+): Record<string, string> {
+  const value = passphrase?.trim();
+  if (!value) return {};
+  if (!supportsBase64) {
+    if (/[^\x20-\x7e]/.test(value))
+      throw new Error(i18n.t("backupSettings.upgradeRequired"));
+    return { "X-Backup-Passphrase": value };
   }
-  const res = await authenticatedFetch("backup/export", { headers });
+  const bytes = new TextEncoder().encode(value);
+  return {
+    "X-Backup-Passphrase-Base64": btoa(
+      Array.from(bytes, (b) => String.fromCharCode(b)).join(""),
+    ),
+  };
+}
+export async function downloadBackup(
+  passphrase?: string,
+  supportsBase64?: boolean,
+) {
+  const headers = backupHeaders(passphrase, supportsBase64);
+  const encrypted = Boolean(passphrase?.trim());
+  const res = await authenticatedFetch(
+    encrypted ? "backup/export?encrypted=1" : "backup/export",
+    { headers },
+  );
   const disposition = res.headers.get("Content-Disposition") ?? "";
   const filename = /filename\s*=\s*(?:"([^"]+)"|([^;\s]+))/i.exec(disposition);
+  if (
+    encrypted &&
+    (supportsBase64
+      ? res.headers.get("X-Backup-Encrypted") !== "1"
+      : !disposition.includes(".enc.json"))
+  )
+    throw new Error(i18n.t("backupSettings.encryptionFailed"));
   const link = document.createElement("a");
   link.download = filename?.[1] ?? filename?.[2] ?? "orbishub-backup.json";
   link.href = URL.createObjectURL(await res.blob());
@@ -757,19 +807,21 @@ export async function downloadUserLogs(
   link.remove();
   window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
-export async function restoreBackup(file: File, passphrase?: string) {
-  // Send the original bytes so 64-bit IDs and traffic counters keep their precision.
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-  };
-  if (passphrase?.trim()) {
-    headers["X-Backup-Passphrase"] = passphrase.trim();
-  }
-  await authenticatedFetch("backup/restore", {
+export async function restoreBackup(
+  file: File,
+  passphrase?: string,
+  supportsBase64?: boolean,
+): Promise<{ hub_public_url?: string }> {
+  // Preserve the original bytes for 64-bit counters and IDs.
+  const res = await authenticatedFetch("backup/restore", {
     method: "POST",
-    headers,
+    headers: {
+      "Content-Type": "application/json",
+      ...backupHeaders(passphrase, supportsBase64),
+    },
     body: file,
   });
+  return res.json();
 }
 export interface ResourceOptions {
   refetchInterval?: number;

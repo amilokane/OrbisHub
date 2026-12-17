@@ -1,4 +1,4 @@
-﻿import { i18nReady } from "./i18n";
+import { i18nReady } from "./i18n";
 import "@fontsource-variable/geist";
 import "./styles.css";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -14,7 +14,7 @@ import {
 } from "react-router-dom";
 import { Toaster } from "sonner";
 import { client, logout } from "./api";
-import { appBase, appPath } from "./appPath";
+import { appBase } from "./appPath";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Skeleton } from "./components/ui";
 import { useResolvedDarkTheme } from "./theme";
@@ -53,11 +53,24 @@ const Users = lazy(() => import("./pages/UsersPage"));
 const Templates = lazy(() => import("./pages/TemplatesPage"));
 const Portal = lazy(() => import("./pages/SubPortalPage"));
 
+function isConsolePath(pathname: string): boolean {
+  const rel =
+    appBase && pathname.startsWith(appBase)
+      ? pathname.slice(appBase.length) || "/"
+      : pathname;
+  return (
+    rel === "/" ||
+    /^\/(?:nodes|hosts|inbounds|settings|certificates|users|templates)(?:\/|$)/.test(
+      rel,
+    )
+  );
+}
+
 window.addEventListener("storage", (event) => {
   if (
     event.key === "token" &&
     event.newValue === null &&
-    location.pathname !== appPath("/login")
+    isConsolePath(location.pathname)
   ) {
     logout();
   }

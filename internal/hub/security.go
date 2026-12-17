@@ -173,7 +173,7 @@ func (s *Server) auditMiddleware(next http.Handler) http.Handler {
 			return
 		}
 		shouldLog := r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions
-		if !shouldLog && r.Method == http.MethodGet && r.URL.Path == "/api/backup/export" {
+		if !shouldLog && r.Method == http.MethodGet && (r.URL.Path == "/api/backup/export" || strings.HasPrefix(r.URL.Path, "/api/backup/snapshots/")) {
 			shouldLog = true
 		}
 		if !shouldLog {
@@ -289,7 +289,9 @@ func (s *Server) login2FA(w http.ResponseWriter, r *http.Request) {
 		s.loginLimiter.recordSuccess(ip, a.Username)
 	}
 	if usedRecovery {
-		a, _ = s.store.AdminByID(a.ID)
+		if refreshed, rerr := s.store.AdminByID(a.ID); rerr == nil {
+			a = refreshed
+		}
 	}
 	detail := "2FA verified"
 	if usedRecovery {

@@ -80,9 +80,12 @@ func scanPolicyGroup(r scanner) (g model.PolicyGroup, err error) {
 }
 
 func (s *Store) ListPolicyGroups() ([]model.PolicyGroup, error) {
-	rows, err := s.Reader().Query(`SELECT pg.` + policyGroupCols + `,
-		(SELECT COUNT(*) FROM users WHERE policy_group_id = pg.id)
-		FROM policy_groups pg ORDER BY pg.id`)
+	rows, err := s.Reader().Query(`SELECT pg.id,pg.name,pg.description,pg.policy_json,pg.traffic_limit,
+        pg.reset_day,pg.created_at,pg.updated_at,COUNT(u.id)
+		FROM policy_groups pg
+		LEFT JOIN users u ON u.policy_group_id = pg.id
+		GROUP BY pg.id
+		ORDER BY pg.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -139,8 +142,19 @@ func (s *Store) DeletePolicyGroup(id int64) error {
 	return affected(s.DB.Exec(`DELETE FROM policy_groups WHERE id=?`, id))
 }
 
-func (s *Store) ApplyPolicyGroupToMembers(groupID int64, includeQuota bool) ([]model.User, error) {
-	g, err := s.GetPolicyGroup(groupID)
+func (s *Store) PolicyGroupMembers(id int64) ([]model.User, error) {
+	return s.queryUserRows(`SELECT `+userCols+`,0,0,NULL FROM users WHERE policy_group_id=? ORDER BY id`, false, id)
+}
+
+func (s *Store) ApplyPolicyGroupToMembers(groupID int64, includeQuota bool, activity model.UserActivityLog) ([]model.User, error) {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	g, err := scanPolicyGroup(tx.QueryRow(`SELECT pg.`+policyGroupCols+`,
+		(SELECT COUNT(*) FROM users WHERE policy_group_id = pg.id)
+		FROM policy_groups pg WHERE pg.id=?`, groupID))
 	if err != nil {
 		return nil, err
 	}
@@ -150,36 +164,29 @@ func (s *Store) ApplyPolicyGroupToMembers(groupID int64, includeQuota bool) ([]m
 	}
 	now := time.Now().UTC()
 	if includeQuota {
-		_, err = s.DB.Exec(`UPDATE users SET policy_json=?,traffic_limit=?,reset_day=?,updated_at=? WHERE policy_group_id=?`,
+		_, err = tx.Exec(`UPDATE users SET policy_json=?,traffic_limit=?,reset_day=?,updated_at=? WHERE policy_group_id=?`,
 			string(raw), g.TrafficLimit, g.ResetDay, now, groupID)
 	} else {
-		_, err = s.DB.Exec(`UPDATE users SET policy_json=?,updated_at=? WHERE policy_group_id=?`,
+		_, err = tx.Exec(`UPDATE users SET policy_json=?,updated_at=? WHERE policy_group_id=?`,
 			string(raw), now, groupID)
 	}
 	if err != nil {
 		return nil, err
 	}
-	return s.queryUserRows(usersWithPullDetails+` WHERE users.policy_group_id=`+itoa64(groupID)+` GROUP BY users.id ORDER BY users.id`, true)
-}
-
-func itoa64(v int64) string {
-	return string(appendInt64(nil, v))
-}
-
-func appendInt64(b []byte, v int64) []byte {
-	if v == 0 {
-		return append(b, '0')
+	if _, err := tx.Exec(`INSERT INTO user_activity_logs(user_id,username,category,action,actor,client_ip,detail,created_at)
+  SELECT id,username,?,?,?,?,?,? FROM users WHERE policy_group_id=?`, activity.Category, activity.Action, activity.Actor, activity.ClientIP, activity.Detail, now.Unix(), groupID); err != nil {
+		return nil, err
 	}
-	if v < 0 {
-		b = append(b, '-')
-		v = -v
+	rows, err := tx.Query(`SELECT `+userCols+`,0,0,NULL FROM users WHERE policy_group_id=? ORDER BY id`, groupID)
+	if err != nil {
+		return nil, err
 	}
-	var tmp [20]byte
-	i := len(tmp)
-	for v > 0 {
-		i--
-		tmp[i] = byte('0' + v%10)
-		v /= 10
+	updated, err := scanUsers(rows, false)
+	if err != nil {
+		return nil, err
 	}
-	return append(b, tmp[i:]...)
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return updated, nil
 }

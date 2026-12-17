@@ -147,6 +147,8 @@ function TrendSummary({
   );
 }
 
+const emptySeries: LatencyHistorySeries[] = [];
+
 export default function LatencyTrendModal({
   node,
   initialTarget = null,
@@ -166,17 +168,23 @@ export default function LatencyTrendModal({
     queryFn: () =>
       api<LatencyHistory>(`nodes/${node.id}/latency/history?range=${range}`),
   });
-  const allSeries = history.data?.series ?? [];
-  const nameCounts = new Map<string, number>();
-  for (const { name } of allSeries) {
-    nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
-  }
-  const allLabels = allSeries.map(({ name, endpoint }) => {
-    const displayName = targetDisplayName(name, t);
-    return nameCounts.get(name) === 1
-      ? displayName
-      : `${displayName} (${endpoint ?? t("hostsUI.unknown")})`;
-  });
+  const allSeries = history.data?.series ?? emptySeries;
+  const allLabels = useMemo(() => {
+    const nameCounts = new Map<string, number>();
+    for (const { name } of allSeries) {
+      nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
+    }
+    return allSeries.map(({ name, endpoint }) => {
+      const displayName = targetDisplayName(name, t);
+      return nameCounts.get(name) === 1
+        ? displayName
+        : `${displayName} (${endpoint ?? t("hostsUI.unknown")})`;
+    });
+  }, [allSeries, t]);
+  const allColorIndices = useMemo(
+    () => allSeries.map((_, i) => i),
+    [allSeries],
+  );
   const distinctTargets = useMemo(() => {
     const seen = new Set<string>();
     const list: { name: string; label: string; colorIndex: number }[] = [];
@@ -339,7 +347,7 @@ export default function LatencyTrendModal({
             <TrendSummary
               series={allSeries}
               labels={allLabels}
-              colorIndices={allSeries.map((_, i) => i)}
+              colorIndices={allColorIndices}
               selectedTarget={effectiveTarget}
               onSelectTarget={setSelectedTarget}
             />

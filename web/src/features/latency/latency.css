@@ -332,9 +332,6 @@ dialog:has(.latencyTrend) {
   max-height: 190px;
   overflow-y: auto;
 }
-.latencyPlot .recharts-tooltip-wrapper {
-  pointer-events: auto;
-}
 .latencyPlot .dashTip dt {
   min-width: 0;
   overflow-wrap: anywhere;
@@ -344,12 +341,7 @@ dialog:has(.latencyTrend) {
 }
 @media (prefers-reduced-motion: no-preference) {
   .latencySpin {
-    animation: latencyRotation 1s linear infinite;
-  }
-}
-@keyframes latencyRotation {
-  to {
-    transform: rotate(360deg);
+    animation: ui-spin 1s linear infinite;
   }
 }
 

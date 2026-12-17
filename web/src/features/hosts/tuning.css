@@ -7,10 +7,30 @@
   min-width: 0;
 }
 .hostTuning {
+  grid-template-columns: minmax(0, 1fr);
+  align-items: stretch;
   gap: var(--space-3, 12px);
+}
+@container (min-width: 860px) {
+  .hostTuning {
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  }
 }
 .tuningPanel {
   container-type: inline-size;
+}
+.tuningPanel .sectionCardTitleGroup {
+  flex-basis: 140px;
+}
+.tuningPanel .sectionCardBody {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.tuningPanel .sectionCardHead {
+  column-gap: 8px;
+}
+.tuningRecords {
+  grid-column: 1 / -1;
 }
 .hostTuning :is(h3, p),
 .tuningJob p {
@@ -58,9 +78,18 @@
   gap: 6px 8px;
   min-width: 0;
 }
+.tuningSpecs {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.tuningSpecs > small {
+  font-size: 11.5px;
+}
 .tuningFacts {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 1px;
   padding: 1px;
   border-radius: var(--radius-md, 9px);
@@ -70,11 +99,8 @@
 }
 .tuningFacts > div {
   min-width: 0;
-  padding: 10px 12px;
+  padding: 8px 10px;
   background: color-mix(in oklch, var(--muted) 30%, var(--card));
-}
-.tuningFacts > div:last-child {
-  grid-column: span 2;
 }
 .tuningFacts dt,
 .tuningSetup h3 {
@@ -169,9 +195,36 @@
   flex-wrap: wrap;
   gap: var(--space-2, 8px);
 }
+.tuningHopDesc,
 .tuningHopEmpty {
   font-size: 12.5px;
   color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+.tuningHopBadges .badge {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.tuningHopStack .tuningHopEmpty {
+  padding: 12px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-md, 9px);
+  background: color-mix(in oklch, var(--muted) 34%, var(--card));
+}
+.tuningHistoryToggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding-block: 4px;
+}
+.tuningHistoryToggle > svg:last-child {
+  margin-inline-start: auto;
+  color: var(--muted-foreground);
+  transition: transform 140ms ease;
+}
+.tuningHistoryToggle[aria-expanded="true"] > svg:last-child {
+  transform: rotate(90deg);
 }
 .tuningHistory {
   list-style: none;
@@ -272,10 +325,12 @@
   color: color-mix(in oklch, var(--success) 73%, var(--foreground));
   text-decoration: none;
 }
-@container (max-width: 620px) {
+@container (max-width: 450px) {
   .tuningFacts {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
+@container (max-width: 620px) {
   .tuningJobTime {
     margin-inline-start: 0;
     flex-basis: 100%;

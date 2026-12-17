@@ -5,6 +5,28 @@ import (
 	"time"
 )
 
+func TestAccessLogOverflowMetrics(t *testing.T) {
+	s := &MultiKernelSupervisor{kernels: map[string]*managed{"singbox": {}, "xray": {}}}
+	c := &s.kernels["singbox"].access
+	for port := 1; port <= 501; port++ {
+		c.recordLocked(accessAggKey{targetPort: port}, 10)
+	}
+	first := accessAggKey{targetPort: 1}
+	c.recordLocked(first, 11)
+	stats := s.trafficMetrics().AccessLogs
+	if stats["singbox"].Queued != 500 || stats["singbox"].Dropped != 1 || c.batch[first].hits != 2 || stats["xray"].Dropped != 0 {
+		t.Fatal(stats)
+	}
+	if len(c.Drain(500)) != 500 {
+		t.Fatal("incomplete drain")
+	}
+	c.recordLocked(first, 12)
+	after := s.trafficMetrics().AccessLogs["singbox"]
+	if after.Queued != 1 || after.Dropped != 1 {
+		t.Fatal(after)
+	}
+}
+
 func TestAccessLogCollectorSingboxAndXray(t *testing.T) {
 	now := time.Date(2026, 12, 9, 2, 10, 0, 0, time.UTC)
 	var col AccessLogCollector

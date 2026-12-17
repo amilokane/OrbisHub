@@ -4,13 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"strconv"
 	"time"
 
 	"github.com/orbishub/orbishub/internal/db"
-	"github.com/orbishub/orbishub/internal/notify"
 	p "github.com/orbishub/orbishub/internal/protocol"
 )
 
@@ -32,9 +30,7 @@ func (s *Server) traffic(id int64, raw json.RawMessage) bool {
 	if e != nil {
 		return false
 	}
-	if cross.Node || len(cross.Users) > 0 || cross.QuotaRestored {
-		s.goBackground(func() { s.enforce(id, cross) })
-	}
+	s.queueEnforcement(id, cross, s.restoreEpoch.Load())
 	return true
 }
 func (s *Server) bookBatch(id int64, q *peer, env p.Envelope) bool {
@@ -42,56 +38,53 @@ func (s *Server) bookBatch(id int64, q *peer, env p.Envelope) bool {
 	if json.Unmarshal(env.Payload, &batch) != nil {
 		return false
 	}
+	s.restoreMu.RLock()
+	s.WS.mu.Lock()
+	active := s.WS.peers[id] == q && s.WS.retired[q.token] != q
+	s.WS.mu.Unlock()
+	if !active {
+		s.restoreMu.RUnlock()
+		return false
+	}
 	cross, err := s.store.BookBatch(id, batch, time.Now())
+	s.restoreMu.RUnlock()
 	if err != nil {
 		return false
 	}
-	if cross.Node || len(cross.Users) > 0 || cross.QuotaRestored {
-		s.goBackground(func() { s.enforce(id, cross) })
-	}
+	s.queueEnforcement(id, cross, q.epoch)
 	ack, _ := p.NewEnvelope(p.TrafficCommitted, env.RequestID, nil)
 	q.write.Lock()
 	defer q.write.Unlock()
 	q.c.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	return q.c.WriteJSON(ack) == nil
 }
-func (s *Server) enforce(id int64, c db.Crossing) {
-	nowUnix := time.Now().Unix()
-	for i, uid := range c.UserIDs {
-		uname := ""
-		if i < len(c.Users) {
-			uname = c.Users[i]
-		}
-		action := "quota_exhausted"
-		detail := "traffic quota reached; proxy access suspended"
-		if u, err := s.store.GetUser(uid); err == nil {
-			uname = u.Username
-			if u.TrafficLimit > 0 && u.TrafficUsed >= u.TrafficLimit {
-				detail = fmt.Sprintf("quota exhausted (%s / %s); proxy access suspended", notify.FormatBytes(u.TrafficUsed), notify.FormatBytes(u.TrafficLimit))
-			} else if u.ExpireAt > 0 && u.ExpireAt <= nowUnix {
-				detail = fmt.Sprintf("account expired (%s); proxy access suspended", formatExpirySummary(u.ExpireAt))
+func (s *Server) queueEnforcement(id int64, c db.Crossing, epoch uint64) {
+	if c.Node || len(c.Users) > 0 || c.QuotaRestored {
+		s.goBackground(func() {
+			if s.restoreEpoch.Load() == epoch {
+				s.enforce(id, c, epoch)
 			}
-		}
-		s.recordUserActivity(nil, uid, uname, "system", action, detail)
+		})
+	}
+}
+
+func (s *Server) enforce(id int64, c db.Crossing, epoch uint64) {
+	if c.Node {
+		s.syncDependentRelaysAsync(id, epoch)
 	}
 	ins, e := s.store.ListAllInbounds()
 	if e != nil {
 		return
 	}
-	seen := map[db.NodeKernelRef]bool{}
-	for _, i := range ins {
-		ref := db.NodeKernelRef{NodeID: i.NodeID, KernelType: i.KernelType}
-		if !i.Enabled || seen[ref] || i.NodeID != id && len(c.Users) == 0 && !c.QuotaRestored {
+	targets := map[db.NodeKernelRef]p.KickUserPayload{}
+	for _, in := range ins {
+		if !in.Enabled || in.NodeID != id && len(c.Users) == 0 && !c.QuotaRestored {
 			continue
 		}
-		seen[ref] = true
-		if i.KernelType == "singbox" && (len(c.Users) > 0 || i.NodeID == id && c.Node) {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			s.WS.SendCommand(ctx, i.NodeID, p.KickUser, p.KickUserPayload{UserIDs: c.UserIDs, Identifiers: c.Users, All: i.NodeID == id && c.Node})
-			cancel()
-		}
-		s.backgroundSync(i.NodeID, i.KernelType)
+		ref := db.NodeKernelRef{NodeID: in.NodeID, KernelType: in.KernelType}
+		targets[ref] = p.KickUserPayload{UserIDs: c.UserIDs, Identifiers: c.Users, All: in.NodeID == id && c.Node}
 	}
+	s.syncTargets(targets, epoch)
 }
 func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
@@ -176,10 +169,10 @@ func (s *Server) trafficSummary(ctx context.Context, span, where string, args []
 	if e != nil {
 		return nil, e
 	}
-	defer sr.Close()
 	for sr.Next() {
 		var b, u, d int64
 		if e = sr.Scan(&b, &u, &d); e != nil {
+			sr.Close()
 			return nil, e
 		}
 		totalUp += u
@@ -187,8 +180,10 @@ func (s *Server) trafficSummary(ctx context.Context, span, where string, args []
 		series = append(series, record{"hour": b, "upload": u, "download": d})
 	}
 	if e = sr.Err(); e != nil {
+		sr.Close()
 		return nil, e
 	}
+	sr.Close()
 
 	nr, e := tx.QueryContext(ctx, `SELECT t.node_id, COALESCE(json_extract(n.config,'$.name'),''), SUM(t.upload), SUM(t.download)
 		FROM traffic_hourly t JOIN nodes n ON n.id=t.node_id`+where+`
@@ -196,18 +191,20 @@ func (s *Server) trafficSummary(ctx context.Context, span, where string, args []
 	if e != nil {
 		return nil, e
 	}
-	defer nr.Close()
 	for nr.Next() {
 		var n, u, d int64
 		var name string
 		if e = nr.Scan(&n, &name, &u, &d); e != nil {
+			nr.Close()
 			return nil, e
 		}
 		nodes = append(nodes, record{"node_id": n, "node_name": name, "upload": u, "download": d})
 	}
 	if e = nr.Err(); e != nil {
+		nr.Close()
 		return nil, e
 	}
+	nr.Close()
 
 	ur, e := tx.QueryContext(ctx, `SELECT t.user_id, COALESCE(u.username,''), SUM(t.upload), SUM(t.download)
 		FROM traffic_hourly t JOIN nodes n ON n.id=t.node_id LEFT JOIN users u ON u.id=t.user_id`+where+` AND t.user_id<>0
@@ -215,18 +212,20 @@ func (s *Server) trafficSummary(ctx context.Context, span, where string, args []
 	if e != nil {
 		return nil, e
 	}
-	defer ur.Close()
 	for ur.Next() {
 		var user, u, d int64
 		var username string
 		if e = ur.Scan(&user, &username, &u, &d); e != nil {
+			ur.Close()
 			return nil, e
 		}
 		users = append(users, record{"user_id": user, "username": username, "upload": u, "download": d})
 	}
 	if e = ur.Err(); e != nil {
+		ur.Close()
 		return nil, e
 	}
+	ur.Close()
 
 	protocols := []record{}
 	pr, e := tx.QueryContext(ctx, `SELECT i.protocol,i.kernel_type,SUM(t.upload),SUM(t.download)
@@ -235,17 +234,19 @@ func (s *Server) trafficSummary(ctx context.Context, span, where string, args []
 	if e != nil {
 		return nil, e
 	}
-	defer pr.Close()
 	for pr.Next() {
 		var proto, kind string
 		var up, down int64
 		if e = pr.Scan(&proto, &kind, &up, &down); e != nil {
+			pr.Close()
 			return nil, e
 		}
 		protocols = append(protocols, record{"protocol": proto, "kernel_type": kind, "upload": up, "download": down})
 	}
 	if e = pr.Err(); e != nil {
+		pr.Close()
 		return nil, e
 	}
+	pr.Close()
 	return record{"range": span, "series": series, "by_protocol": protocols, "by_node": nodes, "by_user": users, "total_upload": totalUp, "total_download": totalDown, "prev_upload": prevUp, "prev_download": prevDown}, nil
 }

@@ -18,7 +18,12 @@ import (
 )
 
 type peer struct {
-	token                string // immutable authenticated identity
+	hopMu                sync.Mutex // serialize edits and reconnect reconciliation
+	hopAttempt           uint64     // guarded by WSManager.mu
+	hopResult            model.SyncResult
+	hopRecheck           time.Time // slow retry on heartbeat after transient failures
+	token                string    // immutable authenticated identity
+	epoch                uint64    // restoreEpoch when this session was registered
 	c                    *websocket.Conn
 	write                sync.Mutex
 	done                 chan struct{}
@@ -42,7 +47,6 @@ type peer struct {
 	supportsRealityProbe bool // guarded by WSManager.mu
 	supportsUnlockProbe  bool // guarded by WSManager.mu
 	supportsIPDetect     bool // guarded by WSManager.mu
-	supportsAccessLog    bool // guarded by WSManager.mu
 	maxConfigBytes       int  // advertised by Hello, guarded by WSManager.mu
 	stopping             bool
 }
@@ -305,7 +309,16 @@ func (m *WSManager) merge(n *model.Node) {
 		mergeRouteLabels(latest.Points, route)
 		n.Latency = &latest
 	}
+	n.AccessLogs, n.SyncResults = nil, nil
 	if q := m.peers[n.ID]; q != nil {
+		n.AccessLogs = q.metrics.AccessLogs
+		n.SyncResults = make(map[string]model.SyncResult, len(q.configs)+1)
+		for kind, state := range q.configs {
+			n.SyncResults[kind] = state.result
+		}
+		if q.hopResult.AttemptedAt > 0 {
+			n.SyncResults["port_hopping"] = q.hopResult
+		}
 		for i := range n.Kernels {
 			if reason := q.configs[n.Kernels[i].KernelType].sizeError; reason != "" {
 				n.Kernels[i].LastError = reason
@@ -371,7 +384,7 @@ func (s *Server) gateway(w http.ResponseWriter, r *http.Request) {
 		c.Close()
 		return
 	}
-	q := &peer{token: token, c: c, done: make(chan struct{}), pending: map[string]chan p.Envelope{}}
+	q := &peer{token: token, epoch: s.restoreEpoch.Load(), c: c, done: make(chan struct{}), pending: map[string]chan p.Envelope{}}
 	q.stopOnly.Store(retired || !n.Enabled)
 	q.metrics.ConnectionsUnavailable = true // waiting for the first heartbeat
 	m := s.WS
@@ -387,18 +400,27 @@ func (s *Server) gateway(w http.ResponseWriter, r *http.Request) {
 	s.gate.Unlock()
 	defer func() {
 		var flushLastSeen bool
+		var syncRelays bool
 		m.mu.Lock()
-		wasRetired := m.retired[q.token] == q
-		if !wasRetired && q.hello && q.lastSeenAt.After(q.lastSeenSavedAt) {
-			flushLastSeen = true
+		wasActive := m.peers[n.ID] == q
+		if wasActive && !q.stopOnly.Load() && q.hello {
+			syncRelays = true
+			if q.lastSeenAt.After(q.lastSeenSavedAt) {
+				flushLastSeen = true
+			}
 		}
 		m.disconnect(n.ID, q)
 		m.dropRetired(q)
 		m.mu.Unlock()
 		if flushLastSeen {
 			s.restoreMu.RLock()
-			_ = s.store.UpdateLastSeenAndMeta(n.ID, "", "", "")
+			if s.restoreEpoch.Load() == q.epoch {
+				_ = s.store.UpdateLastSeenAndMeta(n.ID, "", "", "")
+			}
 			s.restoreMu.RUnlock()
+		}
+		if syncRelays {
+			s.syncDependentRelaysAsync(n.ID, q.epoch)
 		}
 	}()
 	c.SetReadLimit(1 << 20)
@@ -441,7 +463,7 @@ func (s *Server) receive(id int64, q *peer, env p.Envelope) bool {
 	case p.Hello:
 		s.gate.Lock()
 		defer s.gate.Unlock()
-	case p.Heartbeat, p.TrafficReport, p.TrafficBatch, p.AccessLogBatch:
+	case p.Heartbeat, p.TrafficReport, p.AccessLogBatch:
 		s.restoreMu.RLock()
 		defer s.restoreMu.RUnlock()
 	}
@@ -451,7 +473,7 @@ func (s *Server) receive(id int64, q *peer, env p.Envelope) bool {
 	var metrics *p.HeartbeatPayload
 	var firstHello bool
 	var maxConfigBytes int
-	var supportsStop, supportsTuning, supportsTrace, supportsUpgrade, supportsRealityProbe, supportsUnlockProbe, supportsIPDetect, supportsAccessLog bool
+	var supportsStop, supportsTuning, supportsTrace, supportsUpgrade, supportsRealityProbe, supportsUnlockProbe, supportsIPDetect bool
 	switch env.Type {
 	case p.Hello:
 		var h p.HelloPayload
@@ -466,7 +488,6 @@ func (s *Server) receive(id int64, q *peer, env p.Envelope) bool {
 		supportsRealityProbe = h.SupportsRealityProbe
 		supportsUnlockProbe = h.SupportsUnlockProbe
 		supportsIPDetect = h.SupportsIPDetect
-		supportsAccessLog = h.SupportsAccessLog
 		maxConfigBytes = h.MaxConfigMessageBytes
 	case p.Heartbeat:
 		var h p.HeartbeatPayload
@@ -506,7 +527,6 @@ func (s *Server) receive(id int64, q *peer, env p.Envelope) bool {
 		q.supportsRealityProbe = supportsRealityProbe
 		q.supportsUnlockProbe = supportsUnlockProbe
 		q.supportsIPDetect = supportsIPDetect
-		q.supportsAccessLog = supportsAccessLog
 		q.maxConfigBytes = maxConfigBytes
 		if firstHello && !retired {
 			s.hostHelloLocked(id)
@@ -606,9 +626,14 @@ func (s *Server) receive(id int64, q *peer, env p.Envelope) bool {
 	if firstHello {
 		s.goBackground(func() { s.probeInBackground(id) })
 		s.goBackground(func() { s.routeInBackground(id) })
+		s.syncDependentRelaysAsync(id, q.epoch)
 		if supportsTuning {
-			s.goBackground(func() { s.reconcileTuning(id, q) })
-			s.syncNodePortHoppingAsync(id, true)
+			s.goBackground(func() {
+				s.reconcileTuning(id, q)
+				if s.WS.currentPeer(id) == q {
+					s.syncNodePortHoppingAsync(id, true)
+				}
+			})
 		}
 	}
 	return true

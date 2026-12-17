@@ -17,7 +17,7 @@ CREATE TABLE node_routes (
 func (s *Store) GetNodeRoute(nodeID int64) (model.NodeRoute, error) {
 	var route model.NodeRoute
 	var raw []byte
-	err := s.DB.QueryRow(`SELECT result_json FROM node_routes WHERE node_id=?`, nodeID).Scan(&raw)
+	err := s.Reader().QueryRow(`SELECT result_json FROM node_routes WHERE node_id=?`, nodeID).Scan(&raw)
 	if err == nil {
 		err = json.Unmarshal(raw, &route)
 	}
@@ -39,7 +39,7 @@ func (s *Store) SaveNodeRoute(nodeID int64, route model.NodeRoute) error {
 }
 
 func (s *Store) ListNodeRoutes() (map[int64]model.NodeRoute, error) {
-	rows, err := s.DB.Query(`SELECT node_id, result_json FROM node_routes`)
+	rows, err := s.Reader().Query(`SELECT node_id, result_json FROM node_routes`)
 	if err != nil {
 		return nil, err
 	}

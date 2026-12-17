@@ -71,9 +71,11 @@ func (s *Server) listKernelReleases(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusOK, map[string]any{"kernel_type": kind, "releases": items})
 }
 
+var defaultKernelReleaseClient = notify.SafeHTTPClient()
+
 func fetchKernelReleases(ctx context.Context, client *http.Client, repo, minVersion string) ([]KernelRelease, error) {
 	if client == nil {
-		client = notify.SafeHTTPClient()
+		client = defaultKernelReleaseClient
 	}
 	url := "https://api.github.com/repos/" + repo + "/releases?per_page=30"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)

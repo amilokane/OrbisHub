@@ -320,7 +320,7 @@ UNIT
       die 'Install caddy (or configure your reverse proxy manually to 127.0.0.1:8080).'
     fi
   fi
-  install -d /etc/caddy/conf.d
+  install -d -m 0755 /etc/caddy/conf.d
   if [[ -s /etc/caddy/Caddyfile ]]; then
     cp -p /etc/caddy/Caddyfile "/etc/caddy/Caddyfile.bak.$(date +%Y%m%d-%H%M%S)"
   fi
@@ -330,8 +330,10 @@ ${domain}:${https_port} {
 	reverse_proxy 127.0.0.1:8080
 }
 EOF
+  chmod 0644 /etc/caddy/conf.d/orbishub.caddy
   if [[ ! -s /etc/caddy/Caddyfile ]]; then
     printf '%s\n' 'import /etc/caddy/conf.d/*.caddy' > /etc/caddy/Caddyfile
+    chmod 0644 /etc/caddy/Caddyfile
   elif ! grep -Eq '^import[[:space:]]+/etc/caddy/conf\.d/\*\.caddy[[:space:]]*(#.*)?$' /etc/caddy/Caddyfile; then
     printf '\n%s\n' 'import /etc/caddy/conf.d/*.caddy' >> /etc/caddy/Caddyfile
   fi
@@ -363,6 +365,7 @@ EOF
 	reverse_proxy hub:8080
 }
 EOF
+  chmod 0644 "$install_dir/deploy/Caddyfile"
   cat > "$install_dir/deploy/docker-compose.quickstart.yml" <<'EOF'
 name: orbishub-${ORBISHUB_INSTALL_ID:?Set ORBISHUB_INSTALL_ID in .env}
 

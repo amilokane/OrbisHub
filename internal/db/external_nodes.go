@@ -44,7 +44,7 @@ func scanExternalNodeFields(row interface{ Scan(...any) error }, withSubscriptio
 }
 
 func (s *Store) ListExternalNodes() ([]model.ExternalNode, error) {
-	rows, err := s.DB.Query(`SELECT ` + externalNodeCols + ` FROM external_nodes ORDER BY sort_order,id`)
+	rows, err := s.Reader().Query(`SELECT ` + externalNodeCols + ` FROM external_nodes ORDER BY sort_order,id`)
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +65,7 @@ func readExternalNodes(rows *sql.Rows) ([]model.ExternalNode, error) {
 }
 
 func (s *Store) GetExternalNode(id int64) (model.ExternalNode, error) {
-	return scanExternalNode(s.DB.QueryRow(`SELECT `+externalNodeCols+` FROM external_nodes WHERE id=?`, id))
+	return scanExternalNode(s.Reader().QueryRow(`SELECT `+externalNodeCols+` FROM external_nodes WHERE id=?`, id))
 }
 
 func (s *Store) CreateExternalNode(n model.ExternalNode) (model.ExternalNode, error) {
@@ -114,11 +114,21 @@ func (s *Store) UpdateExternalNode(n model.ExternalNode) error {
 }
 
 func (s *Store) DeleteExternalNode(id int64) error {
-	if err := affected(s.DB.Exec(`DELETE FROM external_nodes WHERE id=?`, id)); err != nil {
+	tx, err := s.DB.Begin()
+	if err != nil {
 		return err
 	}
-	_, _ = s.DB.Exec(`UPDATE external_subscriptions SET node_count=(SELECT COUNT(*) FROM external_nodes WHERE subscription_id=external_subscriptions.id)`)
-	return nil
+	defer tx.Rollback()
+	var subID sql.NullInt64
+	if err := tx.QueryRow(`DELETE FROM external_nodes WHERE id=? RETURNING subscription_id`, id).Scan(&subID); err != nil {
+		return err
+	}
+	if subID.Valid {
+		if _, err := tx.Exec(`UPDATE external_subscriptions SET node_count=(SELECT COUNT(*) FROM external_nodes WHERE subscription_id=?) WHERE id=?`, subID.Int64, subID.Int64); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) DeleteExternalNodes(ids []int64) (int64, error) {

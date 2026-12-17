@@ -33,7 +33,6 @@ CREATE TABLE traffic_hourly (
  upload INTEGER NOT NULL DEFAULT 0, download INTEGER NOT NULL DEFAULT 0,
  PRIMARY KEY(bucket_hour,node_id,user_id,inbound_id)
 );
-CREATE INDEX traffic_user ON traffic_hourly(user_id);
 CREATE TABLE sub_templates (
  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, format TEXT NOT NULL, content TEXT NOT NULL,
  is_default INTEGER NOT NULL DEFAULT 0, created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL

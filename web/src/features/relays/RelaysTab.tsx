@@ -89,7 +89,7 @@ export function RelaysTab({
   const [probeMap, setProbeMap] = useState<Record<number, RelayProbeResult>>(
     {},
   );
-  const relays = useResource<Relay[]>("relays");
+  const relays = useResource<Relay[]>("relays", 15000);
   const hosts = useResource<Node[]>("nodes", 10000);
   const inbounds = useResource<Inbound[]>("inbounds");
   const external = useResource<ExternalNode[]>("external-nodes");
@@ -251,6 +251,20 @@ export function RelaysTab({
                     {t("relayUI.backupBadge", {
                       count: relay.backup_exits?.length ?? 0,
                     })}
+                  </Badge>
+                )}
+                {relay.forward_status && (
+                  <Badge
+                    className={
+                      relay.forward_status === "unavailable" ? "danger" : "info"
+                    }
+                  >
+                    {t(`relayUI.forward.${relay.forward_status}`)}
+                  </Badge>
+                )}
+                {relay.skipped_incompatible && (
+                  <Badge className="warning">
+                    {t("relayUI.forward.incompatible")}
                   </Badge>
                 )}
                 {probeMap[relay.id] && (

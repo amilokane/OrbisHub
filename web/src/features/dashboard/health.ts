@@ -50,6 +50,13 @@ export function clusterQuotaPool(nodes: Node[]) {
   return { used, limit, totalUsed, cappedCount };
 }
 
+export function hasNodeUnlock(node: Node): boolean {
+  return Boolean(
+    node.routing?.unlock?.enabled ||
+      node.routing?.extra_unlocks?.some((u) => u.enabled),
+  );
+}
+
 export function topologyBreakdown(nodes: Node[]) {
   let direct = 0;
   let relay = 0;
@@ -60,7 +67,7 @@ export function topologyBreakdown(nodes: Node[]) {
     if (node.node_role === "relay") relay++;
     else if (node.node_role === "residential") residential++;
     else direct++;
-    if (node.routing?.unlock?.enabled) unlock++;
+    if (hasNodeUnlock(node)) unlock++;
   }
   return { direct, relay, residential, unlock };
 }

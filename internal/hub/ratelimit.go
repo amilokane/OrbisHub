@@ -36,11 +36,14 @@ func newIPLimiter(ratePerSec, burst float64) *ipLimiter {
 func (l *ipLimiter) allow(key string, now time.Time) (ok bool, retryAfter int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if now.Sub(l.lastGC) >= 2*time.Minute || len(l.buckets) >= l.maxKeys {
+	if now.Sub(l.lastGC) >= 2*time.Minute {
 		l.gcLocked(now)
 	}
 	b, exists := l.buckets[key]
 	if !exists {
+		if len(l.buckets) >= l.maxKeys && now.Sub(l.lastGC) >= 10*time.Second {
+			l.gcLocked(now)
+		}
 		if len(l.buckets) >= l.maxKeys {
 			// Still at capacity after GC: evict an arbitrary stale entry.
 			for k := range l.buckets {
@@ -122,12 +125,19 @@ func (g *loginGuard) checkLockout(ip, username string, now time.Time) (locked bo
 func (g *loginGuard) recordFailure(ip, username string, now time.Time) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if len(g.failures) >= 10000 {
-		g.gcLocked(now)
-	}
+	const maxFailureKeys = 10000
 	key := ip + "\x00" + username
 	f := g.failures[key]
 	if f == nil {
+		if len(g.failures) >= maxFailureKeys && now.Sub(g.lastGC) >= 10*time.Second {
+			g.gcLocked(now)
+		}
+		if len(g.failures) >= maxFailureKeys {
+			for k := range g.failures {
+				delete(g.failures, k)
+				break
+			}
+		}
 		f = &loginFailure{}
 		g.failures[key] = f
 	}

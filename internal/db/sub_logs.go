@@ -1,6 +1,11 @@
 package db
 
-import "github.com/orbishub/orbishub/internal/model"
+import (
+	"context"
+	"database/sql"
+
+	"github.com/orbishub/orbishub/internal/model"
+)
 
 // Check the token again when inserting so an in-flight request cannot attach a
 // log to a different account after a restore that reuses this user's ID.
@@ -20,7 +25,7 @@ type SubPullHistory struct {
 
 func (s *Store) SubPullHistory(userID, since int64, limit int) (SubPullHistory, error) {
 	h := SubPullHistory{UserID: userID, Logs: []model.SubPullLog{}}
-	tx, err := s.DB.Begin()
+	tx, err := s.Reader().BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return h, err
 	}

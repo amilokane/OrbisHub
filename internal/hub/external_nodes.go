@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -285,10 +286,7 @@ func (s *Server) validateSubscriptionURL(rawURL string) error {
 	return nil
 }
 
-func (s *Server) subscriptionHTTPClient() *http.Client {
-	if s.externalSubClient != nil {
-		return s.externalSubClient
-	}
+var defaultSubscriptionHTTPClient = func() *http.Client {
 	client := notify.SafeHTTPClient()
 	client.Timeout = 20 * time.Second
 	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
@@ -301,6 +299,13 @@ func (s *Server) subscriptionHTTPClient() *http.Client {
 		return nil
 	}
 	return client
+}()
+
+func (s *Server) subscriptionHTTPClient() *http.Client {
+	if s.externalSubClient != nil {
+		return s.externalSubClient
+	}
+	return defaultSubscriptionHTTPClient
 }
 
 func (s *Server) fetchAndParseSubscription(ctx context.Context, rawURL, userAgent string) ([]model.ExternalNode, []string, db.SubscriptionSyncMeta, error) {
@@ -411,11 +416,14 @@ func parseNonNegInt64(raw string) (int64, error) {
 		return n, nil
 	}
 	f, err := strconv.ParseFloat(raw, 64)
-	if err != nil {
-		return 0, err
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0, errors.New("invalid number")
 	}
 	if f < 0 {
 		return 0, nil
+	}
+	if f >= float64(math.MaxInt64) {
+		return math.MaxInt64, nil
 	}
 	return int64(f), nil
 }

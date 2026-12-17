@@ -7,7 +7,7 @@ import {
   RotateCcw,
   XCircle,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { type AuditLog, api, downloadAuditLogs } from "../../api";
@@ -19,6 +19,7 @@ import {
   Select,
   Skeleton,
 } from "../../components/ui";
+import { useDebouncedValue } from "../../hooks/useDebouncedValue";
 import { relativeTime } from "../../relativeTime";
 import "./audit.css";
 
@@ -48,15 +49,27 @@ export function AuditLogsTab() {
   }>({ key: "", items: [] });
   const [loadingMore, setLoadingMore] = useState(false);
   const [exporting, setExporting] = useState<"csv" | "json" | null>(null);
+  const debouncedQuery = useDebouncedValue(auditQuery, 250);
+  const loadSeqRef = useRef(0);
 
-  const filterKey = `${auditAction}|${auditStatus}|${auditQuery}`;
+  const filterKey = `${auditAction}|${auditStatus}|${debouncedQuery}`;
   const hasFilters = Boolean(auditAction || auditStatus || auditQuery.trim());
+  const filterKeyRef = useRef(filterKey);
 
-  const buildAuditParams = (extra?: Record<string, string>) => {
+  useEffect(() => {
+    filterKeyRef.current = filterKey;
+    loadSeqRef.current += 1;
+    setLoadingMore(false);
+  }, [filterKey]);
+
+  const buildAuditParams = (
+    extra?: Record<string, string>,
+    searchQuery = debouncedQuery,
+  ) => {
     const q = new URLSearchParams();
     if (auditAction) q.set("action", auditAction);
     if (auditStatus) q.set("status", auditStatus);
-    if (auditQuery.trim()) q.set("q", auditQuery.trim());
+    if (searchQuery.trim()) q.set("q", searchQuery.trim());
     if (extra) {
       for (const [k, v] of Object.entries(extra)) q.set(k, v);
     }
@@ -64,16 +77,10 @@ export function AuditLogsTab() {
   };
 
   const auditLogs = useQuery({
-    queryKey: ["audit-logs", auditAction, auditStatus, auditQuery],
+    queryKey: ["audit-logs", auditAction, auditStatus, debouncedQuery],
     queryFn: async () => {
       const q = buildAuditParams({ limit: String(AUDIT_PAGE_SIZE) });
-      const rows = await api<AuditLog[]>(`audit-logs?${q.toString()}`);
-      setExtraAudit({
-        key: filterKey,
-        items: [],
-        hasMore: rows.length >= AUDIT_PAGE_SIZE,
-      });
-      return rows;
+      return api<AuditLog[]>(`audit-logs?${q.toString()}`);
     },
     staleTime: 10000,
   });
@@ -83,7 +90,12 @@ export function AuditLogsTab() {
     extraAudit.key === filterKey && extraAudit.hasMore !== undefined
       ? extraAudit.hasMore
       : (auditLogs.data?.length ?? 0) >= AUDIT_PAGE_SIZE;
-  const combinedLogs = [...(auditLogs.data ?? []), ...olderEntries];
+  const combinedLogs = useMemo(() => {
+    const head = auditLogs.data ?? [];
+    if (!olderEntries.length) return head;
+    const seen = new Set(head.map((x) => x.id));
+    return [...head, ...olderEntries.filter((x) => !seen.has(x.id))];
+  }, [auditLogs.data, olderEntries]);
   const failedCount = combinedLogs.filter((x) => x.status !== "ok").length;
   const uniqueActors = new Set(combinedLogs.map((x) => x.actor).filter(Boolean))
     .size;
@@ -91,6 +103,8 @@ export function AuditLogsTab() {
   async function loadMoreAudit() {
     const last = combinedLogs[combinedLogs.length - 1];
     if (!last || loadingMore || !hasMore) return;
+    const reqSeq = ++loadSeqRef.current;
+    const reqKey = filterKey;
     setLoadingMore(true);
     try {
       const q = buildAuditParams({
@@ -98,22 +112,29 @@ export function AuditLogsTab() {
         before_id: String(last.id),
       });
       const rows = await api<AuditLog[]>(`audit-logs?${q.toString()}`);
+      if (loadSeqRef.current !== reqSeq || filterKeyRef.current !== reqKey) {
+        return;
+      }
       setExtraAudit((prev) => {
-        const base = prev.key === filterKey ? prev.items : [];
+        const base = prev.key === reqKey ? prev.items : [];
         const seen = new Set([
           ...(auditLogs.data ?? []).map((x) => x.id),
           ...base.map((x) => x.id),
         ]);
         return {
-          key: filterKey,
+          key: reqKey,
           items: [...base, ...rows.filter((x) => !seen.has(x.id))],
           hasMore: rows.length >= AUDIT_PAGE_SIZE,
         };
       });
     } catch (e) {
-      toast.error((e as Error).message);
+      if (loadSeqRef.current === reqSeq) {
+        toast.error((e as Error).message);
+      }
     } finally {
-      setLoadingMore(false);
+      if (loadSeqRef.current === reqSeq) {
+        setLoadingMore(false);
+      }
     }
   }
 
@@ -121,7 +142,9 @@ export function AuditLogsTab() {
     if (exporting) return;
     setExporting(format);
     try {
-      await downloadAuditLogs(buildAuditParams({ format, limit: "1000" }));
+      await downloadAuditLogs(
+        buildAuditParams({ format, limit: "1000" }, auditQuery),
+      );
       toast.success(t("auditLogs.exported"));
     } catch (e) {
       toast.error((e as Error).message);
@@ -166,7 +189,12 @@ export function AuditLogsTab() {
             <Button
               className="subtle sm"
               disabled={auditLogs.isFetching}
-              onClick={() => void auditLogs.refetch()}
+              onClick={() => {
+                loadSeqRef.current += 1;
+                setLoadingMore(false);
+                setExtraAudit({ key: "", items: [] });
+                void auditLogs.refetch();
+              }}
             >
               <RefreshCw size={14} aria-hidden="true" />
               {t("refresh")}

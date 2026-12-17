@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -63,13 +64,14 @@ func (s *Server) validateRelay(r model.Relay) (model.Inbound, error) {
 					return entry, fmt.Errorf("%w: listen_port %d conflicts with inbound %q", errInvalidRelay, r.ListenPort, other.Name)
 				}
 			}
-			existingRelays, err := s.store.ListRelays()
-			if err == nil {
+			for _, kt := range []string{spec.TypeSingbox, spec.TypeXray} {
+				existingRelays, err := s.store.ListNodePortForwards(entry.NodeID, kt)
+				if err != nil {
+					return entry, err
+				}
 				for _, other := range existingRelays {
-					if other.ID != r.ID && other.Enabled && other.Mode == "port_forward" && other.ListenPort == r.ListenPort {
-						if otherEntry, oerr := s.store.GetInbound(other.EntryInboundID); oerr == nil && otherEntry.NodeID == entry.NodeID {
-							return entry, fmt.Errorf("%w: listen_port %d conflicts with relay %q", errInvalidRelay, r.ListenPort, other.Name)
-						}
+					if other.ID != r.ID && other.Enabled && other.ListenPort == r.ListenPort {
+						return entry, fmt.Errorf("%w: listen_port %d conflicts with relay %q", errInvalidRelay, r.ListenPort, other.Name)
 					}
 				}
 			}
@@ -122,10 +124,30 @@ func (s *Server) validateRelay(r model.Relay) (model.Inbound, error) {
 			return entry, incompatibleExit(entry.KernelType, protocol, transport)
 		}
 	}
+	var primary sub.Endpoint
+	if r.Mode == "port_forward" && r.Enabled && len(r.BackupExits) > 0 {
+		var ok bool
+		primary, ok, err = s.forwardEndpoint(r)
+		if err != nil {
+			return entry, err
+		}
+		if !ok {
+			return entry, fmt.Errorf("%w: invalid primary port forward endpoint", errInvalidRelay)
+		}
+	}
 	for _, b := range r.BackupExits {
 		bp, bt, err := validateExit(b.ExitType, b.ExitInboundID, b.ExitExternalID)
 		if err != nil {
 			return entry, err
+		}
+		if r.Mode == "port_forward" && r.Enabled {
+			backup, ok, err := s.forwardEndpoint(withExit(r, b))
+			if err != nil {
+				return entry, err
+			}
+			if !ok || r.ExitType != b.ExitType || !compatibleForward(primary, backup) {
+				return entry, fmt.Errorf("%w: port forward backups must accept the same client configuration as the primary", errInvalidRelay)
+			}
 		}
 		if r.Mode == "server_detour" && r.Enabled && !spec.SupportsRelay(entry.KernelType, bp, bt) {
 			return entry, incompatibleExit(entry.KernelType, bp, bt)
@@ -135,14 +157,28 @@ func (s *Server) validateRelay(r model.Relay) (model.Inbound, error) {
 }
 
 func (s *Server) syncEntries(entries []model.Inbound) {
-	seen := make(map[db.NodeKernelRef]bool)
-	for _, in := range entries {
-		ref := db.NodeKernelRef{NodeID: in.NodeID, KernelType: in.KernelType}
-		if !seen[ref] {
-			seen[ref] = true
-			go s.backgroundSync(in.NodeID, in.KernelType)
-		}
+	if len(entries) == 0 {
+		return
 	}
+	epoch := s.restoreEpoch.Load()
+	targets := make(map[db.NodeKernelRef]p.KickUserPayload)
+	for _, in := range entries {
+		targets[db.NodeKernelRef{NodeID: in.NodeID, KernelType: in.KernelType}] = p.KickUserPayload{}
+	}
+	s.goBackground(func() { s.syncTargets(targets, epoch) })
+}
+
+func (s *Server) syncDependentRelaysAsync(nodeID int64, epoch uint64) {
+	s.goBackground(func() {
+		if s.restoreEpoch.Load() != epoch {
+			return
+		}
+		entries, err := s.store.DetourEntriesForNode(nodeID)
+		if err != nil || len(entries) == 0 || s.restoreEpoch.Load() != epoch {
+			return
+		}
+		s.syncEntries(entries)
+	})
 }
 
 func (s *Server) relaySyncEntries(r model.Relay) ([]model.Inbound, error) {
@@ -157,28 +193,51 @@ func (s *Server) relaySyncEntries(r model.Relay) ([]model.Inbound, error) {
 		}
 		entries = append(entries, entry)
 	}
-	if r.ExitInboundID == nil {
-		return entries, nil
-	}
-	exit, err := s.store.GetInbound(*r.ExitInboundID)
-	if err != nil {
-		return nil, err
-	}
-	if r.Mode == "server_detour" {
-		entries = append(entries, exit)
-	}
-	// A trusted entry grants source access to this destination node, including
-	// a second managed kernel even if the relay references only one inbound.
-	node, err := s.store.GetNode(exit.NodeID)
-	if err != nil {
-		return nil, err
-	}
-	if node.Routing != nil && (node.Routing.BlockCNInbound || node.Routing.RelayWhitelistOnly) {
-		filtered, err := s.store.ListInboundsByNode(exit.NodeID)
+	seenExit := map[int64]bool{}
+	addExit := func(exitID int64) error {
+		if exitID <= 0 || seenExit[exitID] {
+			return nil
+		}
+		seenExit[exitID] = true
+		exit, err := s.store.GetInbound(exitID)
 		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+		if r.Mode == "server_detour" {
+			entries = append(entries, exit)
+		}
+		// A trusted entry grants source access to this destination node, including
+		// a second managed kernel even if the relay references only one inbound.
+		node, err := s.store.GetNodeConfig(exit.NodeID)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+		if node.Routing != nil && (node.Routing.BlockCNInbound || node.Routing.RelayWhitelistOnly) {
+			filtered, err := s.store.ListInboundsByNode(exit.NodeID)
+			if err != nil {
+				return err
+			}
+			entries = append(entries, filtered...)
+		}
+		return nil
+	}
+	if r.ExitInboundID != nil {
+		if err := addExit(*r.ExitInboundID); err != nil {
 			return nil, err
 		}
-		entries = append(entries, filtered...)
+	}
+	for _, b := range r.BackupExits {
+		if b.ExitType == "inbound" && b.ExitInboundID != nil {
+			if err := addExit(*b.ExitInboundID); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return entries, nil
 }
@@ -186,6 +245,18 @@ func (s *Server) relaySyncEntries(r model.Relay) ([]model.Inbound, error) {
 func (s *Server) relays(w http.ResponseWriter, req *http.Request) {
 	if req.Method == http.MethodGet {
 		rows, err := s.store.ListRelays()
+		for i, r := range rows {
+			if r.Mode != "port_forward" || !r.Enabled {
+				continue
+			}
+			choice, selectErr := s.selectForward(r)
+			if selectErr != nil {
+				result(w, nil, selectErr)
+				return
+			}
+			rows[i].ForwardStatus = choice.status
+			rows[i].SkippedIncompatible = choice.incompatible
+		}
 		result(w, rows, err)
 		return
 	}
@@ -230,6 +301,9 @@ func (s *Server) relays(w http.ResponseWriter, req *http.Request) {
 	}
 	r.ID = id
 	r.Name = strings.TrimSpace(r.Name)
+	if r.Mode == "port_forward" && r.FailoverStrategy == "url_test" {
+		r.FailoverStrategy = "failover"
+	}
 	_, err := s.validateRelay(r)
 	if errors.Is(err, errInvalidRelay) {
 		fail(w, 400, err.Error())
@@ -264,25 +338,42 @@ func (s *Server) relays(w http.ResponseWriter, req *http.Request) {
 	reply(w, status, r)
 }
 
-// Invalid legacy configurations and unavailable exits have no dialable target.
+// Read the client parameters even when the primary is disabled. Transparent
+// backups must accept profiles that clients already downloaded.
+func (s *Server) forwardEndpoint(r model.Relay) (sub.Endpoint, bool, error) {
+	return s.loadRelayTarget(r, true)
+}
+
 func (s *Server) relayTarget(r model.Relay) (sub.Endpoint, bool, error) {
+	return s.loadRelayTarget(r, false)
+}
+
+func (s *Server) loadRelayTarget(r model.Relay, profile bool) (sub.Endpoint, bool, error) {
 	switch r.ExitType {
 	case "inbound":
 		if r.ExitInboundID != nil {
 			in, err := s.store.GetInbound(*r.ExitInboundID)
-			if err != nil || !in.Enabled {
+			if err != nil || (!profile && !in.Enabled) {
 				return sub.Endpoint{}, false, err
 			}
-			n, err := s.store.GetNode(in.NodeID)
-			if err != nil || !nodeAvailable(n, time.Now()) {
+			n, err := s.store.GetNodeConfig(in.NodeID)
+			if err != nil || (!profile && !nodeAvailable(n, time.Now())) {
 				return sub.Endpoint{}, false, err
 			}
 			a, ok := kernel.Default.Get(in.KernelType)
 			if !ok {
 				return sub.Endpoint{}, false, nil
 			}
-			ctx := kernel.ExportContext{Node: n, Inbounds: []model.Inbound{in}, Users: map[int64][]model.User{in.ID: {s.relayUser(r)}}}
-			eps, err := a.ExportEndpoints(ctx)
+			// Project both managed exits with the same identity. Actual subscriptions
+			// still use the requesting user's credentials and access policy.
+			identity := in.ID
+			if profile {
+				n.Enabled = n.Enabled && in.Enabled
+				in.Enabled = true
+				identity = 0
+			}
+			user := s.relayUserForExit(r, identity)
+			eps, err := a.ExportEndpoints(kernel.ExportContext{Node: n, Inbounds: []model.Inbound{in}, Users: map[int64][]model.User{in.ID: {user}}})
 			if err != nil || len(eps) == 0 {
 				return sub.Endpoint{}, false, nil
 			}
@@ -291,10 +382,13 @@ func (s *Server) relayTarget(r model.Relay) (sub.Endpoint, bool, error) {
 	case "external":
 		if r.ExitExternalID != nil {
 			n, err := s.store.GetExternalNode(*r.ExitExternalID)
-			if err != nil || !n.Enabled {
+			if err != nil || (!profile && !n.Enabled) {
 				return sub.Endpoint{}, false, err
 			}
 			ep, err := sub.ExternalNodeToEndpoint(n)
+			if profile {
+				ep.Node.Enabled = n.Enabled
+			}
 			return ep, err == nil, nil
 		}
 	}
@@ -307,9 +401,9 @@ func nodeAvailable(n model.Node, now time.Time) bool {
 
 // Both ends derive the same private credential. Moving a relay to a different
 // exit gives it a different identity, even when IDs are reused after restore.
-func (s *Server) relayUser(r model.Relay) model.User {
+func (s *Server) relayUserForExit(r model.Relay, exitInboundID int64) model.User {
 	mac := hmac.New(sha256.New, []byte(s.cfg.JWTSecret))
-	fmt.Fprintf(mac, "orbishub/relay/v1/%d/%d/%d", r.ID, *r.ExitInboundID, r.CreatedAt.UnixNano())
+	fmt.Fprintf(mac, "orbishub/relay/v1/%d/%d/%d", r.ID, exitInboundID, r.CreatedAt.UnixNano())
 	sum := mac.Sum(nil)
 	var id uuid.UUID
 	copy(id[:], sum)
@@ -325,11 +419,66 @@ func (s *Server) relayOutbounds(id int64, kind string) ([]spec.RelayOutbound, er
 	}
 	var out []spec.RelayOutbound
 	for _, r := range rows {
+		candidates := make([]model.Relay, 0, 1+len(r.BackupExits))
+		candidates = append(candidates, r)
+		for _, backup := range r.BackupExits {
+			alt := r
+			alt.ExitType = backup.ExitType
+			alt.ExitInboundID = backup.ExitInboundID
+			alt.ExitExternalID = backup.ExitExternalID
+			candidates = append(candidates, alt)
+		}
+		if r.FailoverStrategy == "url_test" && len(r.BackupExits) > 0 {
+			var healthy []spec.RelayTarget
+			var fallback []spec.RelayTarget
+			for idx, cand := range candidates {
+				ep, ok, err := s.relayTarget(cand)
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					if idx == 0 {
+						return nil, err
+					}
+					continue
+				}
+				if !ok || !spec.SupportsRelay(kind, ep.Protocol, ep.Config.Transport) {
+					continue
+				}
+				rt := spec.RelayTarget{Target: ep.ProxyEndpoint, Insecure: ep.Insecure}
+				if ep.Node.ID == 0 || s.WS == nil || s.WS.online(ep.Node.ID) {
+					healthy = append(healthy, rt)
+				} else {
+					fallback = append(fallback, rt)
+				}
+			}
+			chosen := healthy
+			if len(chosen) == 0 {
+				chosen = fallback
+			}
+			if len(chosen) == 0 {
+				out = append(out, spec.RelayOutbound{RelayID: r.ID, EntryInboundID: r.EntryInboundID, Reject: true})
+				continue
+			}
+			ro := spec.RelayOutbound{
+				RelayID:        r.ID,
+				EntryInboundID: r.EntryInboundID,
+				Target:         chosen[0].Target,
+				Insecure:       chosen[0].Insecure,
+				Strategy:       "url_test",
+			}
+			if len(chosen) > 1 {
+				ro.Backups = chosen[1:]
+			}
+			out = append(out, ro)
+			continue
+		}
+
 		ep, available, err := s.relayTarget(r)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
-		// Automatic HA failover: if primary exit is unavailable or offline, walk backup exits.
+		if available && !spec.SupportsRelay(kind, ep.Protocol, ep.Config.Transport) {
+			available = false
+		}
+		// Automatic HA failover: if primary exit is unavailable, incompatible, or offline, walk backup exits.
 		primaryHealthy := available && (ep.Node.ID == 0 || s.WS == nil || s.WS.online(ep.Node.ID))
 		if !primaryHealthy && len(r.BackupExits) > 0 {
 			for _, backup := range r.BackupExits {
@@ -341,15 +490,101 @@ func (s *Server) relayOutbounds(id int64, kind string) ([]spec.RelayOutbound, er
 				if berr != nil && !errors.Is(berr, sql.ErrNoRows) {
 					continue
 				}
-				if bok && (bep.Node.ID == 0 || s.WS == nil || s.WS.online(bep.Node.ID)) {
+				if !bok || !spec.SupportsRelay(kind, bep.Protocol, bep.Config.Transport) {
+					continue
+				}
+				if bep.Node.ID == 0 || s.WS == nil || s.WS.online(bep.Node.ID) {
 					ep, available = bep, true
 					break
+				}
+				if !available {
+					ep, available = bep, true
 				}
 			}
 		}
 		out = append(out, spec.RelayOutbound{RelayID: r.ID, EntryInboundID: r.EntryInboundID, Reject: !available, Target: ep.ProxyEndpoint, Insecure: ep.Insecure})
 	}
 	return out, nil
+}
+
+func withExit(r model.Relay, ref model.RelayExitRef) model.Relay {
+	r.ExitType, r.ExitInboundID, r.ExitExternalID = ref.ExitType, ref.ExitInboundID, ref.ExitExternalID
+	return r
+}
+
+func compatibleForward(a, b sub.Endpoint) bool {
+	// The entry substitutes the address and removes hopping for both exits.
+	for _, ep := range []*sub.Endpoint{&a, &b} {
+		ep.Name, ep.Host, ep.Port = "", "", 0
+		ep.Config.Hy2HopPorts, ep.Config.Hy2HopInterval = "", 0
+		ep.Config.Sniff = false
+	}
+	return a.Insecure == b.Insecure && a.CertFingerprint == b.CertFingerprint && reflect.DeepEqual(a.ProxyEndpoint, b.ProxyEndpoint) && reflect.DeepEqual(a.ClashExtra, b.ClashExtra)
+}
+
+type forwardChoice struct {
+	relay        model.Relay
+	endpoint     sub.Endpoint
+	status       string
+	incompatible bool
+}
+
+func (s *Server) selectForward(r model.Relay) (forwardChoice, error) {
+	choice := forwardChoice{status: "unavailable"}
+	entry, err := s.store.GetInbound(r.EntryInboundID)
+	if err != nil {
+		return choice, err
+	}
+	if !entry.Enabled || !r.Enabled {
+		return choice, nil
+	}
+	primary, ok, err := s.forwardEndpoint(r)
+	if errors.Is(err, sql.ErrNoRows) {
+		return choice, nil
+	}
+	if err != nil || !ok {
+		return choice, err
+	}
+	usable := func(ep sub.Endpoint) bool {
+		if !ep.Node.Enabled || ep.Host == "" || ep.Port <= 0 {
+			return false
+		}
+		if ep.Node.ID == 0 {
+			return true
+		}
+		if !nodeAvailable(ep.Node, time.Now()) {
+			return false
+		}
+		// A single exit can still serve traffic without a management connection.
+		if len(r.BackupExits) == 0 || s.WS == nil {
+			return true
+		}
+		s.WS.mu.Lock()
+		defer s.WS.mu.Unlock()
+		q := s.WS.peers[ep.Node.ID]
+		return q != nil && q.hello && !q.stopping && !q.stopOnly.Load()
+	}
+	if usable(primary) {
+		choice.relay, choice.endpoint, choice.status = r, primary, "primary"
+	}
+	for _, ref := range r.BackupExits {
+		alt := withExit(r, ref)
+		ep, valid, err := s.forwardEndpoint(alt)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return choice, err
+		}
+		if !valid || r.ExitType != ref.ExitType || !compatibleForward(primary, ep) {
+			choice.incompatible = true
+			continue
+		}
+		if choice.status == "unavailable" && usable(ep) {
+			choice.relay, choice.endpoint, choice.status = alt, ep, "backup"
+		}
+	}
+	return choice, nil
 }
 
 func (s *Server) relayPortForwards(nodeID int64, kind string) ([]spec.PortForward, error) {
@@ -362,26 +597,14 @@ func (s *Server) relayPortForwards(nodeID int64, kind string) ([]spec.PortForwar
 		if r.ListenPort < 1 || r.ListenPort > 65535 {
 			continue
 		}
-		ep, available, err := s.relayTarget(r)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		choice, err := s.selectForward(r)
+		if err != nil {
 			return nil, err
 		}
-		if (!available || (ep.Node.ID != 0 && s.WS != nil && !s.WS.online(ep.Node.ID))) && len(r.BackupExits) > 0 {
-			for _, backup := range r.BackupExits {
-				alt := r
-				alt.ExitType = backup.ExitType
-				alt.ExitInboundID = backup.ExitInboundID
-				alt.ExitExternalID = backup.ExitExternalID
-				bep, bok, _ := s.relayTarget(alt)
-				if bok && (bep.Node.ID == 0 || s.WS == nil || s.WS.online(bep.Node.ID)) {
-					ep, available = bep, true
-					break
-				}
-			}
-		}
-		if !available || ep.Host == "" || ep.Port <= 0 {
+		if choice.status == "unavailable" {
 			continue
 		}
+		ep := choice.endpoint
 		out = append(out, spec.PortForward{
 			RelayID:    r.ID,
 			ListenPort: r.ListenPort,
@@ -412,7 +635,14 @@ func (s *Server) probeRelayHandler(w http.ResponseWriter, req *http.Request) {
 		fail(w, http.StatusBadGateway, "entry host is offline")
 		return
 	}
-	ep, available, err := s.relayTarget(r)
+	var ep sub.Endpoint
+	var available bool
+	if r.Mode == "port_forward" {
+		choice, selectErr := s.selectForward(r)
+		ep, available, err = choice.endpoint, choice.status != "unavailable", selectErr
+	} else {
+		ep, available, err = s.relayTarget(r)
+	}
 	if err != nil {
 		result(w, nil, err)
 		return

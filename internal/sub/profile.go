@@ -31,7 +31,7 @@ func (e Endpoint) profileLine(format string) string {
 	if e.Name == "" || e.Name != strings.TrimSpace(e.Name) || strings.ContainsAny(e.Name, "=,[]#;") ||
 		strings.HasPrefix(e.Name, "//") || !profileText(e.Name, e.Host, e.UUID, e.Password, e.DialerProxy,
 		e.ServerName(), c.SSMethod, c.Flow, c.WSPath, c.WSHost, c.GRPCServiceName,
-		c.XHTTPPath, c.XHTTPHost, c.XHTTPMode, c.Hy2ObfsPass, c.RealityPublicKey, first(c.RealityShortIDs),
+		c.XHTTPPath, c.XHTTPHost, c.XHTTPMode, c.Hy2ObfsPass, c.Hy2HopPorts, c.RealityPublicKey, first(c.RealityShortIDs),
 		strings.Join(c.ALPN, ",")) {
 		return ""
 	}

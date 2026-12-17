@@ -136,9 +136,8 @@ func (e Endpoint) Snippets() map[string]string {
 
 // Loon names a chain separately from its last hop. Keep the public endpoint
 // name for the chain and generate a collision-free local name for that hop.
-func profileNodes(format string, nodes []clientNode) string {
+func profileParts(format string, nodes []clientNode) (proxyLines, chainLines string) {
 	var proxies, chains strings.Builder
-	proxies.WriteString("[Proxy]\n")
 	used := make(map[string]bool)
 	for _, node := range nodes {
 		used[node.endpoint.Name] = true
@@ -158,11 +157,19 @@ func profileNodes(format string, nodes []clientNode) string {
 		}
 		fmt.Fprintf(&proxies, "%s = %s\n", name, node.line)
 	}
-	if chains.Len() > 0 {
-		proxies.WriteString("\n[Proxy Chain]\n")
-		proxies.WriteString(chains.String())
+	return proxies.String(), chains.String()
+}
+
+func profileNodes(format string, nodes []clientNode) string {
+	proxyLines, chainLines := profileParts(format, nodes)
+	var b strings.Builder
+	b.WriteString("[Proxy]\n")
+	b.WriteString(proxyLines)
+	if chainLines != "" {
+		b.WriteString("\n[Proxy Chain]\n")
+		b.WriteString(chainLines)
 	}
-	return proxies.String()
+	return b.String()
 }
 
 func renderProfileWithTemplate(format string, nodes []clientNode, regions []regionGroup, tmpl string) []byte {
@@ -187,6 +194,7 @@ func renderProfileWithTemplate(format string, nodes []clientNode, regions []regi
 		}
 		groupsBlock.WriteString(fmt.Sprintf("%s = url-test, %s, url=https://www.gstatic.com/generate_204, interval=300\n", rg.Name, strings.Join(members, ", ")))
 	}
+	proxyLines, chainLines := profileParts(format, nodes)
 	proxiesText := profileNodes(format, nodes)
 	if strings.TrimSpace(tmpl) == "" {
 		return []byte(proxiesText + "\n[Proxy Group]\n" + groupsBlock.String() + "\n[Rule]\nFINAL,PROXY\n")
@@ -194,7 +202,9 @@ func renderProfileWithTemplate(format string, nodes []clientNode, regions []regi
 	out := tmpl
 	hasProxiesPlaceholder := strings.Contains(out, "{{PROXIES}}")
 	hasGroupsPlaceholder := strings.Contains(out, "{{PROXY_GROUPS}}")
-	if strings.Contains(out, "{{PROXY_NAMES}}") {
+	hasProxyNamesPlaceholder := strings.Contains(out, "{{PROXY_NAMES}}")
+	hasProxyGroupSection := strings.Contains(strings.ToLower(out), "[proxy group]")
+	if hasProxyNamesPlaceholder {
 		namesJoined := strings.Join(names, ", ")
 		if namesJoined == "" {
 			namesJoined = "DIRECT"
@@ -202,20 +212,36 @@ func renderProfileWithTemplate(format string, nodes []clientNode, regions []regi
 		out = strings.ReplaceAll(out, "{{PROXY_NAMES}}", namesJoined)
 	}
 	if hasProxiesPlaceholder {
-		replacement := strings.TrimSpace(proxiesText)
-		// Avoid duplicating [Proxy] when the user template already declares the section header.
+		// Avoid duplicating [Proxy] or splitting subsequent template [Proxy] lines with [Proxy Chain].
 		if strings.Contains(strings.ToLower(out), "[proxy]") {
-			replacement = strings.TrimSpace(strings.TrimPrefix(replacement, "[Proxy]"))
+			out = strings.ReplaceAll(out, "{{PROXIES}}", strings.TrimSpace(proxyLines))
+			if chainLines != "" {
+				lower := strings.ToLower(out)
+				if idx := strings.Index(lower, "[proxy chain]"); idx >= 0 {
+					eol := strings.IndexByte(out[idx:], '\n')
+					if eol < 0 {
+						out = out + "\n" + strings.TrimSpace(chainLines) + "\n"
+					} else {
+						pos := idx + eol + 1
+						out = out[:pos] + strings.TrimSpace(chainLines) + "\n" + out[pos:]
+					}
+				} else {
+					out = strings.TrimRight(out, "\r\n") + "\n\n[Proxy Chain]\n" + strings.TrimSpace(chainLines) + "\n"
+				}
+			}
+		} else {
+			out = strings.ReplaceAll(out, "{{PROXIES}}", strings.TrimSpace(proxiesText))
 		}
-		out = strings.ReplaceAll(out, "{{PROXIES}}", replacement)
 	}
 	if hasGroupsPlaceholder {
 		out = strings.ReplaceAll(out, "{{PROXY_GROUPS}}", strings.TrimSpace(groupsBlock.String()))
 	}
-	if !hasProxiesPlaceholder && !hasGroupsPlaceholder {
-		out = proxiesText + "\n[Proxy Group]\n" + groupsBlock.String() + "\n" + strings.TrimSpace(out) + "\n"
-	} else if !hasProxiesPlaceholder {
-		out = proxiesText + "\n" + out
+	if !hasProxiesPlaceholder {
+		if !hasGroupsPlaceholder && !hasProxyNamesPlaceholder && !hasProxyGroupSection {
+			out = proxiesText + "\n[Proxy Group]\n" + groupsBlock.String() + "\n" + strings.TrimSpace(out) + "\n"
+		} else {
+			out = proxiesText + "\n" + out
+		}
 	}
 	return []byte(out)
 }

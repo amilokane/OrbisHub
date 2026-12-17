@@ -1,10 +1,6 @@
 .settingsShell {
   width: 100%;
 }
-.settingsCardHeader p {
-  font-size: 13px;
-  line-height: 1.55;
-}
 .settingsNav {
   display: flex;
   gap: 2px;
@@ -82,16 +78,6 @@
 .settingsCanvas .settingsCard:not(.sectionCard) {
   padding: clamp(16px, 3cqi, 22px);
 }
-.settingsCardHeader {
-  margin-bottom: 16px;
-}
-.settingsCardHeader h2 {
-  font-size: 16px;
-  line-height: 1.4;
-}
-.settingsCardHeader p {
-  margin-top: 4px;
-}
 .settingsForm {
   margin: 0;
 }
@@ -128,8 +114,7 @@
   justify-items: end;
 }
 .settingsRowLabel,
-.settingsRowLabel :is(strong, label),
-.settingsPassword label {
+.settingsRowLabel :is(strong, label) {
   color: var(--foreground);
   font-size: 13px;
   font-weight: 550;
@@ -140,14 +125,12 @@
   font-weight: 400;
   line-height: 1.5;
 }
-.settingsFieldError,
-.settingsPassword form > p[role="alert"] {
+.settingsFieldError {
   color: var(--destructive);
 }
 .settingsField > input:not(.switch),
 .settingsField > select,
-.settingsField > textarea,
-.settingsPassword input {
+.settingsField > textarea {
   width: 100%;
   font-size: 13px;
 }
@@ -222,46 +205,8 @@
 .settingsIdentity small {
   font-size: 12px;
 }
-.settingsAvatar {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 42px;
-  height: 42px;
-  border-radius: 50%;
-  color: var(--muted-foreground);
-  background: var(--muted);
-}
-.settingsPassword {
-  margin-top: 20px;
-  padding-top: 18px;
-  border-top: 1px solid var(--border);
-}
-.settingsPassword h3 {
-  font-size: 15px;
-}
-.settingsPassword form {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-  margin: 0;
-}
-.settingsPassword label {
-  gap: 6px;
-}
-.settingsPassword form > .credentialsField:first-child,
-.settingsPassword form > :is(button, p) {
-  grid-column: 1 / -1;
-}
-.settingsPassword form > button {
-  justify-self: end;
-}
 @container (max-width: 610px) {
   .settingsRow:not(.isSwitch) {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-@container (max-width: 460px) {
-  .settingsPassword form {
     grid-template-columns: minmax(0, 1fr);
   }
 }

@@ -57,6 +57,22 @@ func ValidatePortHopRules(rules []p.PortHopRule) ([]p.PortHopRule, error) {
 			return nil, errors.New("port hopping ranges overlap across inbounds")
 		}
 	}
+	for _, r := range out {
+		parsed, _, err := spec.ParsePortHopRanges(strings.Join(r.PortRanges, ","))
+		if err != nil {
+			return nil, err
+		}
+		for _, other := range out {
+			if other.ListenPort == r.ListenPort {
+				continue
+			}
+			for _, pr := range parsed {
+				if other.ListenPort >= pr.Start && other.ListenPort <= pr.End {
+					return nil, fmt.Errorf("port hopping range %s conflicts with listen port %d", pr.String(), other.ListenPort)
+				}
+			}
+		}
+	}
 	slices.SortFunc(out, func(a, b p.PortHopRule) int { return a.ListenPort - b.ListenPort })
 	return out, nil
 }

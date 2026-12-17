@@ -1,12 +1,6 @@
 .latencySettingsCard {
   container-type: inline-size;
 }
-.latencySettingsHead {
-  display: flex;
-  align-items: start;
-  justify-content: space-between;
-  gap: 16px;
-}
 .latencySettingsCount {
   flex: none;
   padding: 2px 9px;

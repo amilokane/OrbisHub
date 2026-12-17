@@ -1,7 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
 import { Plus, Trash2, TriangleAlert } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   type ExternalNode,
@@ -69,6 +69,8 @@ function compatibilityMessage(
   }
 }
 
+type BackupExitDraft = RelayExitRef & { _key: string };
+
 export function RelayFormModal({
   relay,
   relays,
@@ -103,12 +105,20 @@ export function RelayFormModal({
   const [exitId, setExitId] = useState(
     relay?.exit_inbound_id ?? relay?.exit_external_id ?? 0,
   );
-  const [backupExits, setBackupExits] = useState<RelayExitRef[]>(
-    relay?.backup_exits ?? [],
+  const backupKeyRef = useRef(relay?.backup_exits?.length ?? 0);
+  const [backupExits, setBackupExits] = useState<BackupExitDraft[]>(() =>
+    (relay?.backup_exits ?? []).map((item, idx) => ({
+      ...item,
+      _key: `bk-${idx}`,
+    })),
   );
   const [failoverStrategy, setFailoverStrategy] = useState<
     "" | "failover" | "url_test"
-  >(relay?.failover_strategy ?? "");
+  >(
+    relay?.mode === "port_forward" && relay?.failover_strategy === "url_test"
+      ? "failover"
+      : (relay?.failover_strategy ?? ""),
+  );
   const [tags, setTags] = useState(relay?.tags?.join(", ") ?? "");
   const [remark, setRemark] = useState(relay?.remark ?? "");
   const [enabled, setEnabled] = useState(relay?.enabled ?? true);
@@ -149,12 +159,19 @@ export function RelayFormModal({
           exit_type: exitType,
           exit_inbound_id: exitType === "inbound" ? exitId : null,
           exit_external_id: exitType === "external" ? exitId : null,
-          backup_exits: backupExits.filter(
-            (b) =>
-              (b.exit_type === "inbound" && (b.exit_inbound_id ?? 0) > 0) ||
-              (b.exit_type === "external" && (b.exit_external_id ?? 0) > 0),
-          ),
-          failover_strategy: backupExits.length > 0 ? failoverStrategy : "",
+          backup_exits: backupExits
+            .filter(
+              (b) =>
+                (b.exit_type === "inbound" && (b.exit_inbound_id ?? 0) > 0) ||
+                (b.exit_type === "external" && (b.exit_external_id ?? 0) > 0),
+            )
+            .map(({ _key: _, ...rest }) => rest),
+          failover_strategy:
+            backupExits.length > 0
+              ? mode === "port_forward" && failoverStrategy === "url_test"
+                ? "failover"
+                : failoverStrategy
+              : "",
           tags: [
             ...new Set(
               tags
@@ -236,7 +253,15 @@ export function RelayFormModal({
                   type="button"
                   key={value}
                   aria-pressed={mode === value}
-                  onClick={() => setMode(value)}
+                  onClick={() => {
+                    setMode(value);
+                    if (
+                      value === "port_forward" &&
+                      failoverStrategy === "url_test"
+                    ) {
+                      setFailoverStrategy("failover");
+                    }
+                  }}
                 >
                   {t(`relayUI.${value}`)}
                 </button>
@@ -337,7 +362,11 @@ export function RelayFormModal({
                 onClick={() =>
                   setBackupExits((list) => [
                     ...list,
-                    { exit_type: "inbound", exit_inbound_id: 0 },
+                    {
+                      _key: `bk-${backupKeyRef.current++}`,
+                      exit_type: "inbound",
+                      exit_inbound_id: 0,
+                    },
                   ])
                 }
               >
@@ -350,7 +379,11 @@ export function RelayFormModal({
             <>
               <Select
                 aria-label={t("relayUI.failoverStrategy")}
-                value={failoverStrategy || "failover"}
+                value={
+                  mode === "port_forward" && failoverStrategy === "url_test"
+                    ? "failover"
+                    : failoverStrategy || "failover"
+                }
                 onChange={(e) =>
                   setFailoverStrategy(e.target.value as "failover" | "url_test")
                 }
@@ -358,13 +391,14 @@ export function RelayFormModal({
                 <option value="failover">
                   {t("relayUI.strategyFailover")}
                 </option>
-                <option value="url_test">{t("relayUI.strategyUrlTest")}</option>
+                {mode !== "port_forward" && (
+                  <option value="url_test">
+                    {t("relayUI.strategyUrlTest")}
+                  </option>
+                )}
               </Select>
               {backupExits.map((bk, idx) => (
-                <div
-                  key={`${bk.exit_type}-${bk.exit_inbound_id ?? bk.exit_external_id ?? idx}`}
-                  className="row wrap"
-                >
+                <div key={bk._key} className="row wrap">
                   <Select
                     value={bk.exit_type}
                     onChange={(e) => {
@@ -373,6 +407,7 @@ export function RelayFormModal({
                         list.map((item, i) =>
                           i === idx
                             ? {
+                                _key: item._key,
                                 exit_type: nextType,
                                 exit_inbound_id:
                                   nextType === "inbound" ? 0 : null,

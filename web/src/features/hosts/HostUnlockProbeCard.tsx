@@ -46,12 +46,14 @@ function compactServiceMark(svc: UnlockServiceResult) {
 function CompactIPRow({
   label,
   info,
+  missingFamily,
 }: {
   label: string;
   info?: EgressIPInfo | null;
+  missingFamily?: string;
 }) {
   const { t } = useTranslation();
-  const geo = [info?.country_code, info?.isp || info?.org]
+  const geo = [info?.country_code || info?.country, info?.isp || info?.org]
     .filter(Boolean)
     .join(" · ");
   const fullTip = info?.ip
@@ -87,6 +89,7 @@ function CompactIPRow({
       ) : (
         <span className="muted">—</span>
       )}
+      {missingFamily && <small className="unlockMissingIp">{missingFamily} —</small>}
     </div>
   );
 }
@@ -112,26 +115,42 @@ export function HostUnlockProbeCard({ node }: { node: Node }) {
     (node.routing.unlock.type === "socks5" ||
       node.routing.unlock.type === "http");
   const probe = useUnlockProbeMutation(node);
+  const repeatUnlock = hasDialableUnlock && data?.via === "unlock";
+  const hasV6 = !!data?.ipv6?.ip?.trim();
+  const hasV4 = !!data?.ipv4?.ip?.trim();
 
   return (
     <SectionCard
       compact
       icon={<Radar size={16} />}
-      title={t("unlockProbe.title")}
+      title={
+        <>
+          <span title={t("unlockProbe.title")}>
+            {t("hostDetail.overview.unlockTitle", "出口与解锁")}
+          </span>
+          {data && (
+            <Badge className={data.via === "unlock" ? "info" : ""}>
+              <Globe size={11} aria-hidden="true" />
+              {t(data.via === "unlock" ? "unlockProbe.viaUnlock" : "unlockProbe.viaDirect")}
+            </Badge>
+          )}
+        </>
+      }
       className="overviewUnlockCard"
       actions={
         <>
           <Button
             className="sm subtle"
             disabled={!node.online || probe.isPending}
-            onClick={() => probe.mutate("direct")}
+            title={t(repeatUnlock ? "unlockProbe.probeUnlockShort" : "unlockProbe.probeDirectShort")}
+            onClick={() => probe.mutate(repeatUnlock ? "unlock" : "direct")}
           >
             <RefreshCw
               size={13}
               aria-hidden="true"
-              className={probe.isPending ? "latencySpin" : undefined}
+              className={probe.isPending ? "uiSpin" : undefined}
             />
-            {t(probe.isPending ? "loading" : "unlockProbe.probeDirectShort")}
+            {t(probe.isPending ? "loading" : "unlockProbe.reprobe")}
           </Button>
           {hasDialableUnlock && (
             <ActionMenu
@@ -139,11 +158,11 @@ export function HostUnlockProbeCard({ node }: { node: Node }) {
               groups={[
                 [
                   {
-                    id: "probe-unlock",
-                    label: t("unlockProbe.probeUnlockShort"),
-                    icon: <ShieldCheck size={14} />,
+                    id: repeatUnlock ? "probe-direct" : "probe-unlock",
+                    label: t(repeatUnlock ? "unlockProbe.probeDirectShort" : "unlockProbe.probeUnlockShort"),
+                    icon: repeatUnlock ? <Globe size={14} /> : <ShieldCheck size={14} />,
                     disabled: !node.online || probe.isPending,
-                    onSelect: () => probe.mutate("unlock"),
+                    onSelect: () => probe.mutate(repeatUnlock ? "direct" : "unlock"),
                   },
                 ],
               ]}
@@ -157,8 +176,12 @@ export function HostUnlockProbeCard({ node }: { node: Node }) {
       ) : (
         <>
           <div className="unlockCompactIpList">
-            <CompactIPRow label="IPv4" info={data.ipv4} />
-            <CompactIPRow label="IPv6" info={data.ipv6} />
+            {(hasV4 || !hasV6) && (
+              <CompactIPRow label="IPv4" info={data.ipv4} missingFamily={!hasV6 ? "IPv6" : undefined} />
+            )}
+            {hasV6 && (
+              <CompactIPRow label="IPv6" info={data.ipv6} missingFamily={!hasV4 ? "IPv4" : undefined} />
+            )}
           </div>
 
           {!!data.services?.length && (
@@ -185,7 +208,8 @@ export function HostUnlockProbeCard({ node }: { node: Node }) {
                   >
                     <span className="unlockCompactSvcName">{svc.name}</span>
                     <Badge className={statusTone[svc.status] ?? ""}>
-                      {compactServiceMark(svc)}
+                      <span aria-hidden="true">{compactServiceMark(svc)}</span>
+                      <span className="sr-only">{tip}</span>
                     </Badge>
                   </div>
                 );
@@ -193,15 +217,6 @@ export function HostUnlockProbeCard({ node }: { node: Node }) {
             </div>
           )}
 
-          <div className="unlockCompactFoot">
-            <Badge className={data.via === "unlock" ? "info" : ""}>
-              <Globe size={11} aria-hidden="true" />
-              {t(
-                data.via === "unlock"
-                  ? "unlockProbe.viaUnlock"
-                  : "unlockProbe.viaDirect",
-              )}
-            </Badge>
             <time
               className="overviewCardFootNote"
               dateTime={new Date(data.checked_at * 1000).toISOString()}
@@ -213,7 +228,6 @@ export function HostUnlockProbeCard({ node }: { node: Node }) {
                 time: relativeTime(data.checked_at * 1000, i18n.language),
               })}
             </time>
-          </div>
         </>
       )}
     </SectionCard>
@@ -318,7 +332,7 @@ export function UnlockSummaryLine({
         <RefreshCw
           size={13}
           aria-hidden="true"
-          className={probe.isPending ? "latencySpin" : undefined}
+          className={probe.isPending ? "uiSpin" : undefined}
         />
         {t(probe.isPending ? "loading" : "unlockProbe.reprobe")}
       </Button>

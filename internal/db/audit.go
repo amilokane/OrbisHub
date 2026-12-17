@@ -179,6 +179,12 @@ type AuditLogFilter struct {
 	Query    string
 }
 
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+func escapeLike(s string) string {
+	return likeEscaper.Replace(s)
+}
+
 func (s *Store) QueryAuditLogs(filter AuditLogFilter, maxLimit int) ([]model.AuditLog, error) {
 	if maxLimit <= 0 {
 		maxLimit = 200
@@ -198,8 +204,8 @@ func (s *Store) QueryAuditLogs(filter AuditLogFilter, maxLimit int) ([]model.Aud
 	}
 	if a := strings.TrimSpace(filter.Action); a != "" {
 		if strings.HasSuffix(a, ".") {
-			where = append(where, `action LIKE ?`)
-			args = append(args, a+"%")
+			where = append(where, `action LIKE ? ESCAPE '\'`)
+			args = append(args, escapeLike(a)+"%")
 		} else {
 			where = append(where, `action = ?`)
 			args = append(args, a)
@@ -210,8 +216,8 @@ func (s *Store) QueryAuditLogs(filter AuditLogFilter, maxLimit int) ([]model.Aud
 		args = append(args, st)
 	}
 	if q := strings.TrimSpace(filter.Query); q != "" {
-		like := "%" + q + "%"
-		where = append(where, `(actor LIKE ? OR action LIKE ? OR target LIKE ? OR client_ip LIKE ? OR detail LIKE ?)`)
+		like := "%" + escapeLike(q) + "%"
+		where = append(where, `(actor LIKE ? ESCAPE '\' OR action LIKE ? ESCAPE '\' OR target LIKE ? ESCAPE '\' OR client_ip LIKE ? ESCAPE '\' OR detail LIKE ? ESCAPE '\')`)
 		args = append(args, like, like, like, like, like)
 	}
 	stmt := `SELECT id,actor,action,target,client_ip,user_agent,status,detail,created_at FROM audit_logs`
@@ -220,7 +226,7 @@ func (s *Store) QueryAuditLogs(filter AuditLogFilter, maxLimit int) ([]model.Aud
 	}
 	stmt += ` ORDER BY id DESC LIMIT ?`
 	args = append(args, limit)
-	rows, err := s.DB.Query(stmt, args...)
+	rows, err := s.Reader().Query(stmt, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -234,10 +240,6 @@ func (s *Store) QueryAuditLogs(filter AuditLogFilter, maxLimit int) ([]model.Aud
 		out = append(out, item)
 	}
 	return out, rows.Err()
-}
-
-func (s *Store) ListAuditLogs(limit int, action, query string) ([]model.AuditLog, error) {
-	return s.QueryAuditLogs(AuditLogFilter{Limit: limit, Action: action, Query: query}, 200)
 }
 
 func (s *Store) PruneAuditLogs(beforeUnix int64) error {

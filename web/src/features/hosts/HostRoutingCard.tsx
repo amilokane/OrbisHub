@@ -196,6 +196,41 @@ type TextField = Exclude<
   | "extra_unlocks"
 >;
 
+function RoutingDisclosure({
+  id,
+  label,
+  populated,
+  invalid,
+  children,
+}: {
+  id: string;
+  label: string;
+  populated: boolean;
+  invalid: boolean;
+  children: React.ReactNode;
+}) {
+  const [expanded, setExpanded] = useState(populated);
+  const open = expanded || invalid;
+  useEffect(() => {
+    if (populated || invalid) setExpanded(true);
+  }, [populated, invalid]);
+  return (
+    <div className="routingDisclosure">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={`${id}-body`}
+        aria-disabled={invalid}
+        onClick={() => { if (!invalid) setExpanded(!open); }}
+      >
+        <ChevronRight size={15} aria-hidden="true" />
+        {label}
+      </button>
+      <div id={`${id}-body`} hidden={!open}>{children}</div>
+    </div>
+  );
+}
+
 function extraRuleCount(item: ExtraUnlockDraft) {
   const customCount = item.custom_domains
     .split(/\n/)
@@ -291,9 +326,11 @@ export function HostRoutingCard({
         e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>,
       ) => onChange({ [name]: e.target.value }),
     };
-    return (
+    const label = t(`routingCard.${name}`);
+    const disclosure = name === "custom_dns" || name === "block_domains";
+    const control = (
       <div className="routingField">
-        <Label htmlFor={inputId}>{t(`routingCard.${name}`)}</Label>
+        <Label htmlFor={inputId} className={disclosure ? "sr-only" : undefined}>{label}</Label>
         {multiline ? (
           <textarea
             {...props}
@@ -315,6 +352,17 @@ export function HostRoutingCard({
           </p>
         )}
       </div>
+    );
+    if (!disclosure) return control;
+    return (
+      <RoutingDisclosure
+        id={inputId}
+        label={label}
+        populated={!!values[name].trim()}
+        invalid={!!errors[name]}
+      >
+        {control}
+      </RoutingDisclosure>
     );
   }
 
@@ -376,6 +424,7 @@ export function HostRoutingCard({
     <>
       <div className="routingTopGrid">
         <SectionCard
+          compact
           headingId={`${id}-outbound-net`}
           icon={<Globe size={16} />}
           title={t("routingCard.outboundStrategy")}
@@ -418,6 +467,7 @@ export function HostRoutingCard({
         </SectionCard>
 
         <SectionCard
+          compact
           headingId={`${id}-access`}
           icon={<ShieldCheck size={16} />}
           title={t("routingCard.accessControl")}
@@ -438,21 +488,23 @@ export function HostRoutingCard({
               "relay_whitelist_only",
               t("routingCard.whitelistHint"),
             )}
-            {field("allowed_source_cidrs", {
-              multiline: true,
-              placeholder: t("routingCard.sourcesPlaceholder"),
-            })}
+            {(values.relay_whitelist_only || values.allowed_source_cidrs.trim() || errors.allowed_source_cidrs) &&
+              field("allowed_source_cidrs", {
+                multiline: true,
+                placeholder: t("routingCard.sourcesPlaceholder"),
+              })}
           </fieldset>
         </SectionCard>
       </div>
 
       <SectionCard
+        compact
         headingId={`${id}-unlock`}
         icon={<Route size={16} />}
         title={
-          <label htmlFor={`${id}-enabled`}>{t("routingCard.enabled")}</label>
+          <label htmlFor={`${id}-enabled`} title={t("hostDetail.routing.unlockHint")}>{t("routingCard.enabled")}</label>
         }
-        description={t("hostDetail.routing.unlockHint")}
+        description={values.enabled && t("hostDetail.routing.unlockHint")}
         actions={
           <Switch
             id={`${id}-enabled`}
@@ -548,10 +600,11 @@ export function HostRoutingCard({
       </SectionCard>
 
       <SectionCard
+        compact
         headingId={`${id}-extra-unlocks`}
         icon={<Layers size={16} />}
-        title={t("routingCard.extraUnlocksTitle")}
-        description={t("routingCard.extraUnlocksHint")}
+        title={<span title={t("routingCard.extraUnlocksHint")}>{t("routingCard.extraUnlocksTitle")}</span>}
+        description={values.extra_unlocks.length > 0 && t("routingCard.extraUnlocksHint")}
         actions={
           <Button
             className="sm subtle"

@@ -51,7 +51,7 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px 16px;
-  padding: 12px 16px 10px;
+  padding: 14px 16px;
 }
 .hostDetailIdentity {
   display: grid;
@@ -138,83 +138,33 @@
   min-height: 30px;
 }
 
-/* Compact KPI strip */
-.detailKpiRow {
+/* Runtime links share the identity meta line, including on non-overview tabs. */
+.detailRuntime {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 18px;
-  padding: 9px 16px;
-  border-top: 1px solid var(--border);
-  border-radius: 0 0 var(--radius-lg, 12px) var(--radius-lg, 12px);
-  background: color-mix(in oklch, var(--muted) 22%, var(--card));
-  font-size: 12px;
-}
-.detailKpiRow.isOffline {
-  justify-content: space-between;
-  gap: 8px 16px;
-}
-.detailKpiOffline {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
+  gap: 4px;
   min-width: 0;
+  font-family: var(--font-sans);
 }
-.detailKpiOfflineText {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  color: var(--muted-foreground);
+.detailMeta > .detailRuntime::before {
+  content: none;
 }
-.detailKpiOfflineText strong {
-  color: var(--foreground);
-  font-weight: 600;
+.detailMeta > * + .detailRuntime {
+  margin-inline-start: 8px;
 }
-.detailKpiTrailing {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 18px;
+.detailRuntime .badge {
+  padding: 2px 7px;
+  border-radius: 999px;
+  transition: box-shadow 140ms ease;
 }
-.detailKpiItem {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
-  min-width: 0;
-  white-space: nowrap;
+.detailRuntime .badge:hover {
+  box-shadow: inset 0 0 0 1px color-mix(in oklch, currentColor 45%, transparent);
 }
-.detailKpiLabel {
-  color: var(--muted-foreground);
-  font-size: 11.5px;
-}
-.detailKpiValue {
-  font-family: var(--font-mono);
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--foreground);
-}
-.detailKpiValue.isDanger,
-.overviewQuotaHead .isDanger {
-  color: var(--destructive);
-}
-.detailKpiValue.isWarning {
-  color: color-mix(in oklch, var(--warning) 75%, var(--foreground));
-}
-.detailKpiRate {
-  gap: 10px;
-}
-.detailKpiRatePair {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-}
-.detailKpiRatePair:first-child svg {
-  color: var(--chart-1);
-}
-.detailKpiRatePair:last-child svg {
-  color: var(--chart-2);
+.detailRuntime .badge b {
+  flex: none;
+  width: 5px;
+  height: 5px;
 }
 
 /* Sticky Tabs */
@@ -317,135 +267,233 @@
   min-width: 0;
 }
 
-/* Overview Tab */
-.overviewLayout {
-  display: grid;
-  gap: var(--space-3, 12px);
-  min-width: 0;
-}
-.overviewGrid {
+/* Overview */
+.overviewLayout,
+.overviewKpiGrid,
+.overviewDiagGrid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--space-3, 12px);
-  align-items: start;
+  align-items: stretch;
   min-width: 0;
 }
-.overviewCol {
-  display: grid;
-  gap: var(--space-3, 12px);
-  align-content: start;
-  min-width: 0;
+.overviewKpiGrid {
+  grid-auto-rows: 1fr;
 }
-@container (min-width: 820px) {
-  .overviewGrid {
-    grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
+@container (min-width: 540px) {
+  .overviewKpiGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+@container (min-width: 820px) {
+  .overviewDiagGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container (min-width: 980px) {
+  .overviewKpiGrid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+.overviewSyncWarnings,
+.overviewSyncWarnings > div {
+  display: flex;
+  align-items: center;
+  gap: 4px 10px;
+}
+.overviewSyncWarnings {
+  padding: 8px 12px;
+  border: 1px solid color-mix(in oklch, var(--warning) 40%, var(--border));
+  border-radius: var(--radius-md, 9px);
+  color: color-mix(in oklch, var(--warning) 52%, var(--foreground));
+  background: color-mix(in oklch, var(--warning) 9%, var(--card));
+  font-size: 12px;
+}
+.overviewSyncWarnings > div {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.overviewSyncWarnings svg {
+  flex: none;
+}
 
-/* System & Quota Card */
-.overviewResourceBlock,
-.overviewQuotaBlock {
-  display: grid;
-  gap: 8px;
+/* Compact metrics */
+.card.overviewKpi {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
   min-width: 0;
-}
-.overviewQuotaBlock {
-  padding-top: var(--space-3, 12px);
-  border-top: 1px solid var(--border);
-}
-.overviewResources {
-  display: grid;
-  gap: 8px;
-}
-.overviewResourceRow {
-  display: grid;
-  grid-template-columns: 4.5ch minmax(40px, 1fr) minmax(5ch, auto);
-  align-items: center;
-  gap: 2px 10px;
+  padding: 12px 14px;
+  overflow-wrap: anywhere;
+  color: var(--muted-foreground);
   font-size: 12px;
+  line-height: 1.45;
 }
-.overviewResourceLabel {
-  color: var(--muted-foreground);
-}
-.overviewResourcePct {
-  text-align: end;
-  font-family: var(--font-mono);
-  font-size: 12px;
-  font-weight: 600;
-}
-.overviewResourceCap {
-  grid-column: 2 / -1;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--muted-foreground);
-}
-.overviewConnRow {
-  padding-top: 2px;
-  font-size: 12px;
-  color: var(--muted-foreground);
-}
-.overviewMutedLine {
-  margin: 0;
-  font-size: 12.5px;
-  color: var(--muted-foreground);
-}
-.overviewQuotaHead {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-.overviewQuotaNums {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 5px;
-  font-family: var(--font-mono);
-}
-.overviewQuotaNums strong {
-  font-size: 16px;
-  font-weight: 650;
-}
-.overviewQuotaNums span {
-  font-size: 12px;
-  color: var(--muted-foreground);
-}
-.overviewQuotaMeta {
-  display: grid;
-  gap: 4px;
-}
-.overviewBillingMeta {
+.overviewKpi > header,
+.overviewKpi h2,
+.overviewConnections,
+.overviewRates span,
+.overviewQuotaBar,
+.overviewKpiValue {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
   gap: 6px;
 }
-.overviewMultiplierBadge {
-  padding: 1px 6px;
-  font-family: var(--font-mono);
+.overviewKpi > header {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  min-height: 21px;
+  row-gap: 2px;
+}
+.overviewKpi h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: normal;
+  color: var(--foreground);
+}
+.overviewKpi h2 svg {
+  color: var(--muted-foreground);
+}
+.overviewKpi > header small,
+.overviewConnections {
   font-size: 11px;
-  background: color-mix(in oklch, var(--info) 10%, var(--card));
-  color: color-mix(in oklch, var(--info) 74%, var(--foreground));
+  margin-inline-start: auto;
+}
+.overviewConnections {
+  gap: 4px;
+  padding: 2px 6px;
+  background: var(--muted);
+  border-radius: 6px;
+  font-weight: 600;
+}
+.overviewKpi > :not(header) {
+  flex: 1;
+  min-width: 0;
+}
+.overviewKpi strong {
+  font-size: 17px;
+  line-height: 1.3;
+  font-weight: 630;
+  color: var(--foreground);
+}
+.overviewRates,
+.overviewQuota,
+.overviewBilling,
+.overviewOffline {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  justify-content: space-between;
+}
+.overviewOffline {
+  justify-content: center;
+}
+.overviewRates > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px;
+  flex: 1;
+}
+.overviewRates > div + div {
+  border-top: 1px solid var(--border);
+  padding-top: 4px;
+}
+.overviewRates span {
+  gap: 4px;
+}
+.overviewRates svg {
+  color: var(--chart-1);
+}
+.overviewRates > div + div svg {
+  color: var(--chart-2);
+}
+.overviewKpi .hostLoad {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-content: center;
+  gap: 10px;
+}
+.overviewKpi .hostMeter {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+  line-height: 1.4;
+  font-size: 12px;
+}
+.overviewKpi .hostMeter > span:nth-child(2) {
+  font-size: 15px;
+  font-weight: 620;
+  color: var(--foreground);
+}
+.overviewKpi .hostMeter[data-level="normal"] {
+  --meter-color: var(--info);
+}
+.overviewKpi .hostMeter[data-level="critical"] > span:nth-child(2),
+.overviewKpi strong[data-tone="danger"] {
+  color: var(--destructive);
+}
+.overviewKpi strong[data-tone="warning"] {
+  color: color-mix(in oklch, var(--warning) 68%, var(--foreground));
+}
+.overviewKpiValue {
+  align-items: baseline;
+  gap: 3px 6px;
+  flex-wrap: wrap;
+}
+.overviewQuotaBar {
+  gap: 8px;
+}
+.overviewQuotaBar small {
+  font-size: 11px;
+}
+.overviewBilling time {
+  margin-inline-start: auto;
 }
 
-/* Latency Card */
+/* Diagnostics */
+.overviewDiagGrid > .sectionCard {
+  container-type: inline-size;
+}
+.overviewDiagGrid .sectionCardHead {
+  column-gap: 8px;
+}
+.overviewDiagGrid .sectionCardTitleGroup {
+  flex-basis: 110px;
+}
+.overviewDiagGrid .sectionCardTitleGroup h2 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 7px;
+}
+.overviewDiagGrid .sectionCardDesc {
+  font-size: 11px;
+}
+.overviewDiagGrid .sectionCardActions {
+  gap: 4px;
+}
+.overviewDiagGrid .sectionCard.isCompact .sectionCardBody {
+  display: flex;
+  flex-direction: column;
+  padding-block: 10px 12px;
+  gap: 10px;
+}
 .overviewLatencyList {
   list-style: none;
-  margin: 0;
+  margin: -4px 0 0;
   padding: 0;
-  display: grid;
 }
 .overviewLatencyList li + li {
   border-top: 1px solid var(--border);
 }
 .overviewLatencyRow {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 0.8fr) 82px 76px 14px;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  gap: 4px 7px;
   width: 100%;
-  padding: 7px 6px;
-  margin-inline: -6px;
+  padding: 8px 3px;
   border-radius: var(--radius-sm, 6px);
   text-align: start;
   font-size: 12.5px;
@@ -457,34 +505,66 @@
 .overviewLatencyName {
   min-width: 0;
   color: var(--foreground);
-  font-weight: 500;
+  font-weight: 520;
 }
-.overviewLatencyRight {
-  display: inline-flex;
-  align-items: center;
+.overviewLatencyRoutes {
+  display: flex;
   flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 5px;
-  flex: none;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+}
+.overviewLatencyVal,
+.overviewLatencyLoss {
+  text-align: end;
+  overflow-wrap: anywhere;
 }
 .overviewLatencyVal {
   font-family: var(--font-mono);
-  font-size: 12.5px;
   font-weight: 600;
 }
-.overviewLatencyRight .badge {
-  padding: 1px 5px;
+.overviewLatencyLoss .badge {
+  padding: 1px 6px;
   border-radius: 999px;
-  font-size: 10px;
+  font-size: 10.5px;
 }
 .overviewLatencyChevron {
   color: var(--muted-foreground);
-  flex: none;
 }
+.overviewRouteAction,
 .overviewCardFootNote {
-  display: block;
-  font-size: 11px;
+  margin-top: auto;
+  padding-top: 9px;
+  border-top: 1px solid var(--border);
+  font-size: 11.5px;
   color: var(--muted-foreground);
+}
+.overviewRouteAction {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 550;
+}
+.overviewRouteAction:hover {
+  color: var(--foreground);
+}
+.overviewRouteAction > svg:last-child {
+  margin-inline-start: auto;
+}
+@container (max-width: 380px) {
+  .overviewLatencyRow {
+    grid-template-columns: minmax(0, 1fr) auto auto 14px;
+    column-gap: 5px;
+  }
+  .overviewLatencyRoutes {
+    grid-area: 2 / 1 / 3 / -1;
+  }
+  .overviewLatencyRoutes:empty {
+    display: none;
+  }
+  .overviewDiagGrid .sectionCardHead {
+    row-gap: 6px;
+  }
 }
 .detailLatencyEmpty {
   margin: 0;
@@ -499,16 +579,22 @@
 }
 
 /* Compact Unlock Card */
+.overviewUnlockCard .sectionCardTitleGroup .badge {
+  border-radius: 999px;
+  white-space: nowrap;
+  letter-spacing: normal;
+}
 .unlockCompactIpList {
   display: grid;
-  gap: 6px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
 }
 .unlockCompactIpRow {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 8px;
-  padding: 6px 9px;
+  gap: 7px;
+  min-width: 0;
+  padding: 7px 9px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm, 6px);
   background: color-mix(in oklch, var(--muted) 32%, var(--card));
@@ -516,123 +602,102 @@
 }
 .unlockCompactIpLabel {
   flex: none;
-  min-width: 32px;
   font-weight: 600;
   color: var(--muted-foreground);
 }
 .unlockCompactIpAddr {
+  min-width: 0;
+  max-width: 55%;
+  padding: 0;
+  background: transparent;
   font: 600 12px / 1.4 var(--font-mono);
   color: var(--foreground);
   overflow-wrap: anywhere;
 }
 .unlockCompactIpMeta {
-  display: inline-flex;
+  display: flex;
+  flex: 1 1 0;
   align-items: center;
-  flex-wrap: wrap;
   gap: 6px;
-  margin-inline-start: auto;
   min-width: 0;
 }
-.unlockCompactIpMeta small {
-  font-size: 11px;
+.unlockCompactIpMeta small,
+.unlockCompactSvcName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.unlockCompactIpMeta small,
+.unlockMissingIp {
   color: var(--muted-foreground);
+  font-size: 11px;
+}
+.unlockCompactIpMeta .badge,
+.unlockMissingIp {
+  flex: none;
+  margin-inline-start: auto;
+  white-space: nowrap;
+}
+.unlockCompactIpMeta .badge {
+  font-size: 10.5px;
+  padding: 1px 5px;
+}
+.unlockMissingIp {
+  padding-inline-start: 7px;
+  border-inline-start: 1px solid var(--border);
 }
 .unlockCompactSvcGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(145px, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: 1fr;
   gap: 6px;
 }
 .unlockCompactSvcItem {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  padding: 5px 8px;
+  gap: 5px;
+  padding: 6px 7px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm, 6px);
-  background: color-mix(in oklch, var(--foreground) 1.5%, var(--card));
+  background: color-mix(in oklch, var(--muted) 16%, var(--card));
   font-size: 12px;
   min-width: 0;
 }
+.unlockCompactSvcItem:hover {
+  background: color-mix(in oklch, var(--muted) 60%, var(--card));
+}
 .unlockCompactSvcName {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   font-weight: 520;
 }
 .unlockCompactSvcItem .badge {
   flex: none;
+  justify-content: center;
+  min-width: 24px;
   padding: 1px 6px;
-  font-size: 11px;
-}
-.unlockCompactFoot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 6px 10px;
-}
-
-/* Lightweight Module Status Strip */
-.overviewModulesBar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-  padding: 10px 14px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg, 12px);
-  background: var(--card);
-  box-shadow: var(--shadow-card);
-}
-.overviewModulesLabel {
-  flex: none;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--muted-foreground);
-}
-.overviewModuleChips {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-.overviewModuleChip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  border: 1px solid var(--border);
   border-radius: 999px;
-  background: color-mix(in oklch, var(--muted) 42%, var(--card));
-  color: var(--foreground);
-  font-size: 12px;
-  font-weight: 500;
-  transition: border-color 140ms ease, background-color 140ms ease;
+  font-size: 11px;
+  white-space: nowrap;
 }
-.overviewModuleChip:hover {
-  border-color: color-mix(in oklch, var(--muted-foreground) 45%, var(--border));
-  background: var(--muted);
+@container (min-width: 536px) {
+  .unlockCompactSvcGrid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 }
-.overviewModuleDot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  flex: none;
-  background: var(--muted-foreground);
-}
-.overviewModuleDot[data-tone="success"] {
-  background: var(--success);
-}
-.overviewModuleDot[data-tone="warning"] {
-  background: var(--warning);
-}
-.overviewModuleDot[data-tone="danger"] {
-  background: var(--destructive);
-}
-.overviewModuleDot[data-tone="info"] {
-  background: var(--info);
+@container (max-width: 374px) {
+  .unlockCompactIpRow {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .unlockCompactIpMeta:not(:empty) {
+    order: 1;
+    flex-basis: 100%;
+  }
+  .unlockCompactSvcItem {
+    padding-inline: 5px;
+    font-size: 11px;
+  }
 }
 
 /* Kernels grid */
@@ -645,8 +710,7 @@
   .hostDetailKernels {
     grid-template-columns: minmax(0, 1fr);
   }
-  .hostDetailHeader,
-  .detailKpiRow {
+  .hostDetailHeader {
     padding-inline: 14px;
   }
 }

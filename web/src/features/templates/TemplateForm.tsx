@@ -1,6 +1,6 @@
 import { useMutation } from "@tanstack/react-query";
 import { Eye, RefreshCw } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { type SubTemplate, type User, api, useResource } from "../../api";
 import { CopyButton } from "../../components/common";
@@ -41,18 +41,41 @@ export default function TemplateForm({
   const [previewUserId, setPreviewUserId] = useState("0");
 
   const users = useResource<User[]>("users", { staleTime: 30_000 });
+  const previewSeqRef = useRef(0);
+  const [previewResult, setPreviewResult] = useState<{
+    data?: TemplatePreviewResponse;
+    error?: Error;
+  }>({});
   const preview = useMutation({
     mutationFn: (payload: {
+      seq: number;
       format: SubTemplate["format"];
       content: string;
       user_id: number;
-    }) => api<TemplatePreviewResponse>("templates/preview", "POST", payload),
+    }) =>
+      api<TemplatePreviewResponse>("templates/preview", "POST", {
+        format: payload.format,
+        content: payload.content,
+        user_id: payload.user_id,
+      }),
+    onSuccess: (data, vars) => {
+      if (vars.seq === previewSeqRef.current) {
+        setPreviewResult({ data });
+      }
+    },
+    onError: (error, vars) => {
+      if (vars.seq === previewSeqRef.current) {
+        setPreviewResult({ error });
+      }
+    },
   });
   const runPreview = preview.mutate;
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
+      const seq = ++previewSeqRef.current;
       runPreview({
+        seq,
         format,
         content,
         user_id: Number(previewUserId) || 0,
@@ -210,10 +233,10 @@ export default function TemplateForm({
             <div className="row wrap">
               <Eye size={14} aria-hidden="true" />
               <strong>{t("templateUI.livePreview")}</strong>
-              {preview.data && (
+              {previewResult.data && (
                 <Badge>
                   {t("templateUI.previewEndpoints", {
-                    count: preview.data.endpoint_count,
+                    count: previewResult.data.endpoint_count,
                   })}
                 </Badge>
               )}
@@ -238,6 +261,7 @@ export default function TemplateForm({
                 disabled={preview.isPending}
                 onClick={() =>
                   preview.mutate({
+                    seq: ++previewSeqRef.current,
                     format,
                     content,
                     user_id: Number(previewUserId) || 0,
@@ -246,9 +270,9 @@ export default function TemplateForm({
               >
                 <RefreshCw size={13} aria-hidden="true" />
               </Button>
-              {preview.data && (
+              {previewResult.data && (
                 <CopyButton
-                  value={preview.data.rendered}
+                  value={previewResult.data.rendered}
                   label=""
                   className="sm ghost iconBtn"
                   aria-label={t("copy")}
@@ -256,12 +280,14 @@ export default function TemplateForm({
               )}
             </div>
           </div>
-          {preview.isError ? (
+          {previewResult.error ? (
             <p className="templatePreviewError" role="alert">
-              {preview.error.message}
+              {previewResult.error.message}
             </p>
-          ) : preview.data ? (
-            <pre className="templateRenderedCode">{preview.data.rendered}</pre>
+          ) : previewResult.data ? (
+            <pre className="templateRenderedCode">
+              {previewResult.data.rendered}
+            </pre>
           ) : (
             <p className="templatePreviewHint">{t("loading")}</p>
           )}

@@ -71,6 +71,20 @@ export function HostLatencyCard({
         compact
         icon={<Gauge size={16} />}
         title={t("hostDetail.latency")}
+        description={lastProbe && results.size > 0 && (
+          <time
+            dateTime={lastProbe.toISOString()}
+            title={lastProbe.toLocaleString(i18n.language)}
+          >
+            {t("latencyUI.lastProbe", {
+              time: lastProbe.toLocaleTimeString(i18n.language, {
+                hour: "2-digit",
+                minute: "2-digit",
+                hour12: false,
+              }),
+            })}
+          </time>
+        )}
         className="overviewLatencyCard"
         actions={
           <>
@@ -155,48 +169,45 @@ export function HostLatencyCard({
                       }
                     >
                       <span className="overviewLatencyName">{name}</span>
-                      <span className="overviewLatencyRight">
-                        <strong
-                          className="overviewLatencyVal"
-                          data-latency={point ? severity(point) : undefined}
-                        >
-                          {value}
-                        </strong>
-                        {point && point.loss_pct > 0 && (
-                          <Badge className={point.ok ? "warning" : "issue"}>
-                            {loss}
-                          </Badge>
-                        )}
+                      <span className="overviewLatencyRoutes">
                         <RouteTag short route={point?.route} />
                         <V6RouteTag
                           route={point?.route}
                           routeV6={point?.route_v6}
                         />
-                        <ChevronRight
-                          size={14}
-                          className="overviewLatencyChevron"
-                          aria-hidden="true"
-                        />
                       </span>
+                      <strong
+                        className="overviewLatencyVal"
+                        data-latency={point ? severity(point) : undefined}
+                      >
+                        {value}
+                      </strong>
+                      <span className="overviewLatencyLoss">
+                        {point && (
+                          <Badge className={!point.ok ? "issue" : point.loss_pct > 0 ? "warning" : ""}>
+                            {loss}
+                          </Badge>
+                        )}
+                      </span>
+                      <ChevronRight
+                        size={14}
+                        className="overviewLatencyChevron"
+                        aria-hidden="true"
+                      />
                     </button>
                   </li>
                 );
               })}
             </ul>
-            {lastProbe && results.size > 0 && (
-              <time
-                className="overviewCardFootNote"
-                dateTime={lastProbe.toISOString()}
-                title={lastProbe.toLocaleString(i18n.language)}
-              >
-                {t("latencyUI.lastProbe", {
-                  time: lastProbe.toLocaleTimeString(i18n.language, {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  }),
-                })}
-              </time>
-            )}
+            <button
+              type="button"
+              className="overviewRouteAction"
+              onClick={() => setModal({ kind: "route" })}
+            >
+              <Route size={14} aria-hidden="true" />
+              {t("latencyUI.route.title")}
+              <ChevronRight size={13} aria-hidden="true" />
+            </button>
           </>
         ) : (
           <p className="detailLatencyEmpty">
@@ -204,7 +215,9 @@ export function HostLatencyCard({
               targets.length ? "latencyUI.disabled" : "latencyUI.unconfigured",
             )}
             {!targets.length && (
-              <Link to="/settings">{t("latencyUI.openSettings")}</Link>
+              <Link to="/settings?tab=latency">
+                {t("latencyUI.openSettings")}
+              </Link>
             )}
           </p>
         )}

@@ -81,6 +81,7 @@ type snapshot struct {
 	UploadTotal, DownloadTotal int64
 }
 type TrafficCollector struct {
+	finalPoll    chan chan struct{}
 	statsEnabled bool
 	seeded       bool
 	mu           sync.Mutex
@@ -222,6 +223,9 @@ func (c *TrafficCollector) KickUser(ctx context.Context, v p.KickUserPayload) er
 	}
 	addr, sec := c.addr, c.secret
 	c.mu.Unlock()
+	if addr == "" {
+		return errors.New("sing-box control API unavailable")
+	}
 	if len(ids) == 0 && !v.All {
 		return errors.New("no matching sing-box connection")
 	}
@@ -290,9 +294,18 @@ func (c *TrafficCollector) run(ctx context.Context, kind, bin string, raw []byte
 	c.total = count{}
 	c.last = time.Now()
 	c.addr, c.secret = addr, secret
-	c.statsEnabled = statsAddr != ""
+	c.statsEnabled = statsAddr != "" && loopback(statsAddr)
 	c.mu.Unlock()
-	defer func() { c.mu.Lock(); c.prev = nil; c.nativeUsers = nil; c.rate = count{}; c.mu.Unlock() }()
+	defer func() {
+		c.mu.Lock()
+		c.prev = nil
+		c.nativeUsers = nil
+		c.rate = count{}
+		c.addr = ""
+		c.secret = ""
+		c.statsEnabled = false
+		c.mu.Unlock()
+	}()
 	if kind == "singbox" && secret != "" {
 		done := make(chan struct{})
 		go func() { defer close(done); c.singStats(ctx, cfg) }()
@@ -303,7 +316,11 @@ func (c *TrafficCollector) run(ctx context.Context, kind, bin string, raw []byte
 	}
 }
 func (s *MultiKernelSupervisor) trafficMetrics() (h p.HeartbeatPayload) {
-	for _, k := range s.kernels {
+	h.AccessLogs = make(map[string]p.AccessLogStats, len(s.kernels))
+	for kind, k := range s.kernels {
+		k.access.mu.Lock()
+		h.AccessLogs[kind] = p.AccessLogStats{Queued: len(k.access.batch), Dropped: k.access.dropped}
+		k.access.mu.Unlock()
 		c := &k.collector
 		c.mu.Lock()
 		h.ActiveConnections += len(c.prev)

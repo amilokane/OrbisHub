@@ -7,7 +7,6 @@ import {
   X,
 } from "lucide-react";
 import {
-  type ReactNode,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -106,42 +105,35 @@ function AllHealthyMatrix({
 function TodoListView({
   data,
   items,
-  status,
   onNavigate,
 }: {
   data: Dashboard;
   items: Todo[];
-  status?: ReactNode;
   onNavigate: () => void;
 }) {
   const { t } = useTranslation();
-  return (
-    <>
-      {status && <div className="overviewListEmpty">{status}</div>}
-      {items.length ? (
-        <ul className="activityList spaciousList notifyScrollList">
-          {items.map((item) => (
-            <li key={item.id}>
-              <Link
-                className="activityRow todoRow"
-                data-critical={item.critical}
-                to={item.to}
-                onClick={onNavigate}
-              >
-                <i className="overviewDot" />
-                <div>
-                  <strong>{item.name}</strong>
-                  <small>{item.reasons.join(t("management.separator"))}</small>
-                </div>
-                <ArrowUpRight size={14} aria-hidden="true" />
-              </Link>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        !status && <AllHealthyMatrix data={data} onNavigate={onNavigate} />
-      )}
-    </>
+  return items.length ? (
+    <ul className="activityList spaciousList notifyScrollList">
+      {items.map((item) => (
+        <li key={item.id}>
+          <Link
+            className="activityRow todoRow"
+            data-critical={item.critical}
+            to={item.to}
+            onClick={onNavigate}
+          >
+            <i className="overviewDot" />
+            <div>
+              <strong>{item.name}</strong>
+              <small>{item.reasons.join(t("management.separator"))}</small>
+            </div>
+            <ArrowUpRight size={14} aria-hidden="true" />
+          </Link>
+        </li>
+      ))}
+    </ul>
+  ) : (
+    <AllHealthyMatrix data={data} onNavigate={onNavigate} />
   );
 }
 
@@ -211,7 +203,6 @@ export function OverviewNotificationBell({
   setOpen,
   tab,
   setTab,
-  healthStatus,
 }: {
   data: Dashboard;
   todos: Todo[];
@@ -219,7 +210,6 @@ export function OverviewNotificationBell({
   setOpen: (open: boolean) => void;
   tab: HealthTab;
   setTab: (tab: HealthTab) => void;
-  healthStatus?: ReactNode;
 }) {
   const { t } = useTranslation();
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -431,7 +421,6 @@ export function OverviewNotificationBell({
               <TodoListView
                 data={data}
                 items={todos}
-                status={healthStatus}
                 onNavigate={closePopover}
               />
             ) : (

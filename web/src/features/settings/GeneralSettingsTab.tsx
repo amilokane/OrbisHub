@@ -54,7 +54,7 @@ const schema = z.object({
   sub_auto_region_groups: z.boolean(),
   unlock_probe_schedule_hours: z.number().int().min(0).max(168),
   portal_allow_token_reset: z.boolean(),
-  portal_announcement: z.string().max(2000),
+  portal_announcement: z.string().refine((v) => Array.from(v).length <= 2000),
 });
 
 const coreFields = [
@@ -99,6 +99,7 @@ export function GeneralSettingsTab({
   const { t } = useTranslation();
   const {
     register,
+    watch,
     handleSubmit,
     reset,
     formState: { dirtyFields, errors, isDirty, isSubmitting },
@@ -179,7 +180,7 @@ export function GeneralSettingsTab({
             <textarea
               id={field}
               rows={3}
-              maxLength={2000}
+              aria-invalid={!!errors[field]}
               placeholder={t("settingsUI.examples.portal_announcement")}
               aria-describedby={`${field}-hint`}
               {...register(field)}
@@ -202,13 +203,24 @@ export function GeneralSettingsTab({
               })}
             />
           )}
+          {isMultiline && (
+            <small>
+              {Array.from(watch("portal_announcement")).length} / 2000
+            </small>
+          )}
           {errors[field] && (
             <p
               id={`${field}-error`}
               className="settingsFieldError"
               role="alert"
             >
-              {t(field === "sub_path" ? "pathError" : "invalid")}
+              {t(
+                field === "sub_path"
+                  ? "pathError"
+                  : isMultiline
+                    ? "settingsUI.announcementTooLong"
+                    : "invalid",
+              )}
             </p>
           )}
         </div>

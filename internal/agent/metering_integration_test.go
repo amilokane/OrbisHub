@@ -15,9 +15,91 @@ import (
 	"testing"
 	"time"
 
+	"github.com/orbishub/orbishub/internal/config"
 	p "github.com/orbishub/orbishub/internal/protocol"
 	"golang.org/x/net/proxy"
 )
+
+func TestFinalPollBeforeOutboxFlush(t *testing.T) {
+	box, err := openOutbox(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer box.db.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var collector TrafficCollector
+	initial, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		first := true
+		collector.pollStats(ctx, func(context.Context) (map[key]count, error) {
+			if first {
+				first = false
+				close(initial)
+				return nil, nil
+			}
+			return map[key]count{{tag: "in-3", userID: 12}: {Upload: 101, Download: 203}}, nil
+		})
+	}()
+	select {
+	case <-initial:
+	case <-time.After(2 * time.Second):
+		t.Fatal("initial poll timed out")
+	}
+	collector.sampleBeforeStop()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("collector did not exit")
+	}
+	if err = box.store(&collector); err != nil {
+		t.Fatal(err)
+	}
+	next, err := box.next()
+	if err != nil || next == nil {
+		t.Fatal("final poll was lost", err)
+	}
+	var batch p.TrafficBatchPayload
+	if err = json.Unmarshal(next.Payload, &batch); err != nil || len(batch.Entries) != 1 {
+		t.Fatal("unexpected batch", err)
+	}
+	if got := batch.Entries[0]; got.UserID != 12 || got.Upload != 101 || got.Download != 203 {
+		t.Fatal(got)
+	}
+}
+
+func TestClientShutdownPersistsUnsentTraffic(t *testing.T) {
+	dir := t.TempDir()
+	supervisor := &MultiKernelSupervisor{kernels: map[string]*managed{"singbox": {}, "xray": {}}}
+	client := Client{Config: config.AgentConfig{HubURL: "http://localhost", DataDir: dir, HeartbeatInterval: time.Second}, Supervisor: supervisor}
+	for _, kernel := range supervisor.kernels {
+		kernel.collector.addAt(time.Now().UnixNano(), key{tag: "in-7", userID: 9}, 11, 12)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := client.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	box, err := openOutbox(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer box.db.Close()
+	for range 2 {
+		next, err := box.next()
+		if err != nil || next == nil {
+			t.Fatal("missing durable shutdown batch", err)
+		}
+		if err = box.acknowledge(next.RequestID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if next, err := box.next(); err != nil || next != nil {
+		t.Fatal("duplicate shutdown batch", err)
+	}
+}
 
 func TestTrafficOutboxReplaysAfterRestart(t *testing.T) {
 	dir := t.TempDir()

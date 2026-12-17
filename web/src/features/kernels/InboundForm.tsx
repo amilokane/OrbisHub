@@ -3,8 +3,9 @@ import { Check, ChevronDown, Info, RefreshCw } from "lucide-react";
 import {
   type ComponentProps,
   type FormEvent,
+  useCallback,
   useEffect,
-  useRef,
+  useId,
   useState,
 } from "react";
 import { useTranslation } from "react-i18next";
@@ -14,7 +15,7 @@ import { type Node, api } from "../../api";
 import { Button, Input, Label, Select, Switch } from "../../components/ui";
 import type { Key } from "../../i18n";
 import { CertificateSelect } from "../certificates/CertificateSelect";
-import { RealitySNIPicker } from "./RealitySNIPicker";
+import { RealitySNIPicker, primaryDomain } from "./RealitySNIPicker";
 import { invalidateInbounds } from "./invalidateInbounds";
 import {
   type Credential,
@@ -63,6 +64,22 @@ function draftFields(initial: InboundConfig): Record<string, string> {
     ]),
   );
 }
+function presetFields(preset: Preset) {
+  return {
+    transport: preset.transport,
+    security: preset.security,
+    ...preset.fields,
+  };
+}
+
+function presetCredentials(preset: Preset) {
+  const cipher = preset.fields?.ss_method ?? ssMethods[0];
+  return {
+    types: credentialTypes(preset.protocol, preset.security, cipher),
+    cipher,
+  };
+}
+
 export function InboundForm({
   caps,
   nodeId,
@@ -80,7 +97,7 @@ export function InboundForm({
   initialNodeId?: number;
   nodes?: Node[];
   item?: Inbound;
-  initial: InboundConfig;
+  initial: InboundConfig & { protocol?: string };
   preferred: string;
   done: () => void;
   onCancel?: () => void;
@@ -90,13 +107,32 @@ export function InboundForm({
   const [selected, select] = useState(initialNodeId ?? nodes[0]?.id);
   const targetNodeId = item?.node_id ?? nodeId ?? selected;
   const host = nodes.find((n) => n.id === targetNodeId);
-  const [kernel, setKernel] = useState(item?.kernel_type ?? preferred);
+  const fieldId = useId();
+  const [defaults] = useState(() => {
+    if (item || initial.protocol) return;
+    const vision = presets.find((preset) => preset.id === "vision");
+    if (!vision) return;
+    const installed = host?.kernels?.find((k) => k.running || k.installed);
+    const kernel = compatibleKernel(
+      vision,
+      preferred || installed?.kernel_type || "",
+      caps,
+    );
+    if (kernel) return { preset: vision, kernel: kernel.type };
+  });
+  const [kernel, setKernel] = useState(
+    item?.kernel_type ?? defaults?.kernel ?? preferred,
+  );
   const cap = caps.find((k) => k.type === kernel) ?? caps[0];
-  const [protocol, setProtocol] = useState(item?.protocol ?? "");
+  const [protocol, setProtocol] = useState(
+    item?.protocol ?? initial.protocol ?? defaults?.preset.protocol ?? "",
+  );
   const proto =
     cap?.protocols.find((p) => p.protocol === protocol) ?? cap?.protocols[0];
   const p = proto?.protocol ?? "";
-  const [fields, setFields] = useState(() => draftFields(initial));
+  const [fields, setFields] = useState<Record<string, string>>(() =>
+    defaults ? presetFields(defaults.preset) : draftFields(initial),
+  );
   const tr =
     proto?.transports.find((tr) => tr.type === fields.transport) ??
     proto?.transports[0];
@@ -107,19 +143,39 @@ export function InboundForm({
   const [name, setName] = useState(item?.name ?? "");
   const [manualName, setManualName] = useState(Boolean(item));
   const [port, setPort] = useState(String(item?.port ?? 443));
+  const [listen, setListen] = useState(item?.listen ?? "0.0.0.0");
   const [certificateName, setCertificateName] = useState("");
-  const [scenario, setScenario] = useState<Preset | null>(null);
+  const [scenario, setScenario] = useState<Preset | null>(
+    defaults?.preset ?? null,
+  );
   const [more, setMore] = useState(false);
   const [advanced, setAdvanced] = useState(Boolean(item));
   const [validation, setValidation] = useState("");
-  const [generating, setGenerating] = useState(false);
-  const request = useRef(0);
-  useEffect(
-    () => () => {
-      request.current++;
-    },
-    [],
+  const [generation, setGeneration] = useState(() =>
+    defaults ? presetCredentials(defaults.preset) : null,
   );
+  const generating = generation !== null;
+  useEffect(() => {
+    if (!generation) return;
+    let active = true;
+    const { types, cipher } = generation;
+    const timer = window.setTimeout(async () => {
+      try {
+        const parts = await Promise.all(
+          types.map((type) => freshCredential(type, cipher)),
+        );
+        if (active) setFields((old) => Object.assign({}, old, ...parts));
+      } catch {
+        if (active) toast.error(t("wizard.generationError"));
+      } finally {
+        if (active) setGeneration(null);
+      }
+    }, 0);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [generation, t]);
   const credentials = credentialTypes(p, sec ?? "", method);
   const displayName =
     !manualName && scenario && host
@@ -131,20 +187,24 @@ export function InboundForm({
   function update(key: string, value: string) {
     setFields((old) => ({ ...old, [key]: value }));
   }
-  async function generate(types: Credential[], cipher: string) {
-    const id = ++request.current;
-    setGenerating(true);
-    try {
-      const parts = await Promise.all(
-        types.map((type) => freshCredential(type, cipher)),
-      );
-      if (id === request.current)
-        setFields((old) => Object.assign({}, old, ...parts));
-    } catch {
-      if (id === request.current) toast.error(t("wizard.generationError"));
-    } finally {
-      if (id === request.current) setGenerating(false);
-    }
+  // Use the latest destination even when a host probe finishes after an edit.
+  const changeServerNames = useCallback((value: string) => {
+    setFields((old) => {
+      const previous = primaryDomain(old.reality_server_names ?? "");
+      const domain = primaryDomain(value);
+      const dest = old.reality_dest?.trim();
+      const linked =
+        !dest || dest.toLowerCase() === `${previous.toLowerCase()}:443`;
+      const nextDest = domain ? `${domain}:443` : "";
+      return {
+        ...old,
+        reality_server_names: value,
+        reality_dest: linked ? nextDest : old.reality_dest,
+      };
+    });
+  }, []);
+  function generate(type: Credential, cipher = method) {
+    setGeneration({ types: [type], cipher });
   }
   function applyPreset(next: Preset) {
     const k = compatibleKernel(next, cap?.type ?? "", caps);
@@ -154,21 +214,18 @@ export function InboundForm({
     setScenario(next);
     setValidation("");
     setPort(String(next.port));
-    const config = {
-      transport: next.transport,
-      security: next.security,
-      ...next.fields,
-    };
+    const config = presetFields(next);
+    // Switching between Reality transports keeps this host's selected SNI.
+    if (sec === "reality" && next.security === "reality") {
+      Object.assign(config, {
+        reality_server_names: fields.reality_server_names,
+        reality_dest: fields.reality_dest,
+      });
+    }
     setFields(config);
-    const cipher = next.fields?.ss_method ?? ssMethods[0];
-    void generate(
-      credentialTypes(next.protocol, next.security, cipher),
-      cipher,
-    );
+    setGeneration(presetCredentials(next));
   }
   function customize() {
-    request.current++;
-    setGenerating(false);
     if (!manualName) setName(displayName);
     setScenario(null);
     setValidation("");
@@ -260,6 +317,7 @@ export function InboundForm({
     return (
       <Label>
         {t(label)}
+        {label === "fingerprint" && " (uTLS)"}
         <Select
           name={name}
           value={value}
@@ -394,7 +452,7 @@ export function InboundForm({
             </div>
           </section>
         )}
-        <div className="formGrid">
+        <div className="formGrid wizardNameRow">
           <Label>
             {t("name")}
             <Input
@@ -431,50 +489,85 @@ export function InboundForm({
           />
         )}
         {sec === "reality" && (
-          <RealitySNIPicker
-            nodeId={targetNodeId}
-            serverNames={fields.reality_server_names ?? ""}
-            dest={fields.reality_dest ?? ""}
-            onChangeServerNames={(value) =>
-              update("reality_server_names", value)
-            }
-            onChangeDest={(value) => update("reality_dest", value)}
-          />
+          <div className="formGrid wizardRealityRow">
+            <RealitySNIPicker
+              nodeId={targetNodeId}
+              isEdit={Boolean(item)}
+              serverNames={fields.reality_server_names ?? ""}
+              onChangeServerNames={changeServerNames}
+            />
+            {choices(
+              "fingerprint",
+              fields.fingerprint ?? "chrome",
+              ["chrome", "firefox", "safari", "random"],
+              (v) => update("fingerprint", v),
+              "fingerprint",
+            )}
+          </div>
         )}
         <section className="credentialSection" aria-busy={generating}>
           <div className="row spread">
             <h3>{t("wizard.credentials")}</h3>
             {generating && <output>{t("wizard.generating")}</output>}
-          </div>
-          {credentials.map((type) => (
-            <div className="credentialGroup" key={type}>
-              {type === "reality" ? (
-                <div className="formGrid">
-                  {field("reality_private_key", {
-                    required: true,
-                    readOnly: generating,
-                  })}
-                  {field("reality_public_key", {
-                    readOnly: generating,
-                  })}
-                  {field("reality_short_ids", { readOnly: generating })}
-                </div>
-              ) : (
-                field(type === "uuid" ? "default_uuid" : "server_password", {
-                  required: !item || p === "shadowsocks",
-                  readOnly: generating,
-                })
-              )}
+            {sec === "reality" && (
               <Button
                 className="wizardTextButton"
                 disabled={generating}
-                onClick={() => void generate([type], method)}
+                onClick={() => generate("reality")}
               >
-                <RefreshCw size={12} aria-hidden="true" />
-                {t(generationLabel[type])}
+                <RefreshCw size={13} aria-hidden="true" />
+                {t("genReality")}
               </Button>
-            </div>
-          ))}
+            )}
+          </div>
+          {credentials.map((type) => {
+            if (type === "reality")
+              return (
+                <div className="formGrid wizardKeyGrid" key={type}>
+                  {field("reality_private_key", {
+                    required: true,
+                    readOnly: generating,
+                    spellCheck: false,
+                    onChange: (e) => {
+                      update("reality_private_key", e.target.value);
+                      // The server derives the public key when it is omitted.
+                      update("reality_public_key", "");
+                    },
+                  })}
+                  {field("reality_public_key", { readOnly: true })}
+                  {field("reality_short_ids", { readOnly: generating })}
+                </div>
+              );
+            const key = type === "uuid" ? "default_uuid" : "server_password";
+            const id = `${fieldId}-${key}`;
+            const action = t(generationLabel[type]);
+            return (
+              <div className="wizardInputField" key={type}>
+                <Label htmlFor={id}>{t(key)}</Label>
+                <div className="wizardInputGroup">
+                  <Input
+                    id={id}
+                    name={key}
+                    required={!item || p === "shadowsocks"}
+                    readOnly={generating}
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={fields[key] ?? ""}
+                    onChange={(e) => update(key, e.target.value)}
+                  />
+                  <Button
+                    className="ghost iconBtn"
+                    disabled={generating}
+                    title={action}
+                    aria-label={action}
+                    onClick={() => generate(type)}
+                  >
+                    <RefreshCw size={14} aria-hidden="true" />
+                  </Button>
+                </div>
+              </div>
+            );
+          })}
         </section>
         <section className="wizardAdvanced">
           <Button
@@ -524,7 +617,11 @@ export function InboundForm({
                 field("flow")}
               <Label>
                 {t("listen")}
-                <Input name="listen" defaultValue={item?.listen ?? "0.0.0.0"} />
+                <Input
+                  name="listen"
+                  value={listen}
+                  onChange={(e) => setListen(e.target.value)}
+                />
               </Label>
               <Label>
                 {t("share_host")}
@@ -561,13 +658,11 @@ export function InboundForm({
                 </>
               )}
               {sec === "reality" &&
-                choices(
-                  "fingerprint",
-                  fields.fingerprint ?? "chrome",
-                  ["chrome", "firefox", "safari", "random"],
-                  (v) => update("fingerprint", v),
-                  "fingerprint",
-                )}
+                field("reality_dest", {
+                  required: true,
+                  placeholder: "addons.mozilla.org:443",
+                  spellCheck: false,
+                })}
               {p === "tuic" &&
                 choices(
                   "tuic_congestion",
@@ -598,10 +693,7 @@ export function InboundForm({
                   (v) => {
                     update("ss_method", v);
                     update("server_password", "");
-                    void generate(
-                      v.startsWith("2022-") ? ["ss"] : ["password"],
-                      v,
-                    );
+                    generate(v.startsWith("2022-") ? "ss" : "password", v);
                   },
                   "ss_method",
                 )}
@@ -625,6 +717,16 @@ export function InboundForm({
         </p>
       )}
       <div className="formActions">
+        <output className="wizardSummary">
+          <span>
+            {listen.includes(":")
+              ? `[${listen.trim()}]`
+              : listen.trim() || "0.0.0.0"}
+            :{port || "—"}
+          </span>
+          {tr && ` · ${stackLabel(tr.type, t)}`}
+          {sec && sec !== "none" && ` + ${stackLabel(sec, t)}`}
+        </output>
         {onCancel && (
           <Button type="button" onClick={onCancel} disabled={save.isPending}>
             {t("cancel")}
@@ -643,6 +745,7 @@ export function InboundForm({
 }
 
 const knownConfigFields = new Set<keyof InboundConfig | string>([
+  "protocol",
   "transport",
   "security",
   "ws_path",

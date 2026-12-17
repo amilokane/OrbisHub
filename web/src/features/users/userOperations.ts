@@ -13,6 +13,7 @@ export function invalidateUserData() {
   return Promise.all([
     client.invalidateQueries({ queryKey: ["users"] }),
     client.invalidateQueries({ queryKey: ["dashboard"] }),
+    client.invalidateQueries({ queryKey: ["policy-groups"] }),
     client.invalidateQueries({ queryKey: ["user-activity-logs"] }),
   ]);
 }

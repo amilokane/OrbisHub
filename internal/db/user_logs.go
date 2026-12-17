@@ -1,7 +1,6 @@
 package db
 
 import (
-	"database/sql"
 	"fmt"
 	"strconv"
 	"strings"
@@ -65,21 +64,6 @@ func (s *Store) AddUserActivityLog(entry model.UserActivityLog) error {
 	return err
 }
 
-func (s *Store) AddUserActivityLogTx(tx *sql.Tx, entry model.UserActivityLog) error {
-	if entry.CreatedAt == 0 {
-		entry.CreatedAt = time.Now().Unix()
-	}
-	if entry.Category == "" {
-		entry.Category = "admin"
-	}
-	_, err := tx.Exec(
-		`INSERT INTO user_activity_logs(user_id, username, category, action, actor, client_ip, detail, created_at)
-		 VALUES(?,?,?,?,?,?,?,?)`,
-		entry.UserID, entry.Username, entry.Category, entry.Action, entry.Actor, entry.ClientIP, entry.Detail, entry.CreatedAt,
-	)
-	return err
-}
-
 type UserActivityLogFilter struct {
 	UserID   int64
 	Category string // "", "admin", "sub", "system"
@@ -114,7 +98,9 @@ func (s *Store) QueryUserActivityLogs(filter UserActivityLogFilter, maxLimit int
 	includeSub := cat == "" || cat == "sub"
 
 	var parts []string
+	var countParts []string
 	var args []any
+	hasQuery := strings.TrimSpace(filter.Query) != ""
 
 	if includeAct {
 		var w []string
@@ -135,20 +121,26 @@ func (s *Store) QueryUserActivityLogs(filter UserActivityLogFilter, maxLimit int
 			args = append(args, filter.Since)
 		}
 		if q := strings.TrimSpace(filter.Query); q != "" {
-			like := "%" + q + "%"
-			w = append(w, `(COALESCE(NULLIF(u.username,''), a.username) LIKE ? OR a.actor LIKE ? OR a.action LIKE ? OR a.client_ip LIKE ? OR a.detail LIKE ?)`)
+			like := "%" + escapeLike(q) + "%"
+			w = append(w, `(COALESCE(NULLIF(u.username,''), a.username) LIKE ? ESCAPE '\' OR a.actor LIKE ? ESCAPE '\' OR a.action LIKE ? ESCAPE '\' OR a.client_ip LIKE ? ESCAPE '\' OR a.detail LIKE ? ESCAPE '\')`)
 			args = append(args, like, like, like, like, like)
+		}
+		whereSQL := ""
+		if len(w) > 0 {
+			whereSQL = ` WHERE ` + strings.Join(w, " AND ")
 		}
 		stmt := `SELECT ('act:' || a.id) AS uid, a.id, a.user_id,
 			COALESCE(NULLIF(u.username,''), a.username) AS username,
 			a.category, a.action, a.actor, a.client_ip, a.detail,
 			'' AS user_agent, '' AS format, 0 AS endpoint_count, a.created_at
 			FROM user_activity_logs a
-			LEFT JOIN users u ON u.id = a.user_id`
-		if len(w) > 0 {
-			stmt += ` WHERE ` + strings.Join(w, " AND ")
-		}
+			LEFT JOIN users u ON u.id = a.user_id` + whereSQL
 		parts = append(parts, stmt)
+		cJoin := ""
+		if hasQuery {
+			cJoin = ` LEFT JOIN users u ON u.id = a.user_id`
+		}
+		countParts = append(countParts, `SELECT COUNT(*) AS n FROM user_activity_logs a`+cJoin+whereSQL)
 	}
 
 	if includeSub {
@@ -164,20 +156,26 @@ func (s *Store) QueryUserActivityLogs(filter UserActivityLogFilter, maxLimit int
 				args = append(args, filter.Since)
 			}
 			if q := strings.TrimSpace(filter.Query); q != "" {
-				like := "%" + q + "%"
-				w = append(w, `(COALESCE(u.username,'') LIKE ? OR p.client_ip LIKE ? OR p.user_agent LIKE ? OR p.format LIKE ?)`)
+				like := "%" + escapeLike(q) + "%"
+				w = append(w, `(COALESCE(u.username,'') LIKE ? ESCAPE '\' OR p.client_ip LIKE ? ESCAPE '\' OR p.user_agent LIKE ? ESCAPE '\' OR p.format LIKE ? ESCAPE '\')`)
 				args = append(args, like, like, like, like)
+			}
+			whereSQL := ""
+			if len(w) > 0 {
+				whereSQL = ` WHERE ` + strings.Join(w, " AND ")
 			}
 			stmt := `SELECT ('sub:' || p.id) AS uid, p.id, p.user_id,
 				COALESCE(u.username, '') AS username,
 				'sub' AS category, 'pull' AS action, '' AS actor, p.client_ip,
 				'' AS detail, p.user_agent, p.format, p.endpoint_count, p.pulled_at AS created_at
 				FROM sub_pull_logs p
-				LEFT JOIN users u ON u.id = p.user_id`
-			if len(w) > 0 {
-				stmt += ` WHERE ` + strings.Join(w, " AND ")
-			}
+				LEFT JOIN users u ON u.id = p.user_id` + whereSQL
 			parts = append(parts, stmt)
+			cJoin := ""
+			if hasQuery {
+				cJoin = ` LEFT JOIN users u ON u.id = p.user_id`
+			}
+			countParts = append(countParts, `SELECT COUNT(*) AS n FROM sub_pull_logs p`+cJoin+whereSQL)
 		}
 	}
 
@@ -186,10 +184,11 @@ func (s *Store) QueryUserActivityLogs(filter UserActivityLogFilter, maxLimit int
 		return out, nil
 	}
 
-	unionSQL := strings.Join(parts, " UNION ALL ")
-	if err := s.Reader().QueryRow(`SELECT COUNT(*) FROM (`+unionSQL+`)`, args...).Scan(&out.Total); err != nil {
+	countSQL := `SELECT COALESCE(SUM(n), 0) FROM (` + strings.Join(countParts, " UNION ALL ") + `)`
+	if err := s.Reader().QueryRow(countSQL, args...).Scan(&out.Total); err != nil {
 		return out, err
 	}
+	unionSQL := strings.Join(parts, " UNION ALL ")
 
 	queryArgs := append(append([]any{}, args...), limit+1, offset)
 	rows, err := s.Reader().Query(
@@ -256,28 +255,77 @@ func (s *Store) RecordUserAccessLogs(nodeID int64, entries []AccessLogInsert) er
 		protocol string
 	}
 	inbounds := map[int64]inboundInfo{}
-	if rows, err := tx.Query(`SELECT id, name, protocol FROM inbounds WHERE node_id=?`, nodeID); err == nil {
-		for rows.Next() {
-			var info inboundInfo
-			if rows.Scan(&info.id, &info.name, &info.protocol) == nil {
-				inbounds[info.id] = info
+	inRows, err := tx.Query(`SELECT id, name, protocol FROM inbounds WHERE node_id=?`, nodeID)
+	if err != nil {
+		return err
+	}
+	for inRows.Next() {
+		var info inboundInfo
+		if err := inRows.Scan(&info.id, &info.name, &info.protocol); err != nil {
+			inRows.Close()
+			return err
+		}
+		inbounds[info.id] = info
+	}
+	if err := inRows.Err(); err != nil {
+		inRows.Close()
+		return err
+	}
+	inRows.Close()
+
+	wantIDs := map[int64]bool{}
+	wantNames := map[string]bool{}
+	for _, e := range entries {
+		if e.UserID > 0 {
+			wantIDs[e.UserID] = true
+		}
+		if e.UserIdentifier != "" {
+			if rawID, ok := strings.CutPrefix(e.UserIdentifier, model.DefaultAccountStatsPrefix); ok {
+				if parsed, err := strconv.ParseInt(rawID, 10, 64); err == nil && parsed > 0 {
+					wantIDs[parsed] = true
+				}
+			}
+			wantNames[e.UserIdentifier] = true
+		}
+	}
+	userByID := make(map[int64]string, len(wantIDs))
+	userByName := make(map[string]int64, len(wantNames))
+	if len(wantIDs) > 0 || len(wantNames) > 0 {
+		var conds []string
+		var uArgs []any
+		if len(wantIDs) > 0 {
+			marks := strings.TrimSuffix(strings.Repeat("?,", len(wantIDs)), ",")
+			conds = append(conds, `id IN (`+marks+`)`)
+			for id := range wantIDs {
+				uArgs = append(uArgs, id)
 			}
 		}
-		rows.Close()
-	}
-
-	userByID := map[int64]string{}
-	userByName := map[string]int64{}
-	if rows, err := tx.Query(`SELECT id, username FROM users`); err == nil {
-		for rows.Next() {
+		if len(wantNames) > 0 {
+			marks := strings.TrimSuffix(strings.Repeat("?,", len(wantNames)), ",")
+			conds = append(conds, `username IN (`+marks+`)`)
+			for name := range wantNames {
+				uArgs = append(uArgs, name)
+			}
+		}
+		uRows, err := tx.Query(`SELECT id, username FROM users WHERE `+strings.Join(conds, " OR "), uArgs...)
+		if err != nil {
+			return err
+		}
+		for uRows.Next() {
 			var uid int64
 			var uname string
-			if rows.Scan(&uid, &uname) == nil {
-				userByID[uid] = uname
-				userByName[uname] = uid
+			if err := uRows.Scan(&uid, &uname); err != nil {
+				uRows.Close()
+				return err
 			}
+			userByID[uid] = uname
+			userByName[uname] = uid
 		}
-		rows.Close()
+		if err := uRows.Err(); err != nil {
+			uRows.Close()
+			return err
+		}
+		uRows.Close()
 	}
 
 	stmt, err := tx.Prepare(`INSERT INTO user_access_logs(
@@ -291,7 +339,8 @@ func (s *Store) RecordUserAccessLogs(nodeID int64, entries []AccessLogInsert) er
 	defer stmt.Close()
 
 	now := time.Now().Unix()
-	for _, e := range entries {
+	for i := range entries {
+		e := entries[i]
 		targetHost := strings.TrimSpace(e.TargetHost)
 		if targetHost == "" {
 			continue
@@ -323,6 +372,9 @@ func (s *Store) RecordUserAccessLogs(nodeID int64, entries []AccessLogInsert) er
 					uname = ident
 				}
 			}
+		}
+		if uid > 0 {
+			entries[i].UserID = uid
 		}
 		if uid == 0 && uname == "" {
 			continue
@@ -377,14 +429,15 @@ func (s *Store) RecordUserAccessLogs(nodeID int64, entries []AccessLogInsert) er
 }
 
 type UserAccessLogFilter struct {
-	UserID   int64
-	NodeID   int64
-	Network  string // "", "tcp", "udp"
-	Outbound string
-	Query    string
-	Since    int64
-	BeforeID int64
-	Limit    int
+	UserID     int64
+	NodeID     int64
+	Network    string // "", "tcp", "udp"
+	Outbound   string
+	Query      string
+	Since      int64
+	BeforeID   int64
+	SkipTotals bool
+	Limit      int
 }
 
 type UserAccessLogResult struct {
@@ -431,8 +484,8 @@ func (s *Store) QueryUserAccessLogs(filter UserAccessLogFilter, maxLimit int) (U
 	}
 	hasQuery := strings.TrimSpace(filter.Query) != ""
 	if hasQuery {
-		like := "%" + strings.TrimSpace(filter.Query) + "%"
-		baseWhere = append(baseWhere, `(COALESCE(NULLIF(u.username,''), a.username) LIKE ? OR a.target_host LIKE ? OR a.source_ip LIKE ? OR a.node_name LIKE ? OR a.inbound_name LIKE ? OR a.outbound LIKE ? OR a.protocol LIKE ?)`)
+		like := "%" + escapeLike(strings.TrimSpace(filter.Query)) + "%"
+		baseWhere = append(baseWhere, `(COALESCE(NULLIF(u.username,''), a.username) LIKE ? ESCAPE '\' OR a.target_host LIKE ? ESCAPE '\' OR a.source_ip LIKE ? ESCAPE '\' OR a.node_name LIKE ? ESCAPE '\' OR a.inbound_name LIKE ? ESCAPE '\' OR a.outbound LIKE ? ESCAPE '\' OR a.protocol LIKE ? ESCAPE '\')`)
 		baseArgs = append(baseArgs, like, like, like, like, like, like, like)
 	}
 
@@ -442,7 +495,7 @@ func (s *Store) QueryUserAccessLogs(filter UserAccessLogFilter, maxLimit int) (U
 		baseClause = ` WHERE ` + strings.Join(baseWhere, " AND ")
 	}
 	// Skip full-range aggregate scans when cursor-paginating subsequent pages.
-	if filter.BeforeID == 0 {
+	if filter.BeforeID == 0 && !filter.SkipTotals {
 		aggJoin := ""
 		if hasQuery {
 			aggJoin = ` LEFT JOIN users u ON u.id = a.user_id`

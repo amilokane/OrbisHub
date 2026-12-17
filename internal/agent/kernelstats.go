@@ -18,8 +18,10 @@ import (
 	wire "github.com/orbishub/orbishub/internal/agent/statswire"
 	"github.com/orbishub/orbishub/internal/crypto"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
@@ -254,12 +256,18 @@ func (c *TrafficCollector) xrayStats(ctx context.Context, addr, bin string) {
 	c.pollStats(ctx, func(job context.Context) (map[key]count, error) {
 		if conn != nil {
 			var response wire.Stats
-			if err := conn.Invoke(job, "/xray.app.stats.command.StatsService/QueryStats", &emptypb.Empty{}, &response); err == nil {
+			err := conn.Invoke(job, "/xray.app.stats.command.StatsService/QueryStats", &emptypb.Empty{}, &response)
+			if err == nil {
 				counters := make(map[key]count)
 				for _, s := range response.Stat {
 					recordStat(counters, s.Name, s.Value)
 				}
 				return counters, nil
+			}
+			// Only fall back to the CLI subprocess if the gRPC method is unsupported;
+			// transient startup/connection errors should retry gRPC on the next tick.
+			if status.Code(err) != codes.Unimplemented {
+				return nil, err
 			}
 		}
 		raw, err := exec.CommandContext(job, bin, "api", "statsquery", "--server="+addr).Output()
@@ -406,6 +414,12 @@ func parseXray(raw []byte) (map[key]count, error) {
 }
 func (c *TrafficCollector) pollStats(ctx context.Context, read func(context.Context) (map[key]count, error)) {
 	previous := map[key]count{}
+	finalPoll := make(chan chan struct{})
+	c.mu.Lock()
+	c.finalPoll = finalPoll
+	c.mu.Unlock()
+	defer func() { c.mu.Lock(); c.finalPoll = nil; c.mu.Unlock() }()
+	var finished chan struct{}
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
@@ -446,9 +460,14 @@ func (c *TrafficCollector) pollStats(ctx context.Context, read func(context.Cont
 			previous = next
 			c.mu.Unlock()
 		}
+		if finished != nil {
+			close(finished)
+			finished = nil
+		}
 		select {
 		case <-ctx.Done():
 			return
+		case finished = <-finalPoll:
 		case <-ticker.C:
 		}
 	}

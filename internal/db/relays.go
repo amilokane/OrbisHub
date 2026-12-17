@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -46,37 +47,74 @@ END;`
 
 var ErrDetourGraph = errors.New("invalid server detour graph")
 
-// Zero is a terminal edge (external or missing exit). Each entry can have
-// only one active detour. Walk each path once, including disconnected paths.
-type detourGraph map[int64]int64
+// Each entry can have only one active detour. An entry can have multiple exit
+// edges (primary + backup inbound exits). Detect any directed cycle via 3-color DFS.
+type detourGraph map[int64][]int64
 
-func (g detourGraph) add(entry, exit int64) error {
+func (g detourGraph) add(entry int64, exits ...int64) error {
 	if _, exists := g[entry]; exists {
 		return fmt.Errorf("%w: inbound %d already has an enabled server detour", ErrDetourGraph, entry)
 	}
-	g[entry] = exit
+	var targets []int64
+	for _, ex := range exits {
+		if ex > 0 {
+			targets = append(targets, ex)
+		}
+	}
+	g[entry] = targets
 	return nil
 }
 
 func (g detourGraph) validate() error {
-	// A mark records the traversal that first visited the entry.
-	visited := make(map[int64]int64, len(g))
-	for start := range g {
-		for id := start; id != 0; id = g[id] {
-			if mark := visited[id]; mark != 0 {
-				if mark == start {
-					return fmt.Errorf("%w: cycle through inbound %d", ErrDetourGraph, id)
+	// 0 = unvisited, 1 = visiting (on current recursion stack), 2 = done
+	state := make(map[int64]uint8, len(g))
+	var dfs func(id int64) error
+	dfs = func(id int64) error {
+		state[id] = 1
+		for _, next := range g[id] {
+			switch state[next] {
+			case 1:
+				return fmt.Errorf("%w: cycle through inbound %d", ErrDetourGraph, next)
+			case 0:
+				if _, ok := g[next]; ok {
+					if err := dfs(next); err != nil {
+						return err
+					}
 				}
-				break
 			}
-			visited[id] = start
+		}
+		state[id] = 2
+		return nil
+	}
+	for start := range g {
+		if state[start] == 0 {
+			if err := dfs(start); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
 
+func parseRelayBackupInboundIDs(extraRaw string) []int64 {
+	if extraRaw == "" || extraRaw == "{}" {
+		return nil
+	}
+	var ex relayExtra
+	if json.Unmarshal([]byte(extraRaw), &ex) != nil || len(ex.BackupExits) == 0 {
+		return nil
+	}
+	var ids []int64
+	for _, b := range ex.BackupExits {
+		if b.ExitType == "inbound" && b.ExitInboundID != nil && *b.ExitInboundID > 0 {
+			ids = append(ids, *b.ExitInboundID)
+		}
+	}
+	return ids
+}
+
 func validateStoredDetours(tx *sql.Tx) error {
-	rows, err := tx.Query(`SELECT entry_inbound_id,COALESCE(exit_inbound_id,0) FROM relays WHERE enabled AND mode='server_detour'`)
+	rows, err := tx.Query(`SELECT entry_inbound_id,COALESCE(exit_inbound_id,0),extra_json FROM relays WHERE enabled AND mode='server_detour'`)
 	if err != nil {
 		return err
 	}
@@ -84,10 +122,16 @@ func validateStoredDetours(tx *sql.Tx) error {
 	graph := detourGraph{}
 	for rows.Next() {
 		var entry, exit int64
-		if err := rows.Scan(&entry, &exit); err != nil {
+		var extraRaw string
+		if err := rows.Scan(&entry, &exit, &extraRaw); err != nil {
 			return err
 		}
-		if err := graph.add(entry, exit); err != nil {
+		exits := make([]int64, 0, 1)
+		if exit > 0 {
+			exits = append(exits, exit)
+		}
+		exits = append(exits, parseRelayBackupInboundIDs(extraRaw)...)
+		if err := graph.add(entry, exits...); err != nil {
 			return err
 		}
 	}
@@ -117,7 +161,7 @@ func scanRelay(row interface{ Scan(...any) error }) (model.Relay, error) {
 }
 
 func (s *Store) listRelays(filter string, args ...any) ([]model.Relay, error) {
-	rows, err := s.DB.Query(`SELECT `+relayCols+` FROM relays `+filter+` ORDER BY sort_order,id`, args...)
+	rows, err := s.Reader().Query(`SELECT `+relayCols+` FROM relays `+filter+` ORDER BY sort_order,id`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -135,17 +179,128 @@ func (s *Store) listRelays(filter string, args ...any) ([]model.Relay, error) {
 
 func (s *Store) ListRelays() ([]model.Relay, error) { return s.listRelays("") }
 
+func relayInboundExitIDs(r model.Relay) []int64 {
+	var ids []int64
+	if r.ExitType == "inbound" && r.ExitInboundID != nil && *r.ExitInboundID > 0 {
+		ids = append(ids, *r.ExitInboundID)
+	}
+	for _, b := range r.BackupExits {
+		if b.ExitType == "inbound" && b.ExitInboundID != nil && *b.ExitInboundID > 0 {
+			ids = append(ids, *b.ExitInboundID)
+		}
+	}
+	return ids
+}
+
+func relayExternalExitIDs(r model.Relay) []int64 {
+	var ids []int64
+	if r.ExitType == "external" && r.ExitExternalID != nil && *r.ExitExternalID > 0 {
+		ids = append(ids, *r.ExitExternalID)
+	}
+	for _, b := range r.BackupExits {
+		if b.ExitType == "external" && b.ExitExternalID != nil && *b.ExitExternalID > 0 {
+			ids = append(ids, *b.ExitExternalID)
+		}
+	}
+	return ids
+}
+
+func (s *Store) inboundsByIDSet(ids map[int64]bool) ([]model.Inbound, error) {
+	if len(ids) == 0 {
+		return []model.Inbound{}, nil
+	}
+	idList := make([]int64, 0, len(ids))
+	for id := range ids {
+		if id > 0 {
+			idList = append(idList, id)
+		}
+	}
+	if len(idList) == 0 {
+		return []model.Inbound{}, nil
+	}
+	slices.Sort(idList)
+	seen := make(map[int64]model.Inbound, len(idList))
+	const chunkSize = 400
+	for start := 0; start < len(idList); start += chunkSize {
+		end := min(start+chunkSize, len(idList))
+		chunk := idList[start:end]
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		marks := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
+		ins, err := s.listInbounds(`WHERE id IN (`+marks+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for _, in := range ins {
+			seen[in.ID] = in
+		}
+	}
+	out := make([]model.Inbound, 0, len(seen))
+	for _, id := range idList {
+		if in, ok := seen[id]; ok {
+			out = append(out, in)
+		}
+	}
+	return out, nil
+}
+
 // RelaySourceHosts returns configured source hosts for the entire destination
 // node. Its source policy applies across both kernels on that node.
 func (s *Store) RelaySourceHosts(destination int64) ([]string, error) {
-	rows, err := s.DB.Query(`SELECT DISTINCT json_extract(n.config,'$.host') AS host
-		FROM nodes n WHERE json_extract(n.config,'$.enabled') AND
-		(json_extract(n.config,'$.node_role')='relay' OR n.id IN (
-			SELECT entry.node_id FROM relays r
-			JOIN inbounds entry ON entry.id=r.entry_inbound_id
-			JOIN inbounds dest ON dest.id=r.exit_inbound_id
-			WHERE r.enabled AND r.exit_type='inbound' AND entry.enabled AND dest.enabled AND dest.node_id=?
-		)) AND json_extract(n.config,'$.host') IS NOT NULL ORDER BY host`, destination)
+	destRows, err := s.Reader().Query(`SELECT id FROM inbounds WHERE enabled AND node_id=?`, destination)
+	if err != nil {
+		return nil, err
+	}
+	destIDs := map[int64]bool{}
+	for destRows.Next() {
+		var id int64
+		if err := destRows.Scan(&id); err != nil {
+			destRows.Close()
+			return nil, err
+		}
+		destIDs[id] = true
+	}
+	if err := destRows.Err(); err != nil {
+		destRows.Close()
+		return nil, err
+	}
+	destRows.Close()
+
+	entryInboundIDs := map[int64]bool{}
+	if len(destIDs) > 0 {
+		relays, err := s.listRelays(`WHERE enabled`)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range relays {
+			for _, exID := range relayInboundExitIDs(r) {
+				if destIDs[exID] {
+					entryInboundIDs[r.EntryInboundID] = true
+					break
+				}
+			}
+		}
+	}
+
+	var args []any
+	cond := `json_extract(n.config,'$.node_role')='relay'`
+	if len(entryInboundIDs) > 0 {
+		idList := make([]int64, 0, len(entryInboundIDs))
+		for id := range entryInboundIDs {
+			idList = append(idList, id)
+		}
+		slices.Sort(idList)
+		marks := strings.TrimSuffix(strings.Repeat("?,", len(idList)), ",")
+		for _, id := range idList {
+			args = append(args, id)
+		}
+		cond += ` OR n.id IN (SELECT node_id FROM inbounds WHERE enabled AND id IN (` + marks + `))`
+	}
+	rows, err := s.Reader().Query(`SELECT DISTINCT json_extract(n.config,'$.host') AS host
+		FROM nodes n WHERE json_extract(n.config,'$.enabled') AND (`+cond+`)
+		AND json_extract(n.config,'$.host') IS NOT NULL ORDER BY host`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -171,30 +326,152 @@ func (s *Store) SourceFilteredInbounds() ([]model.Inbound, error) {
 // Find all affected kernels before an entry or exit is edited or cascaded away.
 // The node-wide allowlist also applies to other inbounds on each destination.
 func (s *Store) SourceDependents(nodeID, inboundID int64) ([]model.Inbound, error) {
-	return s.listInbounds(`WHERE enabled AND node_id IN (`+sourceFilteredNodes+`) AND node_id IN (
-		SELECT dest.node_id FROM relays r
-		JOIN inbounds entry ON entry.id=r.entry_inbound_id
-		JOIN inbounds dest ON dest.id=r.exit_inbound_id
-		WHERE r.enabled AND r.exit_type='inbound' AND (entry.node_id=? OR entry.id=? OR dest.id=?))`,
-		nodeID, inboundID, inboundID)
+	relays, err := s.listRelays(`WHERE enabled`)
+	if err != nil {
+		return nil, err
+	}
+	entryNodes := map[int64]int64{}
+	if rows, err := s.Reader().Query(`SELECT id, node_id FROM inbounds`); err == nil {
+		for rows.Next() {
+			var iid, nid int64
+			if rows.Scan(&iid, &nid) == nil {
+				entryNodes[iid] = nid
+			}
+		}
+		rows.Close()
+	}
+	destNodes := map[int64]bool{}
+	for _, r := range relays {
+		exits := relayInboundExitIDs(r)
+		if len(exits) == 0 {
+			continue
+		}
+		entryMatched := (nodeID > 0 && entryNodes[r.EntryInboundID] == nodeID) || (inboundID > 0 && r.EntryInboundID == inboundID)
+		for _, exID := range exits {
+			if entryMatched || (inboundID > 0 && exID == inboundID) {
+				if dn := entryNodes[exID]; dn > 0 {
+					destNodes[dn] = true
+				}
+			}
+		}
+	}
+	if len(destNodes) == 0 {
+		return []model.Inbound{}, nil
+	}
+	nodeList := make([]int64, 0, len(destNodes))
+	for nid := range destNodes {
+		nodeList = append(nodeList, nid)
+	}
+	slices.Sort(nodeList)
+	args := make([]any, len(nodeList))
+	for i, nid := range nodeList {
+		args[i] = nid
+	}
+	marks := strings.TrimSuffix(strings.Repeat("?,", len(nodeList)), ",")
+	return s.listInbounds(`WHERE enabled AND node_id IN (`+sourceFilteredNodes+`) AND node_id IN (`+marks+`)`, args...)
 }
 
 // Forced certificate deletion disables each inbound using that certificate.
 // Revoke source grants derived from those entries or exits at the same time.
 func (s *Store) CertificateSourceDependents(certID int64) ([]model.Inbound, error) {
-	return s.listInbounds(`WHERE enabled AND node_id IN (`+sourceFilteredNodes+`) AND node_id IN (
-		SELECT dest.node_id FROM relays r
-		JOIN inbounds entry ON entry.id=r.entry_inbound_id
-		JOIN inbounds dest ON dest.id=r.exit_inbound_id
-		WHERE r.enabled AND r.exit_type='inbound' AND entry.enabled AND dest.enabled
-		AND (entry.cert_id=? OR dest.cert_id=?))`, certID, certID)
+	relays, err := s.listRelays(`WHERE enabled`)
+	if err != nil {
+		return nil, err
+	}
+	type inMeta struct {
+		nodeID  int64
+		certID  int64
+		enabled bool
+	}
+	meta := map[int64]inMeta{}
+	rows, err := s.Reader().Query(`SELECT id, node_id, COALESCE(cert_id,0), enabled FROM inbounds`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var id int64
+		var m inMeta
+		if err := rows.Scan(&id, &m.nodeID, &m.certID, &m.enabled); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		meta[id] = m
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+
+	destNodes := map[int64]bool{}
+	for _, r := range relays {
+		em, ok := meta[r.EntryInboundID]
+		if !ok || !em.enabled {
+			continue
+		}
+		for _, exID := range relayInboundExitIDs(r) {
+			dm, dok := meta[exID]
+			if !dok || !dm.enabled {
+				continue
+			}
+			if em.certID == certID || dm.certID == certID {
+				destNodes[dm.nodeID] = true
+			}
+		}
+	}
+	if len(destNodes) == 0 {
+		return []model.Inbound{}, nil
+	}
+	nodeList := make([]int64, 0, len(destNodes))
+	for nid := range destNodes {
+		nodeList = append(nodeList, nid)
+	}
+	slices.Sort(nodeList)
+	args := make([]any, len(nodeList))
+	for i, nid := range nodeList {
+		args[i] = nid
+	}
+	marks := strings.TrimSuffix(strings.Repeat("?,", len(nodeList)), ",")
+	return s.listInbounds(`WHERE enabled AND node_id IN (`+sourceFilteredNodes+`) AND node_id IN (`+marks+`)`, args...)
 }
 
 func (s *Store) DetoursUsingNodeExits(nodeID int64, kernelType string) ([]model.Relay, error) {
-	return s.listRelays(`WHERE enabled AND mode='server_detour' AND entry_inbound_id IN
-		(SELECT i.id FROM inbounds i JOIN nodes n ON i.node_id=n.id WHERE i.enabled AND json_extract(n.config,'$.enabled'))
-		AND exit_inbound_id IN
-		(SELECT id FROM inbounds WHERE enabled AND node_id=? AND kernel_type=?)`, nodeID, kernelType)
+	exitRows, err := s.Reader().Query(`SELECT id FROM inbounds WHERE enabled AND node_id=? AND kernel_type=?`, nodeID, kernelType)
+	if err != nil {
+		return nil, err
+	}
+	exitSet := map[int64]bool{}
+	for exitRows.Next() {
+		var id int64
+		if err := exitRows.Scan(&id); err != nil {
+			exitRows.Close()
+			return nil, err
+		}
+		exitSet[id] = true
+	}
+	if err := exitRows.Err(); err != nil {
+		exitRows.Close()
+		return nil, err
+	}
+	exitRows.Close()
+	if len(exitSet) == 0 {
+		return []model.Relay{}, nil
+	}
+	relays, err := s.listRelays(`WHERE enabled AND mode='server_detour' AND entry_inbound_id IN
+		(SELECT i.id FROM inbounds i JOIN nodes n ON i.node_id=n.id WHERE i.enabled AND json_extract(n.config,'$.enabled'))`)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]model.Relay, 0)
+	for _, r := range relays {
+		for _, exID := range relayInboundExitIDs(r) {
+			if exitSet[exID] {
+				out = append(out, r)
+				break
+			}
+		}
+	}
+	return out, nil
 }
 
 func (s *Store) ListNodeDetours(nodeID int64, kernelType string) ([]model.Relay, error) {
@@ -202,83 +479,165 @@ func (s *Store) ListNodeDetours(nodeID int64, kernelType string) ([]model.Relay,
 		(SELECT id FROM inbounds WHERE enabled AND node_id=? AND kernel_type=?)`, nodeID, kernelType)
 }
 
+func (s *Store) EntryPortForwards(id int64) ([]model.Relay, error) {
+	return s.listRelays(`WHERE mode='port_forward' AND enabled AND entry_inbound_id=?`, id)
+}
+
 func (s *Store) ListNodePortForwards(nodeID int64, kernelType string) ([]model.Relay, error) {
 	return s.listRelays(`WHERE mode='port_forward' AND enabled AND entry_inbound_id IN
-		(SELECT id FROM inbounds WHERE node_id=? AND kernel_type=?)`, nodeID, kernelType)
+		(SELECT id FROM inbounds WHERE enabled AND node_id=? AND kernel_type=?)`, nodeID, kernelType)
+}
+
+func (s *Store) activeRuntimeRelays() ([]model.Relay, error) {
+	return s.listRelays(`WHERE enabled AND mode IN ('server_detour','port_forward')`)
 }
 
 func (s *Store) DetourEntriesForExternal(id int64) ([]model.Inbound, error) {
-	return s.listInbounds(`WHERE id IN (SELECT entry_inbound_id FROM relays
-		WHERE enabled AND mode='server_detour' AND exit_type='external' AND exit_external_id=?)`, id)
+	return s.DetourEntriesForExternals([]int64{id})
 }
 
 func (s *Store) DetourEntriesForExternals(ids []int64) ([]model.Inbound, error) {
 	if len(ids) == 0 {
 		return []model.Inbound{}, nil
 	}
-	seen := make(map[int64]model.Inbound)
-	const chunkSize = 400
-	for start := 0; start < len(ids); start += chunkSize {
-		end := start + chunkSize
-		if end > len(ids) {
-			end = len(ids)
-		}
-		chunk := ids[start:end]
-		args := make([]any, len(chunk))
-		for i, id := range chunk {
-			args[i] = id
-		}
-		marks := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
-		ins, err := s.listInbounds(`WHERE id IN (SELECT entry_inbound_id FROM relays
-			WHERE enabled AND mode='server_detour' AND exit_type='external' AND exit_external_id IN (`+marks+`))`, args...)
-		if err != nil {
-			return nil, err
-		}
-		for _, in := range ins {
-			seen[in.ID] = in
+	want := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		want[id] = true
+	}
+	relays, err := s.activeRuntimeRelays()
+	if err != nil {
+		return nil, err
+	}
+	entryIDs := map[int64]bool{}
+	for _, r := range relays {
+		for _, extID := range relayExternalExitIDs(r) {
+			if want[extID] {
+				entryIDs[r.EntryInboundID] = true
+				break
+			}
 		}
 	}
-	out := make([]model.Inbound, 0, len(seen))
-	for _, in := range seen {
-		out = append(out, in)
-	}
-	return out, nil
+	return s.inboundsByIDSet(entryIDs)
 }
 
 func (s *Store) DetourEntriesForAllExternals() ([]model.Inbound, error) {
-	return s.listInbounds(`WHERE id IN (SELECT entry_inbound_id FROM relays
-		WHERE enabled AND mode='server_detour' AND exit_type='external' AND exit_external_id IS NOT NULL)`)
+	relays, err := s.activeRuntimeRelays()
+	if err != nil {
+		return nil, err
+	}
+	entryIDs := map[int64]bool{}
+	for _, r := range relays {
+		if len(relayExternalExitIDs(r)) > 0 {
+			entryIDs[r.EntryInboundID] = true
+		}
+	}
+	return s.inboundsByIDSet(entryIDs)
 }
 
 func (s *Store) DetourEntriesForSubscription(subID int64) ([]model.Inbound, error) {
-	return s.listInbounds(`WHERE id IN (SELECT entry_inbound_id FROM relays
-		WHERE enabled AND mode='server_detour' AND exit_type='external' AND exit_external_id IN
-		(SELECT id FROM external_nodes WHERE subscription_id=?))`, subID)
+	rows, err := s.Reader().Query(`SELECT id FROM external_nodes WHERE subscription_id=?`, subID)
+	if err != nil {
+		return nil, err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	return s.DetourEntriesForExternals(ids)
 }
 
 func (s *Store) DetourEntriesForInbound(id int64) ([]model.Inbound, error) {
-	return s.listInbounds(`WHERE id IN (SELECT entry_inbound_id FROM relays
-		WHERE enabled AND mode='server_detour' AND exit_inbound_id=?)`, id)
+	relays, err := s.activeRuntimeRelays()
+	if err != nil {
+		return nil, err
+	}
+	entryIDs := map[int64]bool{}
+	for _, r := range relays {
+		if slices.Contains(relayInboundExitIDs(r), id) {
+			entryIDs[r.EntryInboundID] = true
+		}
+	}
+	return s.inboundsByIDSet(entryIDs)
 }
 
 func (s *Store) DetourEntriesForNode(id int64) ([]model.Inbound, error) {
-	return s.listInbounds(`WHERE id IN (SELECT entry_inbound_id FROM relays
-		WHERE enabled AND mode='server_detour' AND exit_inbound_id IN
-		(SELECT id FROM inbounds WHERE node_id=?))`, id)
+	rows, err := s.Reader().Query(`SELECT id FROM inbounds WHERE node_id=?`, id)
+	if err != nil {
+		return nil, err
+	}
+	nodeInbounds := map[int64]bool{}
+	for rows.Next() {
+		var iid int64
+		if err := rows.Scan(&iid); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		nodeInbounds[iid] = true
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	if len(nodeInbounds) == 0 {
+		return []model.Inbound{}, nil
+	}
+	relays, err := s.activeRuntimeRelays()
+	if err != nil {
+		return nil, err
+	}
+	entryIDs := map[int64]bool{}
+	for _, r := range relays {
+		for _, exID := range relayInboundExitIDs(r) {
+			if nodeInbounds[exID] {
+				entryIDs[r.EntryInboundID] = true
+				break
+			}
+		}
+	}
+	return s.inboundsByIDSet(entryIDs)
 }
 
 func (s *Store) DetourExitsForEntry(id int64) ([]model.Inbound, error) {
-	return s.listInbounds(`WHERE id IN (SELECT exit_inbound_id FROM relays WHERE
-		enabled AND mode='server_detour' AND entry_inbound_id=?)`, id)
+	relays, err := s.listRelays(`WHERE enabled AND mode='server_detour' AND entry_inbound_id=?`, id)
+	if err != nil {
+		return nil, err
+	}
+	exitIDs := map[int64]bool{}
+	for _, r := range relays {
+		for _, exID := range relayInboundExitIDs(r) {
+			exitIDs[exID] = true
+		}
+	}
+	return s.inboundsByIDSet(exitIDs)
 }
 
 func (s *Store) DetourExitsForNode(id int64) ([]model.Inbound, error) {
-	return s.listInbounds(`WHERE id IN (SELECT exit_inbound_id FROM relays WHERE
-		enabled AND mode='server_detour' AND entry_inbound_id IN (SELECT id FROM inbounds WHERE node_id=?))`, id)
+	relays, err := s.listRelays(`WHERE enabled AND mode='server_detour' AND entry_inbound_id IN (SELECT id FROM inbounds WHERE node_id=?)`, id)
+	if err != nil {
+		return nil, err
+	}
+	exitIDs := map[int64]bool{}
+	for _, r := range relays {
+		for _, exID := range relayInboundExitIDs(r) {
+			exitIDs[exID] = true
+		}
+	}
+	return s.inboundsByIDSet(exitIDs)
 }
 
 func (s *Store) GetRelay(id int64) (model.Relay, error) {
-	return scanRelay(s.DB.QueryRow(`SELECT `+relayCols+` FROM relays WHERE id=?`, id))
+	return scanRelay(s.Reader().QueryRow(`SELECT `+relayCols+` FROM relays WHERE id=?`, id))
 }
 
 func (s *Store) CreateRelay(r model.Relay) (model.Relay, error) {

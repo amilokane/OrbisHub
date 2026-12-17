@@ -82,9 +82,6 @@ func (d Native) DownloadSpec(v, os, arch string) (string, error) {
 		}
 		if os == "darwin" {
 			os = "macos"
-			if arch == "arm64" {
-				a = "arm64-v8a"
-			}
 		}
 		asset = "Xray-" + os + "-" + a + ".zip"
 	}

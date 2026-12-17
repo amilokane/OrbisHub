@@ -18,7 +18,7 @@ test:
 	go test -v ./...
 
 lint:
-	gofmt -l cmd internal
+	test -z "$$(gofmt -l cmd internal deploy web/embed.go)"
 	go vet ./...
 
 clean:

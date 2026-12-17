@@ -171,6 +171,20 @@ func TestHeartbeatRetriesFailedRevocation(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			t.Fatalf("missing revocation push on attempt %d", attempt)
 		}
+		for until := time.Now().Add(2 * time.Second); ; {
+			var info model.Node
+			f.request("GET", fmt.Sprintf("/api/nodes/%d", node.ID), "", 200, &info)
+			status := info.SyncResults["xray"]
+			rejected := status.Error == "rejected" && status.RetryAt > status.AttemptedAt
+			recovered := status.Error == "" && status.RetryAt == 0
+			if status.AttemptedAt > 0 && !status.Pending && (attempt == 1 && rejected || attempt == 2 && recovered) {
+				break
+			}
+			if time.Now().After(until) {
+				t.Fatalf("unexpected sync result for attempt %d: %+v", attempt, status)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 		if attempt == 1 {
 			select {
 			case <-pushes:

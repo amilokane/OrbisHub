@@ -190,6 +190,23 @@ export function SvgStackedAreaChart<T>({
       : margin.left + (i / (data.length - 1)) * plotW;
   const yAt = (v: number) => margin.top + plotH - (v / yMax) * plotH;
 
+  const renderedStacks = useMemo(() => {
+    const n = data.length;
+    const xPos = (i: number) =>
+      n <= 1 ? margin.left + plotW / 2 : margin.left + (i / (n - 1)) * plotW;
+    const yPos = (v: number) => margin.top + plotH - (v / yMax) * plotH;
+    return stacks.map(({ series: s, base, top }) => {
+      const topPts = top.map((v, i) => ({ x: xPos(i), y: yPos(v) }));
+      const botPts = base.map((v, i) => ({ x: xPos(i), y: yPos(v) }));
+      return {
+        series: s,
+        areaD: n > 1 ? monotoneAreaPath(topPts, botPts) : "",
+        lineD: n > 1 ? monotoneLinePath(topPts) : "",
+        firstPt: topPts[0],
+      };
+    });
+  }, [stacks, data.length, margin.left, margin.top, plotW, plotH, yMax]);
+
   const xTickIndices = useMemo(() => {
     const n = data.length;
     if (n === 0) return [];
@@ -294,37 +311,25 @@ export function SvgStackedAreaChart<T>({
             {xLabel(data[idx])}
           </text>
         ))}
-        {stacks.map(({ series: s, base, top }) => {
-          const topPts = top.map((v, i) => ({ x: xAt(i), y: yAt(v) }));
-          const botPts = base.map((v, i) => ({ x: xAt(i), y: yAt(v) }));
-          return (
-            <g key={s.key}>
-              {data.length > 1 && (
-                <>
-                  <path
-                    d={monotoneAreaPath(topPts, botPts)}
-                    fill={`url(#${gradPrefix}-${s.key})`}
-                  />
-                  <path
-                    d={monotoneLinePath(topPts)}
-                    fill="none"
-                    stroke={s.color}
-                    strokeWidth={2}
-                    strokeLinejoin="round"
-                  />
-                </>
-              )}
-              {data.length === 1 && (
-                <circle
-                  cx={topPts[0].x}
-                  cy={topPts[0].y}
-                  r={3.5}
-                  fill={s.color}
+        {renderedStacks.map(({ series: s, areaD, lineD, firstPt }) => (
+          <g key={s.key}>
+            {data.length > 1 && (
+              <>
+                <path d={areaD} fill={`url(#${gradPrefix}-${s.key})`} />
+                <path
+                  d={lineD}
+                  fill="none"
+                  stroke={s.color}
+                  strokeWidth={2}
+                  strokeLinejoin="round"
                 />
-              )}
-            </g>
-          );
-        })}
+              </>
+            )}
+            {data.length === 1 && firstPt && (
+              <circle cx={firstPt.x} cy={firstPt.y} r={3.5} fill={s.color} />
+            )}
+          </g>
+        ))}
         {activeIdx !== null && (
           <g className="svgChartOverlay">
             <line
@@ -422,12 +427,13 @@ export function SvgDonutChart<T extends DonutSlice>({
 
   const arcs = useMemo(() => {
     if (total <= 0) return [];
-    const pad = slices.length > 1 ? 1.5 : 0;
+    const maxPad = slices.length > 1 ? 1.5 : 0;
     let cursor = -90;
     return slices.map((slice) => {
       const sweep = (Math.max(0, slice.value) / total) * 360;
+      const pad = Math.min(maxPad, sweep * 0.4);
       const start = cursor + pad / 2;
-      const end = cursor + Math.max(0.2, sweep - pad / 2);
+      const end = cursor + Math.max(pad / 2 + 0.2, sweep - pad / 2);
       cursor += sweep;
       return { slice, start, end, sweep };
     });
@@ -538,6 +544,56 @@ export function SvgTimeLineChart<T extends { ts: number }>({
       : margin.left + ((ts - minTs) / (maxTs - minTs)) * plotW;
   const yAt = (v: number) => margin.top + plotH - (v / yMax) * plotH;
 
+  const renderedSeries = useMemo(() => {
+    const xPos = (ts: number) =>
+      data.length <= 1
+        ? margin.left + plotW / 2
+        : margin.left + ((ts - minTs) / (maxTs - minTs)) * plotW;
+    const yPos = (v: number) => margin.top + plotH - (v / yMax) * plotH;
+    return series.map((s, si) => {
+      const segments: { d: string; single?: Point2D; pts: Point2D[] }[] = [];
+      let current: Point2D[] = [];
+      const flush = () => {
+        if (!current.length) return;
+        segments.push({
+          d:
+            current.length > 1
+              ? current
+                  .map(
+                    (pt, j) =>
+                      `${j === 0 ? "M" : "L"}${pt.x.toFixed(2)},${pt.y.toFixed(2)}`,
+                  )
+                  .join("")
+              : "",
+          single: current.length === 1 ? current[0] : undefined,
+          pts: current,
+        });
+        current = [];
+      };
+      for (const row of data) {
+        const v = valueAt(row, si);
+        if (v === null) {
+          flush();
+        } else {
+          current.push({ x: xPos(row.ts), y: yPos(v) });
+        }
+      }
+      flush();
+      return { series: s, segments, allPts: segments.flatMap((g) => g.pts) };
+    });
+  }, [
+    data,
+    series,
+    valueAt,
+    minTs,
+    maxTs,
+    margin.left,
+    margin.top,
+    plotW,
+    plotH,
+    yMax,
+  ]);
+
   const xTicks = useMemo(() => {
     const count = Math.max(2, Math.min(7, Math.floor(plotW / 84)));
     if (data.length <= 1) return data.length ? [data[0].ts] : [];
@@ -624,64 +680,41 @@ export function SvgTimeLineChart<T extends { ts: number }>({
               {xFormat(ts)}
             </text>
           ))}
-          {series.map((s, si) => {
-            const segments: Point2D[][] = [];
-            let current: Point2D[] = [];
-            for (const row of data) {
-              const v = valueAt(row, si);
-              if (v === null) {
-                if (current.length) {
-                  segments.push(current);
-                  current = [];
-                }
-              } else {
-                current.push({ x: xAt(row.ts), y: yAt(v) });
-              }
-            }
-            if (current.length) segments.push(current);
-            return (
-              <g key={s.key}>
-                {segments.map((seg, idx) =>
-                  seg.length > 1 ? (
-                    <path
-                      key={`${s.key}-${idx}`}
-                      d={seg
-                        .map(
-                          (pt, j) =>
-                            `${j === 0 ? "M" : "L"}${pt.x.toFixed(2)},${pt.y.toFixed(2)}`,
-                        )
-                        .join("")}
-                      fill="none"
-                      stroke={s.color}
-                      strokeWidth={2}
-                      strokeDasharray={s.dash}
-                      strokeLinejoin="round"
-                    />
-                  ) : (
-                    <circle
-                      key={`${s.key}-${idx}`}
-                      cx={seg[0].x}
-                      cy={seg[0].y}
-                      r={2.5}
-                      fill={s.color}
-                    />
-                  ),
-                )}
-                {showDots &&
-                  segments
-                    .flat()
-                    .map((pt, idx) => (
-                      <circle
-                        key={`${s.key}-d-${idx}`}
-                        cx={pt.x}
-                        cy={pt.y}
-                        r={2}
-                        fill={s.color}
-                      />
-                    ))}
-              </g>
-            );
-          })}
+          {renderedSeries.map(({ series: s, segments, allPts }) => (
+            <g key={s.key}>
+              {segments.map((seg, idx) =>
+                seg.d ? (
+                  <path
+                    key={`${s.key}-${idx}`}
+                    d={seg.d}
+                    fill="none"
+                    stroke={s.color}
+                    strokeWidth={2}
+                    strokeDasharray={s.dash}
+                    strokeLinejoin="round"
+                  />
+                ) : seg.single ? (
+                  <circle
+                    key={`${s.key}-${idx}`}
+                    cx={seg.single.x}
+                    cy={seg.single.y}
+                    r={2.5}
+                    fill={s.color}
+                  />
+                ) : null,
+              )}
+              {showDots &&
+                allPts.map((pt, idx) => (
+                  <circle
+                    key={`${s.key}-d-${idx}`}
+                    cx={pt.x}
+                    cy={pt.y}
+                    r={2}
+                    fill={s.color}
+                  />
+                ))}
+            </g>
+          ))}
           {activeIdx !== null && (
             <g className="svgChartOverlay">
               <line

@@ -28,36 +28,46 @@ var unlockProbeSlots = make(chan struct{}, 2)
 type unlockProbeEndpoints struct {
 	TraceV4           string
 	TraceV6           string
+	IPMetaPrimaryURL  string // %s replaced by IP (ipapi.is format)
 	IPMetaURL         string // %s replaced by IP (ipwho.is format)
 	IPMetaFallbackURL string // %s replaced by IP (ipapi.co format)
 	OpenAITrace       string
 	OpenAIAPI         string
+	OpenAIApp         string
 	ClaudeTrace       string
 	ClaudeHome        string
+	ClaudeAPI         string
 	GeminiHome        string
 	NetflixOrig       string
 	NetflixFull       string
 	DisneyHome        string
+	DisneyToken       string
 	YouTubePrem       string
 	TikTokHome        string
+	TikTokAPI         string
 }
 
 func defaultUnlockEndpoints() unlockProbeEndpoints {
 	return unlockProbeEndpoints{
 		TraceV4:           "https://1.1.1.1/cdn-cgi/trace",
 		TraceV6:           "https://[2606:4700:4700::1111]/cdn-cgi/trace",
+		IPMetaPrimaryURL:  "https://api.ipapi.is/?q=%s",
 		IPMetaURL:         "https://ipwho.is/%s",
 		IPMetaFallbackURL: "https://ipapi.co/%s/json/",
 		OpenAITrace:       "https://chatgpt.com/cdn-cgi/trace",
 		OpenAIAPI:         "https://api.openai.com/v1/models",
+		OpenAIApp:         "https://ios.chat.openai.com/public-api/mobile/server_status/v1",
 		ClaudeTrace:       "https://claude.ai/cdn-cgi/trace",
 		ClaudeHome:        "https://claude.ai/login",
+		ClaudeAPI:         "https://claude.ai/api/organizations",
 		GeminiHome:        "https://gemini.google.com/",
 		NetflixOrig:       "https://www.netflix.com/title/80018499",
 		NetflixFull:       "https://www.netflix.com/title/70143836",
 		DisneyHome:        "https://www.disneyplus.com/",
+		DisneyToken:       "https://disney.api.edge.bamgrid.com/token",
 		YouTubePrem:       "https://www.youtube.com/premium",
 		TikTokHome:        "https://www.tiktok.com/",
+		TikTokAPI:         "https://www.tiktok.com/api/v1/item_list/",
 	}
 }
 
@@ -78,15 +88,22 @@ func handleUnlockProbe(parent context.Context, raw json.RawMessage) p.ProbeUnloc
 	}
 }
 
-func dialSOCKS5(ctx context.Context, proxyAddr, user, pass, targetAddr string) (net.Conn, error) {
-	d := &net.Dialer{Timeout: 6 * time.Second}
+func dialSOCKS5(ctx context.Context, proxyAddr, user, pass, targetAddr string, timeout time.Duration) (net.Conn, error) {
+	if timeout <= 0 {
+		timeout = 6 * time.Second
+	}
+	d := &net.Dialer{Timeout: timeout}
 	conn, err := d.DialContext(ctx, "tcp", proxyAddr)
 	if err != nil {
 		return nil, err
 	}
-	if dl, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(dl)
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	deadline := time.Now().Add(timeout)
+	if dl, ok := ctx.Deadline(); ok && dl.Before(deadline) {
+		deadline = dl
 	}
+	_ = conn.SetDeadline(deadline)
 	// Greeting
 	methods := []byte{0x05, 0x01, 0x00}
 	if user != "" || pass != "" {
@@ -191,6 +208,10 @@ func dialSOCKS5(ctx context.Context, proxyAddr, user, pass, targetAddr string) (
 		conn.Close()
 		return nil, err
 	}
+	if ctx.Err() != nil {
+		conn.Close()
+		return nil, ctx.Err()
+	}
 	_ = conn.SetDeadline(time.Time{})
 	return conn, nil
 }
@@ -220,7 +241,7 @@ func makeProbeHTTPClient(proxyURL string, network string, timeout time.Duration,
 				pass, _ = u.User.Password()
 			}
 			tr.DialContext = func(ctx context.Context, _, addr string) (net.Conn, error) {
-				return dialSOCKS5(ctx, u.Host, user, pass, addr)
+				return dialSOCKS5(ctx, u.Host, user, pass, addr, timeout)
 			}
 		default:
 			return nil, fmt.Errorf("unsupported proxy scheme %q", u.Scheme)
@@ -263,33 +284,51 @@ func makeProbeHTTPClient(proxyURL string, network string, timeout time.Duration,
 	}, nil
 }
 
-func probeHTTPGetLimit(ctx context.Context, client *http.Client, target string, maxBytes int64) (int, http.Header, string, string, int64, error) {
-	if maxBytes <= 0 {
-		maxBytes = 128 << 10
-	}
+type probeResponse struct {
+	code     int
+	header   http.Header
+	finalURL string
+	hops     string
+	cookies  string
+	body     string
+	ms       int64
+	err      error
+}
+
+func probeRequest(ctx context.Context, client *http.Client, method, target string, maxBytes int64) probeResponse {
 	start := time.Now()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	req, err := http.NewRequestWithContext(ctx, method, target, nil)
 	if err != nil {
-		return 0, nil, "", "", 0, err
+		return probeResponse{err: err}
 	}
 	req.Header.Set("User-Agent", probeUA)
 	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
+	if method == http.MethodPost {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
 	resp, err := client.Do(req)
-	elapsed := time.Since(start).Milliseconds()
+	result := probeResponse{ms: time.Since(start).Milliseconds(), err: err}
 	if err != nil {
-		return 0, nil, "", "", elapsed, err
+		return result
 	}
 	defer resp.Body.Close()
-	finalURL := ""
+	result.code, result.header = resp.StatusCode, resp.Header
 	if resp.Request != nil && resp.Request.URL != nil {
-		finalURL = resp.Request.URL.String()
+		result.finalURL = resp.Request.URL.String()
+		// A region cookie or a denial redirect can precede the final landing page.
+		for prev := resp.Request.Response; prev != nil && prev.Request != nil; prev = prev.Request.Response {
+			result.hops += " " + prev.Header.Get("Location")
+			result.cookies += ";" + strings.Join(prev.Header.Values("Set-Cookie"), ";")
+		}
 	}
-	bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
-	return resp.StatusCode, resp.Header, finalURL, string(bodyBytes), elapsed, nil
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
+	result.body, result.err = string(body), err
+	return result
 }
 
 func probeHTTPGet(ctx context.Context, client *http.Client, target string) (int, http.Header, string, string, int64, error) {
-	return probeHTTPGetLimit(ctx, client, target, 128<<10)
+	r := probeRequest(ctx, client, http.MethodGet, target, 128<<10)
+	return r.code, r.header, r.finalURL, r.body, r.ms, r.err
 }
 
 func parseCFTrace(body string) map[string]string {
@@ -303,124 +342,168 @@ func parseCFTrace(body string) map[string]string {
 	return out
 }
 
-func classifyIPType(hosting bool, isp, org string) string {
-	lowOrg := strings.ToLower(isp + " " + org)
-	if hosting ||
-		strings.Contains(lowOrg, "cloud") || strings.Contains(lowOrg, "hosting") ||
-		strings.Contains(lowOrg, "datacenter") || strings.Contains(lowOrg, "amazon") ||
-		strings.Contains(lowOrg, "google") || strings.Contains(lowOrg, "digitalocean") ||
-		strings.Contains(lowOrg, "vultr") || strings.Contains(lowOrg, "linode") ||
-		strings.Contains(lowOrg, "ovh") || strings.Contains(lowOrg, "hetzner") ||
-		strings.Contains(lowOrg, "alibaba") || strings.Contains(lowOrg, "tencent") ||
-		strings.Contains(lowOrg, "oracle") || strings.Contains(lowOrg, "microsoft") {
+var (
+	reHostingOrg = regexp.MustCompile(`(?i)cloud|hosting|data[ -]?cent(?:er|re)|colocation|servers?|vps|\b(?:idc|networks?|global|labs)\b|` +
+		`amazon|google|digitalocean|vultr|linode|ovh|hetzner|alibaba|tencent|oracle|microsoft|netlab|\bdmit|racknerd|contabo|m247|` +
+		`leaseweb|xtom|misaka|choopa|akamai|equinix|zenlayer|g-?core|stark|datapacket|hosthatch|claw|bandwagon|it7|` +
+		`sharktech|psychz|cogent|hurricane electric|packethub`)
+	reAccessISP = regexp.MustCompile(`(?i)\b(?:kddi|comcast|verizon|at&t|t-mobile|charter communications|` +
+		`deutsche telekom|ntt east|ntt west|china telecom|china unicom|china mobile)\b`)
+)
+
+func classifyIPType(hosting bool, isp, org string, providerTypes ...string) string {
+	if hosting || reHostingOrg.MatchString(isp) || reHostingOrg.MatchString(org) {
 		return "hosting"
 	}
-	if strings.TrimSpace(isp) != "" || strings.TrimSpace(org) != "" {
-		return "isp"
+	result := "unknown"
+	for _, kind := range providerTypes {
+		switch strings.ToLower(strings.TrimSpace(kind)) {
+		case "hosting":
+			return "hosting"
+		case "isp":
+			result = "isp"
+		}
 	}
-	return "unknown"
+	return result
 }
 
-func fetchEgressIP(ctx context.Context, client *http.Client, traceURL, metaTmpl, fallbackTmpl string) *model.EgressIPInfo {
+func probeCountry(raw string) string {
+	cc := strings.ToUpper(strings.TrimSpace(raw))
+	if len(cc) != 2 || cc[0] < 'A' || cc[0] > 'Z' || cc[1] < 'A' || cc[1] > 'Z' || cc == "XX" || cc == "ZZ" {
+		return ""
+	}
+	return cc
+}
+
+func fetchEgressIP(ctx context.Context, client *http.Client, traceURL string, ep unlockProbeEndpoints) *model.EgressIPInfo {
 	code, _, _, body, _, err := probeHTTPGet(ctx, client, traceURL)
 	if err != nil || code != 200 {
 		return nil
 	}
 	kv := parseCFTrace(body)
-	ipStr := strings.TrimSpace(kv["ip"])
-	if _, err := netip.ParseAddr(ipStr); err != nil {
+	ip := strings.TrimSpace(kv["ip"])
+	addr, err := netip.ParseAddr(ip)
+	if err != nil || addr.Zone() != "" {
 		return nil
 	}
-	info := &model.EgressIPInfo{
-		IP:          ipStr,
-		CountryCode: strings.ToUpper(strings.TrimSpace(kv["loc"])),
-		IPType:      "unknown",
+	info := &model.EgressIPInfo{IP: ip, CountryCode: probeCountry(kv["loc"]), IPType: "unknown"}
+	lookup := func(tmpl string, dst any) bool {
+		if tmpl == "" {
+			return false
+		}
+		code, _, _, body, _, err := probeHTTPGet(ctx, client, fmt.Sprintf(tmpl, url.PathEscape(ip)))
+		return err == nil && code == 200 && json.Unmarshal([]byte(body), dst) == nil
 	}
-	enriched := false
-	if metaTmpl != "" {
-		metaURL := fmt.Sprintf(metaTmpl, url.PathEscape(ipStr))
-		mc, _, _, mbody, _, merr := probeHTTPGet(ctx, client, metaURL)
-		if merr == nil && mc == 200 {
-			var parsed struct {
-				Success     bool   `json:"success"`
-				Country     string `json:"country"`
-				CountryCode string `json:"country_code"`
-				Region      string `json:"region"`
-				City        string `json:"city"`
-				Type        string `json:"type"`
-				Connection  struct {
-					ASN int    `json:"asn"`
-					Org string `json:"org"`
-					ISP string `json:"isp"`
-				} `json:"connection"`
-				Security struct {
-					Hosting bool `json:"hosting"`
-					Proxy   bool `json:"proxy"`
-				} `json:"security"`
+	setLocation := func(country, cc, region, city string) {
+		info.Country, info.Region, info.City = country, region, city
+		if cc = probeCountry(cc); cc != "" {
+			info.CountryCode = cc
+		}
+	}
+	// A missing hosting flag isn't evidence of residential service. Even an
+	// explicit false only supports a known access ISP, not any named business.
+	classify := func(dc *bool, mobile, masked bool, types ...string) string {
+		if mobile || (dc != nil && !*dc && !masked && reAccessISP.MatchString(info.ISP+" "+info.Org)) {
+			types = append(types, "isp")
+		}
+		return classifyIPType(dc != nil && *dc, info.ISP, info.Org, types...)
+	}
+	var primary struct {
+		Error      json.RawMessage `json:"error"`
+		IP         string          `json:"ip"`
+		Datacenter *bool           `json:"is_datacenter"`
+		Mobile     bool            `json:"is_mobile"`
+		Proxy      bool            `json:"is_proxy"`
+		VPN        bool            `json:"is_vpn"`
+		ASN        struct {
+			ASN  int    `json:"asn"`
+			Org  string `json:"org"`
+			Type string `json:"type"`
+		} `json:"asn"`
+		Company struct {
+			Name string `json:"name"`
+			Type string `json:"type"`
+		} `json:"company"`
+		Location struct {
+			Country     string `json:"country"`
+			CountryCode string `json:"country_code"`
+			State       string `json:"state"`
+			City        string `json:"city"`
+		} `json:"location"`
+	}
+	if lookup(ep.IPMetaPrimaryURL, &primary) && (primary.Error == nil || string(primary.Error) == "false" || string(primary.Error) == "null") {
+		// Never enrich the trace with a provider's own default (requester) IP.
+		if reported, err := netip.ParseAddr(primary.IP); primary.IP == "" || (err == nil && reported == addr) {
+			info.ISP, info.Org = primary.Company.Name, primary.ASN.Org
+			if info.ISP == "" {
+				info.ISP = info.Org
 			}
-			if json.Unmarshal([]byte(mbody), &parsed) == nil && parsed.Success {
-				if parsed.Country != "" {
-					info.Country = parsed.Country
-				}
-				if parsed.CountryCode != "" {
-					info.CountryCode = strings.ToUpper(parsed.CountryCode)
-				}
-				info.Region = parsed.Region
-				info.City = parsed.City
-				if parsed.Connection.ASN > 0 {
-					info.ASN = fmt.Sprintf("AS%d", parsed.Connection.ASN)
-				}
-				info.ISP = parsed.Connection.ISP
-				info.Org = parsed.Connection.Org
-				info.IPType = classifyIPType(parsed.Security.Hosting, info.ISP, info.Org)
-				enriched = info.ASN != "" || info.ISP != "" || info.Country != ""
+			if primary.ASN.ASN > 0 {
+				info.ASN = fmt.Sprintf("AS%d", primary.ASN.ASN)
+			}
+			info.IPType = classify(primary.Datacenter, primary.Mobile, primary.Proxy || primary.VPN, primary.ASN.Type, primary.Company.Type)
+			loc := primary.Location
+			setLocation(loc.Country, loc.CountryCode, loc.State, loc.City)
+			if info.IPType != "unknown" || info.ASN != "" || info.ISP != "" {
+				return info
 			}
 		}
 	}
-	if !enriched && fallbackTmpl != "" {
-		fbURL := fmt.Sprintf(fallbackTmpl, url.PathEscape(ipStr))
-		fc, _, _, fbody, _, ferr := probeHTTPGet(ctx, client, fbURL)
-		if ferr == nil && fc == 200 {
-			var parsed struct {
-				Error       bool   `json:"error"`
-				CountryName string `json:"country_name"`
-				CountryCode string `json:"country_code"`
-				Region      string `json:"region"`
-				City        string `json:"city"`
-				ASN         string `json:"asn"`
-				Org         string `json:"org"`
-			}
-			if json.Unmarshal([]byte(fbody), &parsed) == nil && !parsed.Error {
-				if parsed.CountryName != "" {
-					info.Country = parsed.CountryName
-				}
-				if parsed.CountryCode != "" {
-					info.CountryCode = strings.ToUpper(parsed.CountryCode)
-				}
-				if parsed.Region != "" {
-					info.Region = parsed.Region
-				}
-				if parsed.City != "" {
-					info.City = parsed.City
-				}
-				if parsed.ASN != "" {
-					info.ASN = strings.ToUpper(strings.TrimSpace(parsed.ASN))
-				}
-				if parsed.Org != "" {
-					info.Org = parsed.Org
-					info.ISP = parsed.Org
-				}
-				info.IPType = classifyIPType(false, info.ISP, info.Org)
-			}
+	var who struct {
+		Success     bool   `json:"success"`
+		Country     string `json:"country"`
+		CountryCode string `json:"country_code"`
+		Region      string `json:"region"`
+		City        string `json:"city"`
+		Connection  struct {
+			ASN int    `json:"asn"`
+			Org string `json:"org"`
+			ISP string `json:"isp"`
+		} `json:"connection"`
+		Security struct {
+			Hosting *bool `json:"hosting"`
+		} `json:"security"`
+	}
+	if lookup(ep.IPMetaURL, &who) && who.Success {
+		setLocation(who.Country, who.CountryCode, who.Region, who.City)
+		if who.Connection.ASN > 0 {
+			info.ASN = fmt.Sprintf("AS%d", who.Connection.ASN)
 		}
+		info.ISP, info.Org = who.Connection.ISP, who.Connection.Org
+		info.IPType = classify(who.Security.Hosting, false, false)
+		if info.IPType != "unknown" || info.ASN != "" || info.ISP != "" || info.Org != "" {
+			return info
+		}
+	}
+	var fallback struct {
+		Error       bool   `json:"error"`
+		CountryName string `json:"country_name"`
+		CountryCode string `json:"country_code"`
+		Region      string `json:"region"`
+		City        string `json:"city"`
+		ASN         string `json:"asn"`
+		Org         string `json:"org"`
+	}
+	if lookup(ep.IPMetaFallbackURL, &fallback) && !fallback.Error {
+		setLocation(fallback.CountryName, fallback.CountryCode, fallback.Region, fallback.City)
+		info.ASN = strings.ToUpper(strings.TrimSpace(fallback.ASN))
+		info.ISP, info.Org = fallback.Org, fallback.Org
+		info.IPType = classifyIPType(false, info.ISP, info.Org)
 	}
 	return info
 }
 
 var (
-	reNetflixRegion = regexp.MustCompile(`(?i)netflix\.com/([a-z]{2})(?:-en)?/title`)
-	reYTGLLoc       = regexp.MustCompile(`"INNERTUBE_CONTEXT_GL":"([A-Z]{2})"`)
-	reTikTokRegion  = regexp.MustCompile(`"region":"([A-Z]{2})"`)
+	reNetflixRegion = regexp.MustCompile(`(?i)netflix\.com/([a-z]{2})(?:-[a-z]{2})?/title`)
+	reYTGLLoc       = regexp.MustCompile(`(?i)"INNERTUBE_CONTEXT_GL"\s*:\s*"([a-z]{2})"`)
+	reCountryCode   = regexp.MustCompile(`(?i)\b(?:country_?code|gl)["']?\s*[:=]\s*["']?([a-z]{2})\b`)
+	reGeminiBefore  = regexp.MustCompile(`(?i)["']([a-z]{2})["']\s*,\s*2\s*,\s*1\s*,\s*200\s*,`)
+	reGeminiAfter   = regexp.MustCompile(`(?i),\s*2\s*,\s*1\s*,\s*200\s*,\s*["']([a-z]{2})["']`)
+	reDisneyLocale  = regexp.MustCompile(`(?i)(?:^|/)[a-z]{2}-([a-z]{2})(?:/|$)`)
+	reDisneyBlocked = regexp.MustCompile(`(?i)\binSupportedLocation["']?\s*[:=]\s*["']?false\b`)
+	reDisneyAllowed = regexp.MustCompile(`(?i)\binSupportedLocation["']?\s*[:=]\s*["']?true\b`)
+	reTikTokRegion  = regexp.MustCompile(`(?i)\b(?:region|store-idc-country|store-country-code)["']?\s*[:=]\s*["']?([a-z]{2})\b`)
+	reTikTokVerify  = regexp.MustCompile(`(?i)\b(?:captcha|verify|verification required|security check)\b`)
 )
 
 var restrictedAICountries = map[string]bool{
@@ -452,8 +535,8 @@ func runUnlockProbeWithPolicy(parent context.Context, req p.ProbeUnlockPayload, 
 	v4Client := mainClient
 	var v6Client *http.Client
 	if proxyURL == "" {
-		v4Client, _ = makeProbeHTTPClient("", "tcp4", timeout, allowLocal)
-		if v4Client != nil {
+		if direct, err := makeProbeHTTPClient("", "tcp4", timeout, allowLocal); err == nil && direct != nil {
+			v4Client = direct
 			defer v4Client.CloseIdleConnections()
 		}
 		v6Client, _ = makeProbeHTTPClient("", "tcp6", timeout, allowLocal)
@@ -462,268 +545,346 @@ func runUnlockProbeWithPolicy(parent context.Context, req p.ProbeUnlockPayload, 
 		}
 	}
 
+	checkers := []func(context.Context, *http.Client, unlockProbeEndpoints) model.UnlockServiceResult{
+		probeOpenAI, probeClaude, probeGemini, probeNetflix, probeDisney, probeYouTube, probeTikTok,
+	}
 	out := model.NodeUnlockProbe{
 		CheckedAt: time.Now().Unix(),
 		Via:       via,
-		Services:  make([]model.UnlockServiceResult, 7),
+		Services:  make([]model.UnlockServiceResult, len(checkers)),
 	}
-
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		out.IPv4 = fetchEgressIP(ctx, v4Client, ep.TraceV4, ep.IPMetaURL, ep.IPMetaFallbackURL)
-	}()
+	wg.Go(func() {
+		out.IPv4 = fetchEgressIP(ctx, v4Client, ep.TraceV4, ep)
+	})
 	if v6Client != nil {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			out.IPv6 = fetchEgressIP(ctx, v6Client, ep.TraceV6, ep.IPMetaURL, ep.IPMetaFallbackURL)
-		}()
+		wg.Go(func() {
+			out.IPv6 = fetchEgressIP(ctx, v6Client, ep.TraceV6, ep)
+		})
 	}
-
-	checkers := []struct {
-		idx int
-		fn  func() model.UnlockServiceResult
-	}{
-		{0, func() model.UnlockServiceResult { return probeOpenAI(ctx, mainClient, ep) }},
-		{1, func() model.UnlockServiceResult { return probeClaude(ctx, mainClient, ep) }},
-		{2, func() model.UnlockServiceResult { return probeGemini(ctx, mainClient, ep) }},
-		{3, func() model.UnlockServiceResult { return probeNetflix(ctx, mainClient, ep) }},
-		{4, func() model.UnlockServiceResult { return probeDisney(ctx, mainClient, ep) }},
-		{5, func() model.UnlockServiceResult { return probeYouTube(ctx, mainClient, ep) }},
-		{6, func() model.UnlockServiceResult { return probeTikTok(ctx, mainClient, ep) }},
-	}
-	for _, c := range checkers {
-		wg.Add(1)
-		go func(idx int, fn func() model.UnlockServiceResult) {
-			defer wg.Done()
-			out.Services[idx] = fn()
-		}(c.idx, c.fn)
+	// Match direct services to the IPv4 exit; proxy probes keep the proxy's DNS and routing.
+	for i, check := range checkers {
+		wg.Go(func() {
+			out.Services[i] = check(ctx, v4Client, ep)
+		})
 	}
 	wg.Wait()
+
+	// Reuse the existing trace only after all writers finish. Never infer
+	// availability from the exit country or override a service-specific region.
+	if out.IPv4 != nil {
+		for i := range out.Services {
+			svc := &out.Services[i]
+			if svc.Status == "unlocked" && svc.Region == "" && (svc.Key == "gemini" || svc.Key == "tiktok") {
+				svc.Region = out.IPv4.CountryCode
+				checkUnlockRegion(svc)
+			}
+		}
+	}
 	return out, nil
+}
+
+func checkUnlockRegion(svc *model.UnlockServiceResult) {
+	blocked := restrictedAICountries[svc.Region]
+	if svc.Key == "tiktok" {
+		blocked = svc.Region == "CN" || svc.Region == "HK"
+	}
+	if blocked {
+		svc.Status, svc.Detail = "blocked", "unsupported region"
+	}
+}
+
+func probeContains(text string, markers ...string) bool {
+	for _, marker := range markers {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func (r probeResponse) redirect() string {
+	return strings.ToLower(r.finalURL + " " + r.header.Get("Location") + r.hops)
+}
+
+func (r probeResponse) challenged(low string) bool {
+	return strings.EqualFold(r.header.Get("Cf-Mitigated"), "challenge") ||
+		probeContains(low, "just a moment", "challenge-platform", "cf_chl", "cf-chl-")
+}
+
+func (r probeResponse) denied(low string) bool {
+	return r.code == http.StatusForbidden || r.code == http.StatusUnavailableForLegalReasons ||
+		probeContains(low, "access denied", "unsupported_country", "unsupported country", "country is not supported", "not available in your country", "not available in your region")
+}
+
+func (r probeResponse) failure(res model.UnlockServiceResult) model.UnlockServiceResult {
+	res.Status = "error"
+	if r.err != nil {
+		res.Detail = r.err.Error()
+	} else {
+		res.Detail = fmt.Sprintf("HTTP %d", r.code)
+	}
+	return res
+}
+
+func (r probeResponse) region(patterns ...*regexp.Regexp) string {
+	body := strings.ReplaceAll(r.body, `\"`, `"`)
+	for _, source := range []string{r.redirect(), strings.Join(r.header.Values("Set-Cookie"), ";") + r.cookies, body} {
+		for _, pattern := range patterns {
+			if m := pattern.FindStringSubmatch(source); len(m) == 2 {
+				if cc := probeCountry(m[1]); cc != "" {
+					return cc
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func probeOpenAI(ctx context.Context, client *http.Client, ep unlockProbeEndpoints) model.UnlockServiceResult {
 	res := model.UnlockServiceResult{Key: "openai", Name: "OpenAI / ChatGPT"}
-	traceCode, _, _, traceBody, _, _ := probeHTTPGet(ctx, client, ep.OpenAITrace)
-	if traceCode == 200 {
-		res.Region = strings.ToUpper(strings.TrimSpace(parseCFTrace(traceBody)["loc"]))
+	trace := probeRequest(ctx, client, http.MethodGet, ep.OpenAITrace, 16<<10)
+	if trace.code == 200 {
+		res.Region = probeCountry(parseCFTrace(trace.body)["loc"])
 	}
-	code, _, _, body, ms, err := probeHTTPGet(ctx, client, ep.OpenAIAPI)
-	res.LatencyMs = ms
-	if err != nil {
-		res.Status = "error"
-		res.Detail = err.Error()
+	api := probeRequest(ctx, client, http.MethodGet, ep.OpenAIAPI, 128<<10)
+	res.LatencyMs = api.ms
+	low := strings.ToLower(api.body)
+	if restrictedAICountries[res.Region] || api.denied(low) || api.challenged(low) {
+		res.Status, res.Detail = "blocked", "API blocked or unsupported region"
 		return res
 	}
-	low := strings.ToLower(body)
-	if strings.Contains(low, "unsupported_country") || restrictedAICountries[res.Region] {
-		res.Status = "blocked"
-		res.Detail = "unsupported region"
+	if api.err != nil || (api.code != 401 && api.code != 200) {
+		return api.failure(res)
+	}
+	// A missing-key response from /models alone says nothing about ChatGPT.
+	low = strings.ToLower(trace.body)
+	if trace.denied(low) || trace.challenged(low) {
+		res.Status, res.Detail = "blocked", "Web/App blocked (API only)"
 		return res
 	}
-	if code == 401 || code == 200 {
-		res.Status = "unlocked"
-		return res
+	if ep.OpenAIApp != "" {
+		app := probeRequest(ctx, client, http.MethodGet, ep.OpenAIApp, 128<<10)
+		low = strings.ToLower(app.body)
+		if app.denied(low) || app.challenged(low) || probeContains(low, "vpn detected", "using a vpn", "disable your vpn", "vpn_blocked") ||
+			probeContains(app.redirect(), "unsupported", "access-denied") {
+			res.Status, res.Detail = "blocked", "Web/App blocked (API only)"
+			return res
+		}
+		if app.err != nil || app.code != 200 {
+			res = app.failure(res)
+			res.Detail = "API only; app check failed: " + res.Detail
+			return res
+		}
 	}
-	if code == 403 {
-		res.Status = "blocked"
-		res.Detail = "HTTP 403"
-		return res
-	}
-	res.Status = "error"
-	res.Detail = fmt.Sprintf("HTTP %d", code)
+	res.Status = "unlocked"
 	return res
 }
 
 func probeClaude(ctx context.Context, client *http.Client, ep unlockProbeEndpoints) model.UnlockServiceResult {
 	res := model.UnlockServiceResult{Key: "claude", Name: "Claude"}
-	traceCode, _, _, traceBody, ms, err := probeHTTPGet(ctx, client, ep.ClaudeTrace)
-	res.LatencyMs = ms
-	if err != nil {
-		res.Status = "error"
-		res.Detail = err.Error()
-		return res
-	}
-	if traceCode == 200 {
-		res.Region = strings.ToUpper(strings.TrimSpace(parseCFTrace(traceBody)["loc"]))
+	trace := probeRequest(ctx, client, http.MethodGet, ep.ClaudeTrace, 16<<10)
+	if trace.code == 200 {
+		res.Region = probeCountry(parseCFTrace(trace.body)["loc"])
 	}
 	if restrictedAICountries[res.Region] {
-		res.Status = "blocked"
-		res.Detail = "unsupported region"
+		res.Status, res.Detail = "blocked", "unsupported region"
 		return res
 	}
-	code, hdr, finalURL, body, ms2, err := probeHTTPGet(ctx, client, ep.ClaudeHome)
-	if ms2 > 0 {
-		res.LatencyMs = ms2
-	}
-	if err != nil {
-		res.Status = "error"
-		res.Detail = err.Error()
+	home := probeRequest(ctx, client, http.MethodGet, ep.ClaudeHome, 128<<10)
+	res.LatencyMs = home.ms
+	low := strings.ToLower(home.body)
+	if probeContains(home.redirect(), "app-unavailable", "unsupported") ||
+		probeContains(low, "app-unavailable", "unsupported_country", "unavailable in", "not available in your", "access denied", "you have been blocked") {
+		res.Status, res.Detail = "blocked", "Web access denied or unavailable in region"
 		return res
 	}
-	loc := strings.ToLower(hdr.Get("Location"))
-	finalLow := strings.ToLower(finalURL)
-	bodyLow := strings.ToLower(body)
-	if strings.Contains(loc, "app-unavailable") || strings.Contains(finalLow, "app-unavailable") || strings.Contains(bodyLow, "app-unavailable-in-region") {
-		res.Status = "blocked"
-		res.Detail = "unavailable in region"
-		return res
-	}
-	if code == 200 || code == 302 || code == 307 || code == 403 {
-		// Cloudflare managed challenge on login still allows supported region unless blocked above.
-		if code == 403 && strings.Contains(bodyLow, "unavailable") {
-			res.Status = "blocked"
-			res.Detail = "HTTP 403"
+	if (home.code == 403 || home.code == 200) && home.challenged(low) {
+		if res.Region == "" || ep.ClaudeAPI == "" {
+			res.Status, res.Detail = "error", "Web challenge; API access unverified"
 			return res
 		}
-		res.Status = "unlocked"
+		api := probeRequest(ctx, client, http.MethodGet, ep.ClaudeAPI, 128<<10)
+		low = strings.ToLower(api.body)
+		if api.denied(low) || probeContains(api.redirect(), "app-unavailable", "unsupported") {
+			res.Status, res.Detail = "blocked", "API blocked after web challenge"
+			return res
+		}
+		// A second challenge or an HTML error page isn't an API auth response.
+		var auth struct {
+			Error   json.RawMessage `json:"error"`
+			Message string          `json:"message"`
+		}
+		if api.err == nil && (api.code == 400 || api.code == 401) && !api.challenged(low) &&
+			json.Unmarshal([]byte(api.body), &auth) == nil && ((auth.Error != nil && string(auth.Error) != "null") || auth.Message != "") {
+			res.Status, res.Detail = "unlocked", "API verified; web challenged"
+		} else {
+			res.Status, res.Detail = "error", "Web challenge; API access unverified"
+		}
 		return res
 	}
-	res.Status = "error"
-	res.Detail = fmt.Sprintf("HTTP %d", code)
+	if home.denied(low) {
+		res.Status, res.Detail = "blocked", fmt.Sprintf("Web access denied (HTTP %d)", home.code)
+		return res
+	}
+	if home.err != nil || home.code != 200 {
+		return home.failure(res)
+	}
+	res.Status = "unlocked"
 	return res
 }
 
 func probeGemini(ctx context.Context, client *http.Client, ep unlockProbeEndpoints) model.UnlockServiceResult {
 	res := model.UnlockServiceResult{Key: "gemini", Name: "Google Gemini"}
-	code, hdr, finalURL, body, ms, err := probeHTTPGet(ctx, client, ep.GeminiHome)
-	res.LatencyMs = ms
-	if err != nil {
-		res.Status = "error"
-		res.Detail = err.Error()
+	home := probeRequest(ctx, client, http.MethodGet, ep.GeminiHome, 512<<10)
+	res.LatencyMs = home.ms
+	res.Region = home.region(reCountryCode, reGeminiBefore, reGeminiAfter)
+	low := strings.ToLower(home.body)
+	if home.denied(low) || home.challenged(low) || probeContains(home.redirect(), "unsupported", "unavailable", "/sorry/") ||
+		probeContains(low, "gemini isn't currently supported", "gemini is not currently supported", "gemini isn’t currently supported", "gemini is not available") {
+		res.Status, res.Detail = "blocked", "access denied or unsupported region"
 		return res
 	}
-	low := strings.ToLower(body)
-	loc := strings.ToLower(hdr.Get("Location"))
-	finalLow := strings.ToLower(finalURL)
-	if strings.Contains(loc, "unsupported") || strings.Contains(finalLow, "unsupported") ||
-		strings.Contains(low, "gemini isn't currently supported") || strings.Contains(low, "not available in your country") {
-		res.Status = "blocked"
-		res.Detail = "unsupported region"
+	if home.err != nil || home.code != 200 {
+		return home.failure(res)
+	}
+	if res.Region == "" && !probeContains(low, "gemini", ",2,1,200,") {
+		res.Status, res.Detail = "error", "Gemini availability unconfirmed"
 		return res
 	}
-	if code == 200 || (code >= 300 && code < 400) {
-		res.Status = "unlocked"
-		return res
-	}
-	res.Status = "blocked"
-	res.Detail = fmt.Sprintf("HTTP %d", code)
+	res.Status = "unlocked"
+	checkUnlockRegion(&res)
 	return res
 }
 
 func probeNetflix(ctx context.Context, client *http.Client, ep unlockProbeEndpoints) model.UnlockServiceResult {
 	res := model.UnlockServiceResult{Key: "netflix", Name: "Netflix"}
-	fullCode, fullHdr, _, _, ms, err := probeHTTPGet(ctx, client, ep.NetflixFull)
-	res.LatencyMs = ms
-	if err != nil {
-		res.Status = "error"
-		res.Detail = err.Error()
-		return res
-	}
-	extractRegion := func(h http.Header) string {
-		if orig := h.Get("X-Originating-Url"); orig != "" {
-			if m := reNetflixRegion.FindStringSubmatch(orig); len(m) == 2 {
-				return strings.ToUpper(m[1])
-			}
-			return "US"
+	for i, target := range []string{ep.NetflixFull, ep.NetflixOrig} {
+		page := probeRequest(ctx, client, http.MethodGet, target, 128<<10)
+		res.LatencyMs = page.ms
+		if page.err != nil || page.code == 429 || page.code >= 500 {
+			return page.failure(res)
 		}
-		return ""
-	}
-	if fullCode == 200 {
+		low := strings.ToLower(page.body)
+		if page.denied(low) || page.challenged(low) || probeContains(page.redirect(), "/blocked", "/unavailable") {
+			res.Status, res.Detail = "blocked", "Title access denied"
+			return res
+		}
+		if page.code != 200 {
+			continue
+		}
+		orig := page.header.Get("X-Originating-Url")
+		if m := reNetflixRegion.FindStringSubmatch(orig + " " + page.finalURL); len(m) == 2 {
+			res.Region = probeCountry(m[1])
+		} else if strings.Contains(strings.ToLower(orig), "netflix.com/title/") {
+			res.Region = "US"
+		}
 		res.Status = "unlocked"
-		res.Region = extractRegion(fullHdr)
+		if i == 1 {
+			res.Status, res.Detail = "originals", "Originals only"
+		}
 		return res
 	}
-	origCode, origHdr, _, _, _, origErr := probeHTTPGet(ctx, client, ep.NetflixOrig)
-	if origErr == nil && origCode == 200 {
-		res.Status = "originals"
-		res.Region = extractRegion(origHdr)
-		res.Detail = "Originals only"
-		return res
-	}
-	res.Status = "blocked"
-	res.Detail = fmt.Sprintf("HTTP %d", fullCode)
+	res.Status, res.Detail = "blocked", "Neither title available"
 	return res
+}
+
+func disneyLocationDenied(page probeResponse) bool {
+	low := strings.ToLower(page.body)
+	return page.denied(low) || page.challenged(low) || probeContains(page.redirect(), "unavailable", "unsupported") ||
+		probeContains(low, "location_unsupported", "unsupported_location", "location_not_supported", "location_not_allowed", "geo_blocked", "is not available in your location") ||
+		reDisneyBlocked.MatchString(strings.ReplaceAll(page.body, `\"`, `"`))
 }
 
 func probeDisney(ctx context.Context, client *http.Client, ep unlockProbeEndpoints) model.UnlockServiceResult {
 	res := model.UnlockServiceResult{Key: "disney", Name: "Disney+"}
-	code, hdr, finalURL, body, ms, err := probeHTTPGet(ctx, client, ep.DisneyHome)
-	res.LatencyMs = ms
-	if err != nil {
-		res.Status = "error"
-		res.Detail = err.Error()
+	home := probeRequest(ctx, client, http.MethodGet, ep.DisneyHome, 512<<10)
+	res.LatencyMs = home.ms
+	if u, err := url.Parse(home.finalURL); err == nil {
+		if m := reDisneyLocale.FindStringSubmatch(u.Path); len(m) == 2 {
+			res.Region = probeCountry(m[1])
+		}
+	}
+	if disneyLocationDenied(home) {
+		res.Status, res.Detail = "blocked", "Disney+ unavailable in region"
 		return res
 	}
-	loc := strings.ToLower(hdr.Get("Location"))
-	finalLow := strings.ToLower(finalURL)
-	low := strings.ToLower(body)
-	if strings.Contains(loc, "unavailable") || strings.Contains(finalLow, "unavailable") ||
-		strings.Contains(low, "not available in your region") || code == 403 || code == 451 {
-		res.Status = "blocked"
-		res.Detail = fmt.Sprintf("HTTP %d", code)
-		return res
+	if home.err != nil || home.code != 200 {
+		return home.failure(res)
 	}
-	if code == 200 || (code >= 300 && code < 400) {
+	// Marketing pages and ordinary unauthenticated token errors are not
+	// evidence of playback support. Require a positive location signal.
+	if reDisneyAllowed.MatchString(strings.ReplaceAll(home.body, `\"`, `"`)) {
 		res.Status = "unlocked"
 		return res
 	}
-	res.Status = "error"
-	res.Detail = fmt.Sprintf("HTTP %d", code)
+	if ep.DisneyToken != "" {
+		token := probeRequest(ctx, client, http.MethodPost, ep.DisneyToken, 128<<10)
+		if cc := token.region(reCountryCode); cc != "" {
+			res.Region = cc
+		}
+		if disneyLocationDenied(token) {
+			res.Status, res.Detail = "blocked", "BAMGrid location denied"
+			return res
+		}
+		if token.err != nil || token.code >= 500 || token.code == 429 {
+			return token.failure(res)
+		}
+		if token.code == 200 && reDisneyAllowed.MatchString(strings.ReplaceAll(token.body, `\"`, `"`)) {
+			res.Status = "unlocked"
+			return res
+		}
+	}
+	res.Status, res.Detail = "error", "Disney+ location unconfirmed"
 	return res
 }
 
 func probeYouTube(ctx context.Context, client *http.Client, ep unlockProbeEndpoints) model.UnlockServiceResult {
 	res := model.UnlockServiceResult{Key: "youtube", Name: "YouTube Premium"}
-	code, _, _, body, ms, err := probeHTTPGetLimit(ctx, client, ep.YouTubePrem, 512<<10)
-	res.LatencyMs = ms
-	if err != nil {
-		res.Status = "error"
-		res.Detail = err.Error()
+	page := probeRequest(ctx, client, http.MethodGet, ep.YouTubePrem, 512<<10)
+	res.LatencyMs = page.ms
+	if m := reYTGLLoc.FindStringSubmatch(page.body); len(m) == 2 {
+		res.Region = probeCountry(m[1])
+	}
+	low := strings.ToLower(page.body)
+	if res.Region == "CN" || page.denied(low) || page.challenged(low) || strings.Contains(page.redirect(), "/sorry/") {
+		res.Status, res.Detail = "blocked", "Premium unavailable or access denied"
 		return res
 	}
-	if m := reYTGLLoc.FindStringSubmatch(body); len(m) == 2 {
-		res.Region = m[1]
+	if page.err != nil || page.code != 200 {
+		return page.failure(res)
 	}
-	if res.Region == "CN" || strings.Contains(strings.ToLower(body), "premium is not available in your country") {
-		res.Status = "blocked"
-		res.Detail = "unavailable / CN"
+	if res.Region == "" && !strings.Contains(low, "youtube premium") {
+		res.Status, res.Detail = "error", "Premium availability unconfirmed"
 		return res
 	}
-	if code == 200 {
-		res.Status = "unlocked"
-		return res
-	}
-	res.Status = "error"
-	res.Detail = fmt.Sprintf("HTTP %d", code)
+	res.Status = "unlocked"
 	return res
 }
 
 func probeTikTok(ctx context.Context, client *http.Client, ep unlockProbeEndpoints) model.UnlockServiceResult {
 	res := model.UnlockServiceResult{Key: "tiktok", Name: "TikTok"}
-	code, _, _, body, ms, err := probeHTTPGet(ctx, client, ep.TikTokHome)
-	res.LatencyMs = ms
-	if err != nil {
-		res.Status = "error"
-		res.Detail = err.Error()
-		return res
+	for i, target := range []string{ep.TikTokHome, ep.TikTokAPI} {
+		if target == "" {
+			continue
+		}
+		page := probeRequest(ctx, client, http.MethodGet, target, 512<<10)
+		res.LatencyMs = page.ms
+		res.Region = page.region(reTikTokRegion, reCountryCode)
+		low := strings.ToLower(page.body)
+		if page.denied(low) || page.challenged(low) || reTikTokVerify.MatchString(page.redirect()) || reTikTokVerify.MatchString(low) {
+			res.Status, res.Detail = "blocked", "TikTok access denied or verification required"
+			return res
+		}
+		if page.err != nil || page.code != 200 {
+			return page.failure(res)
+		}
+		if res.Region != "" || (i == 1 && json.Valid([]byte(page.body)) && probeContains(low, `"item_list"`, `"itemlist"`)) {
+			res.Status = "unlocked"
+			checkUnlockRegion(&res)
+			return res
+		}
 	}
-	if m := reTikTokRegion.FindStringSubmatch(body); len(m) == 2 {
-		res.Region = m[1]
-	}
-	if code == 403 || code == 451 || res.Region == "CN" || res.Region == "HK" {
-		res.Status = "blocked"
-		res.Detail = fmt.Sprintf("HTTP %d", code)
-		return res
-	}
-	if code == 200 || (code >= 300 && code < 400) {
-		res.Status = "unlocked"
-		return res
-	}
-	res.Status = "error"
-	res.Detail = fmt.Sprintf("HTTP %d", code)
+	res.Status, res.Detail = "error", "TikTok availability unconfirmed"
 	return res
 }

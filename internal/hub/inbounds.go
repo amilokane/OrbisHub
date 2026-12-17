@@ -169,10 +169,49 @@ func overlap(a, b string) bool {
 	x, y := net.ParseIP(a), net.ParseIP(b)
 	return x.Equal(y) || x.IsUnspecified() && (x.To4() == nil || y.To4() != nil) || y.IsUnspecified() && (y.To4() == nil || x.To4() != nil)
 }
+func (s *Server) portForwardPortsByNode(nodeID int64) (map[int]bool, error) {
+	ports := make(map[int]bool)
+	for _, kind := range []string{spec.TypeSingbox, spec.TypeXray} {
+		relays, err := s.store.ListNodePortForwards(nodeID, kind)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range relays {
+			if r.Enabled && r.ListenPort >= 1 && r.ListenPort <= 65535 {
+				ports[r.ListenPort] = true
+			}
+		}
+	}
+	return ports, nil
+}
+
 func (s *Server) inbounds(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	var patchEnabled *bool
+	var rawInbound model.Inbound
+	if r.Method == http.MethodPatch {
+		var patch struct {
+			Enabled *bool `json:"enabled"`
+		}
+		if !body(w, r, &patch) {
+			return
+		}
+		if patch.Enabled == nil {
+			fail(w, 400, "enabled is required")
+			return
+		}
+		patchEnabled = patch.Enabled
+	} else if r.Method == http.MethodPost || r.Method == http.MethodPut {
+		rawInbound = model.Inbound{Enabled: true, Listen: "0.0.0.0", ConfigJSON: "{}"}
+		if !body(w, r, &rawInbound) {
+			return
+		}
+	}
 	s.inboundMu.Lock()
 	defer s.inboundMu.Unlock()
+	if r.Method != http.MethodGet && !s.requestEpochCurrent(w, r) {
+		return
+	}
 	n := id
 	var old model.Inbound
 	var e error
@@ -223,22 +262,10 @@ func (s *Server) inbounds(w http.ResponseWriter, r *http.Request) {
 		result(w, rows, e)
 		return
 	}
-	v := model.Inbound{Enabled: true, Listen: "0.0.0.0", ConfigJSON: "{}"}
+	v := rawInbound
 	if r.Method == http.MethodPatch {
-		var patch struct {
-			Enabled *bool `json:"enabled"`
-		}
-		if !body(w, r, &patch) {
-			return
-		}
-		if patch.Enabled == nil {
-			fail(w, 400, "enabled is required")
-			return
-		}
 		v = old
-		v.Enabled = *patch.Enabled
-	} else if !body(w, r, &v) {
-		return
+		v.Enabled = *patchEnabled
 	}
 	if r.Method == http.MethodPut && !v.UpdatedAt.IsZero() && !v.UpdatedAt.Equal(old.UpdatedAt) {
 		fail(w, http.StatusConflict, "inbound changed since it was opened; reload before saving")
@@ -268,6 +295,36 @@ func (s *Server) inbounds(w http.ResponseWriter, r *http.Request) {
 	if v.CertID != nil {
 		if _, e = s.store.GetCertificate(*v.CertID); e != nil {
 			result(w, nil, e)
+			return
+		}
+	}
+	if v.Enabled && old.ID != 0 && !old.Enabled {
+		pending, err := s.store.EntryPortForwards(v.ID)
+		if err != nil {
+			result(w, nil, err)
+			return
+		}
+		reserved := map[int]bool{v.Port: true}
+		for _, relay := range pending {
+			if reserved[relay.ListenPort] {
+				fail(w, 409, "forward conflicts with another port on this entry")
+				return
+			}
+			reserved[relay.ListenPort] = true
+			if _, err := s.validateRelay(relay); err != nil {
+				fail(w, 409, err.Error())
+				return
+			}
+		}
+	}
+	if v.Enabled {
+		ports, err := s.portForwardPortsByNode(n)
+		if err != nil {
+			result(w, nil, err)
+			return
+		}
+		if ports[v.Port] {
+			fail(w, 409, "listen port conflicts with an enabled port_forward relay")
 			return
 		}
 	}
@@ -307,25 +364,47 @@ func (s *Server) inbounds(w http.ResponseWriter, r *http.Request) {
 	}
 	reply(w, status, v)
 }
-func (s *Server) desired(id int64, t string) (v p.PushKernelConfigPayload, e error) {
+
+type nodeRenderInputs struct {
+	node     model.Node
+	inbounds []model.Inbound
+	users    map[int64][]model.User
+}
+
+func (s *Server) desired(id int64, t string) (p.PushKernelConfigPayload, error) {
+	return s.renderDesired(id, t, &nodeRenderInputs{})
+}
+
+func (s *Server) renderDesired(id int64, t string, inputs *nodeRenderInputs) (v p.PushKernelConfigPayload, e error) {
 	a, ok := kernel.Default.Get(t)
 	if !ok {
 		return v, errors.New("unknown kernel")
 	}
-	n, e := s.store.GetNode(id)
-	if e != nil {
-		return v, e
+	if inputs.node.ID == 0 {
+		n, err := s.store.GetNode(id)
+		if err != nil {
+			return v, err
+		}
+		ins, err := s.store.ListInboundsByNode(id)
+		if err != nil {
+			return v, err
+		}
+		if !nodeAvailable(n, time.Now()) {
+			ins = nil
+		}
+		authorized, err := s.store.AuthorizedUsers(n, ins)
+		if err != nil {
+			return v, err
+		}
+		*inputs = nodeRenderInputs{node: n, inbounds: ins, users: authorized}
 	}
-	ins, e := s.store.ListInboundsByNode(id)
-	if e != nil {
-		return v, e
-	}
-	if !nodeAvailable(n, time.Now()) {
-		ins = nil
-	}
-	us, e := s.store.AuthorizedUsers(n, ins)
-	if e != nil {
-		return v, e
+	n, ins := inputs.node, inputs.inbounds
+	// A relay identity belongs only to this kernel's rendering, never the shared snapshot.
+	us := make(map[int64][]model.User)
+	for _, in := range ins {
+		if in.KernelType == t {
+			us[in.ID] = slices.Clip(inputs.users[in.ID])
+		}
 	}
 	render := kernel.RenderContext{Node: n, Inbounds: ins, Users: us}
 	if n.Routing != nil && (n.Routing.BlockCNInbound || n.Routing.RelayWhitelistOnly) {
@@ -339,23 +418,41 @@ func (s *Server) desired(id int64, t string) (v p.PushKernelConfigPayload, e err
 		if err != nil {
 			return v, err
 		}
+		inboundByID := make(map[int64]model.Inbound, len(ins))
+		for _, in := range ins {
+			if in.Enabled && in.KernelType == t {
+				inboundByID[in.ID] = in
+			}
+		}
 		for _, relay := range incoming {
-			exit := *relay.ExitInboundID
-			if len(us[exit]) == 0 {
-				// Adding a service identity must preserve the inbound's standalone
-				// default credential when no personal accounts have been granted.
-				for _, in := range ins {
-					if in.ID == exit && in.Protocol != "shadowsocks" {
+			var exitIDs []int64
+			if relay.ExitType == "inbound" && relay.ExitInboundID != nil {
+				if _, ok := inboundByID[*relay.ExitInboundID]; ok {
+					exitIDs = append(exitIDs, *relay.ExitInboundID)
+				}
+			}
+			for _, b := range relay.BackupExits {
+				if b.ExitType == "inbound" && b.ExitInboundID != nil {
+					if _, ok := inboundByID[*b.ExitInboundID]; ok && !slices.Contains(exitIDs, *b.ExitInboundID) {
+						exitIDs = append(exitIDs, *b.ExitInboundID)
+					}
+				}
+			}
+			for _, exit := range exitIDs {
+				if len(us[exit]) == 0 {
+					// Adding a service identity must preserve the inbound's standalone
+					// default credential when no personal accounts have been granted.
+					in := inboundByID[exit]
+					if in.Protocol != "shadowsocks" {
 						var cfg spec.InboundConfig
 						if err := json.Unmarshal([]byte(in.ConfigJSON), &cfg); err != nil {
 							return v, err
 						}
 						us[exit] = spec.Credentials(render, in, cfg)
-						break
 					}
 				}
+				us[exit] = append(us[exit], s.relayUserForExit(relay, exit))
 			}
-			us[exit] = append(us[exit], s.relayUser(relay))
 		}
 		render.Relays, e = s.relayOutbounds(id, t)
 		if e != nil {
@@ -415,13 +512,14 @@ func (s *Server) desired(id int64, t string) (v p.PushKernelConfigPayload, e err
 	return v, nil
 }
 func (s *Server) SyncNodeKernelConfig(ctx context.Context, id int64, t string) (string, error) {
-	return s.syncKernel(ctx, id, t, s.WS.currentPeer(id), false)
-}
-
-func (s *Server) syncKernel(ctx context.Context, id int64, t string, session *peer, compare bool) (hash string, err error) {
 	lock := &s.syncLocks[uint64(id)%32]
 	lock.Lock()
 	defer lock.Unlock()
+	return s.syncKernelLocked(ctx, id, t, s.WS.currentPeer(id), false, &nodeRenderInputs{})
+}
+
+// Callers hold the node's sync lock across all renders sharing inputs.
+func (s *Server) syncKernelLocked(ctx context.Context, id int64, t string, session *peer, compare bool, inputs *nodeRenderInputs) (hash string, err error) {
 	epoch := s.restoreEpoch.Load()
 	m := s.WS
 	m.mu.Lock()
@@ -438,11 +536,14 @@ func (s *Server) syncKernel(ctx context.Context, id int64, t string, session *pe
 		return "", nil
 	}
 	state.syncing = true
+	state.result = model.SyncResult{AttemptedAt: time.Now().Unix(), Pending: true}
+	failure := "render"
 	session.configs[t] = state
 	m.mu.Unlock()
 	defer func() {
 		m.mu.Lock()
 		state.syncing = false
+		state.result.Pending = false
 		state.retryAfter = time.Now().Add(configRetryInterval)
 		state.sizeError = ""
 		if errors.Is(err, errConfigMessageSize) {
@@ -455,13 +556,21 @@ func (s *Server) syncKernel(ctx context.Context, id int64, t string, session *pe
 			// An empty expected hash also marks render/send failures for retry,
 			// even if the Agent omitted kernel telemetry on its heartbeat.
 			state.hash = ""
+			state.result.Error = failure
+			if errors.Is(err, context.DeadlineExceeded) {
+				state.result.Error = "timeout"
+			}
+			if errors.Is(err, errConfigMessageSize) {
+				state.result.Error = "size"
+			}
+			state.result.RetryAt = state.retryAfter.Unix()
 		} else {
 			state.hash = hash
 		}
 		session.configs[t] = state
 		m.mu.Unlock()
 	}()
-	v, e := s.desired(id, t)
+	v, e := s.renderDesired(id, t, inputs)
 	if e != nil {
 		return "", e
 	}
@@ -473,18 +582,20 @@ func (s *Server) syncKernel(ctx context.Context, id int64, t string, session *pe
 			return v.ConfigHash, nil
 		}
 	}
+	failure = "delivery"
 	env, e := s.WS.sendToPeer(ctx, session, p.PushKernelConfig, v)
 	if e != nil {
 		return "", e
 	}
+	failure = "ack"
 	var ack p.ConfigAckPayload
 	if env.Type != p.ConfigAck || json.Unmarshal(env.Payload, &ack) != nil {
 		return "", errors.New("invalid config ACK")
 	}
 	s.gate.Lock()
 	defer s.gate.Unlock()
-	if s.restoreEpoch.Load() != epoch {
-		return "", errors.New("database restored during kernel sync")
+	if s.restoreEpoch.Load() != epoch || m.currentPeer(id) != session {
+		return "", errors.New("node session changed during kernel sync")
 	}
 	ks, e := s.store.ListKernels(id)
 	if e != nil {
@@ -498,6 +609,7 @@ func (s *Server) syncKernel(ctx context.Context, id int64, t string, session *pe
 		}
 	}
 	if !ack.OK {
+		failure = "rejected"
 		e = fmt.Errorf("apply failed: %s", ack.Error)
 	} else if ack.ConfigHash != v.ConfigHash {
 		e = errors.New("config hash mismatch")
@@ -505,6 +617,9 @@ func (s *Server) syncKernel(ctx context.Context, id int64, t string, session *pe
 		k.ConfigHash = ack.ConfigHash
 	}
 	k.LastError = ""
+	if e == nil {
+		failure = "persist"
+	}
 	if e != nil {
 		k.LastError = e.Error()
 	}
@@ -652,7 +767,7 @@ func (s *Server) kernelAction(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if ack.OK {
-				go s.backgroundSync(id, t)
+				s.goBackground(func() { s.backgroundSync(id, t) })
 			}
 		}
 	}

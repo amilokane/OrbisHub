@@ -13,6 +13,7 @@ import {
   Input,
   Label,
   Skeleton,
+  Switch,
 } from "../../components/ui";
 import { PolicyFields, policyDraft } from "./UserForm";
 import { invalidateUserData } from "./userOperations";
@@ -140,10 +141,15 @@ export function PolicyGroupsTab() {
   const [editing, setEditing] = useState<PolicyGroup | "new" | null>(null);
   const [deleting, setDeleting] = useState<PolicyGroup | null>(null);
 
+  const [applying, setApplying] = useState<PolicyGroup | null>(null);
+  const [includeQuota, setIncludeQuota] = useState(false);
   const applyAll = useMutation({
     mutationFn: (id: number) =>
-      api<{ updated: number }>(`policy-groups/${id}/apply`, "POST"),
+      api<{ updated: number }>(`policy-groups/${id}/apply`, "POST", {
+        include_quota: includeQuota,
+      }),
     onSuccess: async (res) => {
+      setApplying(null);
       await Promise.all([
         invalidateUserData(),
         client.invalidateQueries({ queryKey: ["policy-groups"] }),
@@ -228,7 +234,10 @@ export function PolicyGroupsTab() {
                 <Button
                   className="subtle sm"
                   disabled={applyAll.isPending || !(pg.user_count ?? 0)}
-                  onClick={() => applyAll.mutate(pg.id)}
+                  onClick={() => {
+                    setIncludeQuota(false);
+                    setApplying(pg);
+                  }}
                 >
                   <RefreshCw size={13} aria-hidden="true" />
                   {t("policyGroups.syncMembers")}
@@ -252,6 +261,33 @@ export function PolicyGroupsTab() {
           group={editing === "new" ? undefined : editing}
           onClose={() => setEditing(null)}
         />
+      )}
+      {applying && (
+        <ConfirmDialog
+          title={t("policyGroups.syncMembers")}
+          message={t("policyGroups.confirmSync", {
+            name: applying.name,
+            count: applying.user_count ?? 0,
+          })}
+          confirmLabel={t("policyGroups.syncMembers")}
+          busy={applyAll.isPending}
+          onClose={() => setApplying(null)}
+          onConfirm={() => applyAll.mutate(applying.id)}
+        >
+          <Label className="row wrap">
+            <Switch
+              disabled={applyAll.isPending}
+              checked={includeQuota}
+              onChange={(e) => setIncludeQuota(e.target.checked)}
+            />
+            {t("policyGroups.includeQuota", {
+              quota: applying.traffic_limit
+                ? bytes(applying.traffic_limit)
+                : t("unlimited"),
+              day: applying.reset_day || t("disabled"),
+            })}
+          </Label>
+        </ConfirmDialog>
       )}
       {deleting && (
         <ConfirmDialog

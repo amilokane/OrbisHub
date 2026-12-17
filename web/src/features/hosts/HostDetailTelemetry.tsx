@@ -1,292 +1,200 @@
-import { Activity, ArrowDown, ArrowUp, Terminal } from "lucide-react";
+import type { TFunction } from "i18next";
+import {
+  Activity,
+  ArrowDown,
+  ArrowUp,
+  CalendarClock,
+  ChartPie,
+  Cpu,
+  Network,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { type Node, bytes } from "../../api";
-import { SectionCard, TrafficBar } from "../../components/common";
-import { Badge, Button } from "../../components/ui";
+import { TrafficBar } from "../../components/common";
+import { Badge, Card } from "../../components/ui";
 import { relativeTime } from "../../relativeTime";
 import { formatRate } from "../dashboard/OverviewStats";
+import { HostLoad } from "./HostSummary";
 
-function expirySummary(expires: Node["expire_at"]) {
+export function expirySummary(expires: Node["expire_at"]) {
   const stamp = Date.parse(expires ?? "");
   if (!Number.isFinite(stamp)) return null;
   const remaining = stamp - Date.now();
-  const days = Math.ceil(Math.abs(remaining) / 86_400_000);
-  const tone: "danger" | "warning" | undefined =
-    remaining <= 0 ? "danger" : days <= 14 ? "warning" : undefined;
-  return { stamp, remaining, days, tone };
+  const days = Math.ceil(remaining / 86_400_000);
+  const tone = remaining <= 0 ? "danger" : days <= 14 ? "warning" : undefined;
+  return { date: new Date(stamp), days, tone };
 }
 
-export function HostKpiRow({
-  node,
-  onDeploy,
-}: {
-  node: Node;
-  onDeploy: () => void;
-}) {
+export function HostLastSeen({ node }: { node: Node }) {
   const { t, i18n } = useTranslation();
-  const used = node.traffic_used ?? 0;
-  const limit = node.traffic_limit ?? 0;
-  const trafficRatio = limit > 0 ? used / limit : 0;
-  const trafficDanger = limit > 0 && trafficRatio > 0.9;
-  const cpuPct =
-    node.online && Number.isFinite(node.cpu_percent)
-      ? Math.round(node.cpu_percent)
-      : null;
-  const memPct =
-    node.online && node.mem_total > 0
-      ? Math.round((node.mem_used / node.mem_total) * 100)
-      : null;
-  const exp = expirySummary(node.expire_at);
-  const lastSeenTs = Date.parse(node.last_seen_at ?? "");
-
-  const quotaAndExpiry = (
-    <>
-      <div className="detailKpiItem">
-        <span className="detailKpiLabel">
-          {t("hostDetail.overview.traffic")}
-        </span>
-        <strong className={`detailKpiValue${trafficDanger ? " isDanger" : ""}`}>
-          {bytes(used)}
-          {limit > 0 ? ` / ${bytes(limit)}` : ` · ${t("unlimited")}`}
-        </strong>
-      </div>
-      <div className="detailKpiItem">
-        <span className="detailKpiLabel">
-          {t("hostDetail.overview.expires")}
-        </span>
-        <strong
-          className={`detailKpiValue${
-            exp?.tone === "danger"
-              ? " isDanger"
-              : exp?.tone === "warning"
-                ? " isWarning"
-                : ""
-          }`}
-          title={
-            exp
-              ? new Date(exp.stamp).toLocaleDateString(i18n.language)
-              : undefined
-          }
-        >
-          {!exp
-            ? t("hostDetail.overview.neverShort")
-            : exp.remaining <= 0
-              ? t("hostDetail.overview.expiredShort")
-              : t("hostDetail.overview.remainingShort", { days: exp.days })}
-        </strong>
-      </div>
-    </>
+  const stamp = Date.parse(node.last_seen_at ?? "");
+  if (!Number.isFinite(stamp)) return <small>{t("hostsUI.neverConnected")}</small>;
+  const date = new Date(stamp);
+  return (
+    <time dateTime={date.toISOString()} title={date.toLocaleString(i18n.language)}>
+      {t("hostDetail.overview.lastSeen", "最后在线 {{time}}", {
+        time: relativeTime(stamp, i18n.language),
+      })}
+    </time>
   );
+}
 
-  if (!node.online) {
-    return (
-      <div className="detailKpiRow isOffline tabular-nums">
-        <div className="detailKpiOffline">
-          <span className="statusDot" aria-hidden="true" />
-          <span className="detailKpiOfflineText">
-            <strong>{t("offline")}</strong>
-            <span aria-hidden="true">·</span>
-            <span>
-              {Number.isFinite(lastSeenTs)
-                ? t("dashboard.offlineLastSeen", {
-                    time: relativeTime(lastSeenTs, i18n.language),
-                  })
-                : t("hostsUI.neverConnected")}
+export function hostNetworkSummary(node: Node, t: TFunction) {
+  const unlock = node.routing?.unlock?.enabled
+    ? node.routing.unlock
+    : node.routing?.extra_unlocks?.find((item) => item.enabled);
+  const type = unlock?.type;
+  const ddnsError = node.ddns?.last_error?.trim();
+  return {
+    unlock: type
+      ? t("hostDetail.overview.unlockVia", {
+          type: type === "wireguard" ? "WireGuard" : type.toUpperCase(),
+        })
+      : null,
+    ddns: node.ddns?.enabled
+      ? t(ddnsError ? "hostDetail.overview.ddnsError" : "hostDetail.overview.ddnsOk")
+      : null,
+    ddnsError,
+  };
+}
+
+function ThroughputCard({ node }: { node: Node }) {
+  const { t, i18n } = useTranslation();
+  const unavailable = node.connections_unavailable || !Number.isFinite(node.active_connections);
+  const connections = unavailable
+    ? t("dashboard.connectionsUnavailable")
+    : t("dashboard.connections", { count: node.active_connections });
+  return (
+    <Card className="overviewKpi">
+      <header>
+        <h2><Activity size={15} aria-hidden="true" />{t("dashboard.rate")}</h2>
+        {node.online && (
+          <span className="overviewConnections" title={connections}>
+            <Network size={13} aria-hidden="true" />
+            <span className="sr-only">{connections}</span>
+            <span aria-hidden="true">
+              {unavailable
+                ? t("hostsUI.unknown")
+                : node.active_connections.toLocaleString(i18n.language)}
             </span>
           </span>
-          <Button className="sm subtle" onClick={onDeploy}>
-            <Terminal size={13} aria-hidden="true" />
-            {t("hostDetail.overview.viewDeploy")}
-          </Button>
+        )}
+      </header>
+      {node.online ? (
+        <div className="overviewRates">
+          <div>
+            <span><ArrowUp size={15} aria-hidden="true" />{t("upload")}</span>
+            <strong>{formatRate(node.up_rate ?? 0)}</strong>
+          </div>
+          <div>
+            <span><ArrowDown size={15} aria-hidden="true" />{t("download")}</span>
+            <strong>{formatRate(node.down_rate ?? 0)}</strong>
+          </div>
         </div>
-        <div className="detailKpiTrailing">{quotaAndExpiry}</div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="detailKpiRow tabular-nums">
-      <div className="detailKpiItem detailKpiRate">
-        <span className="detailKpiRatePair" title={t("upload")}>
-          <ArrowUp size={12} aria-hidden="true" />
-          <strong className="detailKpiValue">
-            {formatRate(node.up_rate ?? 0)}
-          </strong>
-        </span>
-        <span className="detailKpiRatePair" title={t("download")}>
-          <ArrowDown size={12} aria-hidden="true" />
-          <strong className="detailKpiValue">
-            {formatRate(node.down_rate ?? 0)}
-          </strong>
-        </span>
-      </div>
-      <div className="detailKpiItem">
-        <span className="detailKpiLabel">{t("cpu")}</span>
-        <strong
-          className={`detailKpiValue${
-            cpuPct !== null && cpuPct > 85 ? " isDanger" : ""
-          }`}
-        >
-          {cpuPct === null ? t("hostsUI.unknown") : `${cpuPct}%`}
-        </strong>
-      </div>
-      <div className="detailKpiItem">
-        <span className="detailKpiLabel">{t("memory")}</span>
-        <strong
-          className={`detailKpiValue${
-            memPct !== null && memPct > 85 ? " isDanger" : ""
-          }`}
-        >
-          {memPct === null ? t("hostsUI.unknown") : `${memPct}%`}
-        </strong>
-      </div>
-      {quotaAndExpiry}
-    </div>
+      ) : (
+        <div className="overviewOffline">
+          <strong>{t("offline")}</strong>
+          <HostLastSeen node={node} />
+        </div>
+      )}
+    </Card>
   );
 }
 
-export function HostSystemQuotaCard({ node }: { node: Node }) {
-  const { t, i18n } = useTranslation();
-  const percent = new Intl.NumberFormat(i18n.language, {
-    style: "percent",
-    maximumFractionDigits: 1,
-  });
-  const metrics = [
-    { key: "cpu", used: node.cpu_percent, total: 100 },
-    { key: "memory", used: node.mem_used, total: node.mem_total },
-    { key: "disk", used: node.disk_used, total: node.disk_total },
-  ] as const;
+function LoadCard({ node }: { node: Node }) {
+  const { t } = useTranslation();
+  const memory = node.mem_total > 0 && Number.isFinite(node.mem_used)
+    ? `${bytes(node.mem_used)} / ${bytes(node.mem_total)}` : null;
+  const disk = node.disk_total > 0 && Number.isFinite(node.disk_used)
+    ? `${bytes(node.disk_used)} / ${bytes(node.disk_total)}` : null;
+  const capacity = [memory && `${t("memory")} ${memory}`, disk && `${t("disk")} ${disk}`]
+    .filter(Boolean).join("\n");
+  return (
+    <Card className="overviewKpi">
+      <header>
+        <h2><Cpu size={15} aria-hidden="true" />{t("hostDetail.overview.hostLoad", "主机负载")}</h2>
+        {node.online && capacity && (
+          <small title={capacity}>{memory ?? disk}</small>
+        )}
+      </header>
+      <HostLoad node={node} />
+    </Card>
+  );
+}
 
+function TrafficCard({ node }: { node: Node }) {
+  const { t, i18n } = useTranslation();
   const used = node.traffic_used ?? 0;
   const limit = node.traffic_limit ?? 0;
-  const exp = expirySummary(node.expire_at);
-  const lastSeenTs = Date.parse(node.last_seen_at ?? "");
-
+  const up = bytes(node.upload_used ?? 0);
+  const down = bytes(node.download_used ?? 0);
   return (
-    <SectionCard
-      compact
-      icon={<Activity size={16} />}
-      title={t("hostDetail.overview.systemQuota")}
-      className="overviewSystemCard"
-    >
-      <div className="overviewResourceBlock tabular-nums">
-        {node.online ? (
-          <>
-            <div className="overviewResources">
-              {metrics.map(({ key, used: u, total }) => {
-                const known = total > 0 && Number.isFinite(u);
-                const ratio = known ? u / total : 0;
-                const level =
-                  ratio > 0.85
-                    ? "critical"
-                    : ratio > 0.7
-                      ? "warning"
-                      : "normal";
-                return (
-                  <div className="overviewResourceRow" key={key}>
-                    <span className="overviewResourceLabel">{t(key)}</span>
-                    {known ? (
-                      <TrafficBar
-                        label={t(key)}
-                        value={u}
-                        max={total}
-                        size="sm"
-                        level={level}
-                      />
-                    ) : (
-                      <span />
-                    )}
-                    <strong className="overviewResourcePct">
-                      {known ? percent.format(ratio) : t("hostsUI.unknown")}
-                    </strong>
-                    {known && key !== "cpu" && (
-                      <small className="overviewResourceCap">
-                        {bytes(u)} / {bytes(total)}
-                      </small>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-            <div className="overviewConnRow">
-              <span>
-                {node.connections_unavailable
-                  ? t("dashboard.connectionsUnavailable")
-                  : t("dashboard.connections", {
-                      count: node.active_connections,
-                    })}
-              </span>
-            </div>
-          </>
-        ) : (
-          <p className="overviewMutedLine">
-            {t("offline")}
-            {Number.isFinite(lastSeenTs)
-              ? ` · ${t("dashboard.offlineLastSeen", {
-                  time: relativeTime(lastSeenTs, i18n.language),
-                })}`
-              : ` · ${t("hostsUI.neverConnected")}`}
-          </p>
-        )}
-      </div>
-
-      <div className="overviewQuotaBlock tabular-nums">
-        <div className="overviewQuotaHead">
-          <div className="overviewQuotaNums">
-            <strong>{bytes(used)}</strong>
-            <span>
-              {limit > 0 ? `/ ${bytes(limit)}` : `· ${t("unlimited")}`}
-            </span>
-          </div>
-          {limit > 0 && (
-            <small className={used / limit > 0.9 ? "isDanger" : undefined}>
-              {percent.format(used / limit)}
-            </small>
-          )}
+    <Card className="overviewKpi">
+      <header>
+        <h2><ChartPie size={15} aria-hidden="true" />{t("dashboard.trafficServices")}</h2>
+        <Badge className="info" title={t("multiplier")}>
+          {(node.traffic_multiplier ?? 1).toLocaleString(i18n.language)}×
+        </Badge>
+      </header>
+      <div className="overviewQuota">
+        <div className="overviewKpiValue">
+          <strong>{bytes(used)}</strong>
+          <small>{limit > 0 ? `/ ${bytes(limit)}` : `· ${t("unlimited")}`}</small>
         </div>
         {limit > 0 && (
-          <TrafficBar
-            label={t("hostDetail.quota")}
-            value={used}
-            max={limit}
-            size="sm"
-          />
-        )}
-        <div className="overviewQuotaMeta">
-          <small>
-            {t("hostDetail.overview.uploadDownload", {
-              up: bytes(node.upload_used ?? 0),
-              down: bytes(node.download_used ?? 0),
-            })}
-          </small>
-          <div className="overviewBillingMeta">
-            <small>
-              {node.reset_day
-                ? t("monthly", { day: node.reset_day })
-                : t("noMonthlyReset")}
+          <div className="overviewQuotaBar">
+            <TrafficBar label={t("hostDetail.quota")} value={used} max={limit} size="sm" />
+            <small className={used / limit >= 0.9 ? "danger" : undefined}>
+              {(used / limit).toLocaleString(i18n.language, {style: "percent", maximumFractionDigits: 1})}
             </small>
-            <Badge className="overviewMultiplierBadge" title={t("multiplier")}>
-              {(node.traffic_multiplier ?? 1).toLocaleString(i18n.language)}×
-            </Badge>
           </div>
-          <small
-            className={
-              exp?.tone === "danger"
-                ? "hostExpired"
-                : exp?.tone === "warning"
-                  ? "hostExpiring"
-                  : undefined
-            }
-          >
-            {!exp
-              ? t("never")
-              : t(exp.remaining <= 0 ? "expiredDays" : "remainingDays", {
-                  date: new Date(exp.stamp).toLocaleDateString(i18n.language),
-                  days: exp.days,
-                })}
-          </small>
-        </div>
+        )}
+        <small title={t("hostDetail.overview.uploadDownload", { up, down })}>
+          ↑ {up} · ↓ {down}
+        </small>
       </div>
-    </SectionCard>
+    </Card>
+  );
+}
+
+function BillingCard({ node }: { node: Node }) {
+  const { t, i18n } = useTranslation();
+  const expiry = expirySummary(node.expire_at);
+  const network = hostNetworkSummary(node, t);
+  return (
+    <Card className="overviewKpi">
+      <header>
+        <h2><CalendarClock size={15} aria-hidden="true" />{t("hostDetail.overview.billingStatus", "计费与运行态")}</h2>
+      </header>
+      <div className="overviewBilling">
+        <div className="overviewKpiValue">
+          <strong data-tone={expiry?.tone}>
+            {!expiry ? t("never") : expiry.tone === "danger"
+              ? t("hostDetail.overview.expiredShort")
+              : t("hostDetail.overview.remainingShort", { days: expiry.days })}
+          </strong>
+          {expiry && (
+            <time dateTime={expiry.date.toISOString()} title={expiry.date.toLocaleString(i18n.language)}>
+              {expiry.date.toLocaleDateString(i18n.language)}
+            </time>
+          )}
+        </div>
+        <small>{node.reset_day ? t("monthly", { day: node.reset_day }) : t("noMonthlyReset")}</small>
+        <small>
+          {network.unlock ?? t("unlockProbe.viaDirect")} · {network.ddns ?? t("hostDetail.overview.ddnsOff")}
+        </small>
+      </div>
+    </Card>
+  );
+}
+
+export function HostOverviewKpis({ node }: { node: Node }) {
+  return (
+    <div className="overviewKpiGrid tabular-nums">
+      <ThroughputCard node={node} />
+      <LoadCard node={node} />
+      <TrafficCard node={node} />
+      <BillingCard node={node} />
+    </div>
   );
 }

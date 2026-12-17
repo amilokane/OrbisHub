@@ -1,25 +1,69 @@
-dialog:has(.inboundWizard) {
-  width: min(640px, 94vw);
+dialog.uiDialog:has(.inboundWizard) {
+  width: min(700px, 94vw);
+}
+dialog.uiDialog:has(.inboundWizard) .uiDialogBody {
+  --wizard-gutter: clamp(12px, 3vw, 20px);
+  padding: 16px var(--wizard-gutter) 0;
+  overflow-y: auto;
+  scroll-padding-block: 12px 76px;
+  scrollbar-width: thin;
 }
 .inboundWizard {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
   margin-top: 0;
-  gap: 12px;
+  gap: 10px;
 }
 .inboundWizard .inboundFields {
   height: auto;
-  max-height: min(64dvh, 44rem);
-  gap: 16px;
-  margin-inline: -4px;
-  padding: 4px;
-  scrollbar-gutter: stable;
+  max-height: none;
+  overflow: visible;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
 }
-.inboundWizard label {
+.inboundWizard .formActions {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  align-items: center;
+  margin-inline: calc(-1 * var(--wizard-gutter));
+  padding: 12px var(--wizard-gutter);
+  border-top: 1px solid var(--border);
+  background: color-mix(in oklch, var(--muted) 32%, var(--card));
+}
+.wizardSummary {
   min-width: 0;
+  margin-inline-end: auto;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.wizardSummary span {
+  font-family: var(--font-mono);
+  color: var(--foreground);
+}
+.inboundWizard label,
+.wizardInputField {
+  min-width: 0;
+  display: grid;
   align-content: start;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
 }
 .inboundWizard .formGrid {
   gap: 10px 12px;
+}
+.inboundWizard .wizardNameRow {
+  grid-template-columns: minmax(0, 1.8fr) minmax(0, 0.9fr);
+}
+.inboundWizard .wizardRealityRow {
+  grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr);
 }
 .inboundWizard h3 {
   font-size: 13px;
@@ -44,286 +88,57 @@ dialog:has(.inboundWizard) {
 }
 .presetSection,
 .credentialSection,
-.realitySniSection,
 .wizardAdvancedBody:not([hidden]) {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 9px;
-}
-.realitySniHead {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.realitySniActions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.realitySniSection input {
-  font-family: var(--font-mono);
-  font-size: 12px;
-}
-.realitySpin {
-  animation: reality-spin 0.9s linear infinite;
-}
-@keyframes reality-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-.realitySniPanel,
-.realityVerifyCard {
-  display: grid;
-  gap: 8px;
-  padding: 10px 11px;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  background: color-mix(in oklch, var(--foreground) 2.2%, var(--card));
-}
-.realityVerifyCard[data-tone="pass"] {
-  border-color: color-mix(in oklch, var(--success) 32%, var(--border));
-}
-.realityVerifyCard[data-tone="warn"] {
-  border-color: color-mix(in oklch, var(--warning) 35%, var(--border));
-}
-.realityVerifyCard[data-tone="fail"] {
-  border-color: color-mix(in oklch, var(--destructive) 35%, var(--border));
-}
-.realityVerifyTop {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 6px 10px;
-  font-size: 12px;
-}
-.realityVerifyTitle,
-.realityVerifyMeta {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.realityVerifyMeta {
-  font-size: 11px;
-  color: var(--muted-foreground);
-}
-.realityVerifyMeta code {
-  font-family: var(--font-mono);
-  color: var(--foreground);
-}
-.realityCheckGrid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
-}
-.realityCheckPill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 8px;
-  border-radius: 6px;
-  font-size: 11px;
-  background: var(--card);
-  border: 1px solid var(--border);
-  min-width: 0;
-}
-.realityCheckPill > svg {
-  flex: none;
-}
-.realityCheckPill > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.realityCheckPill[data-tone="pass"] > svg {
-  color: var(--success);
-}
-.realityCheckPill[data-tone="warn"] > svg {
-  color: var(--warning);
-}
-.realityCheckPill[data-tone="fail"] > svg {
-  color: var(--destructive);
-}
-.realityCheckPill[data-tone="skipped"] {
-  color: var(--muted-foreground);
-}
-.realityVerifyWarn {
-  color: var(--warning);
-  font-size: 11px;
-}
-.realitySniPanelBar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.realitySniRegionInfo {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.realitySniActions select {
-  width: auto;
-  min-height: 28px;
-  padding: 2px 8px;
-  font-size: 12px;
-}
-.realityFallbackHint {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 8px;
-  border-radius: 6px;
-  font-size: 11px;
-  background: color-mix(in oklch, var(--warning) 10%, var(--card));
-  color: color-mix(in oklch, var(--warning) 80%, var(--foreground));
-}
-.realityCandidateGroup {
-  display: grid;
-  gap: 5px;
-}
-.realityGroupLabel {
-  font-size: 11px;
-  font-weight: 560;
-}
-.realityCandidateList {
-  display: grid;
-  gap: 4px;
-  max-height: 196px;
-  overflow-y: auto;
-  scrollbar-width: thin;
-}
-.realityCandidateRow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  padding: 6px 9px;
-  border-radius: 7px;
-  border: 1px solid var(--border);
-  background: var(--card);
-  color: var(--foreground);
-  text-align: start;
-  font: inherit;
-  transition: background-color 120ms ease, border-color 120ms ease;
-}
-.realityCandidateRow:hover {
-  background: var(--muted);
-}
-.realityCandidateRow[data-selected] {
-  border-color: var(--foreground);
-  background: var(--muted);
-}
-.realityCandidateMain {
-  display: grid;
-  gap: 1px;
-  min-width: 0;
-}
-.realityCandidateDomain {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-}
-.realityCandidateDomain code {
-  font-family: var(--font-mono);
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.realityCandidateMain small {
-  font-size: 11px;
-}
-.realityCandidateMeta {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-}
-.realityTag {
-  padding: 1px 5px;
-  border-radius: 4px;
-  font: 560 10px / 1.4 var(--font-mono);
-  background: var(--muted);
-  color: var(--muted-foreground);
-}
-.realityTag[data-tone="pass"] {
-  background: color-mix(in oklch, var(--success) 14%, transparent);
-  color: color-mix(in oklch, var(--success) 80%, var(--foreground));
-}
-.realityTag[data-tone="warn"] {
-  background: color-mix(in oklch, var(--warning) 16%, transparent);
-  color: color-mix(in oklch, var(--warning) 80%, var(--foreground));
-}
-.realityTag[data-tone="fail"] {
-  background: color-mix(in oklch, var(--destructive) 14%, transparent);
-  color: color-mix(in oklch, var(--destructive) 85%, var(--foreground));
-}
-.realityRtt {
-  min-width: 52px;
-  text-align: right;
-  font: 600 11px / 1.4 var(--font-mono);
-}
-.realityRtt[data-tone="pass"] {
-  color: color-mix(in oklch, var(--success) 80%, var(--foreground));
-}
-.realityRtt[data-tone="warn"] {
-  color: color-mix(in oklch, var(--warning) 80%, var(--foreground));
-}
-.realityRtt[data-tone="fail"] {
-  color: color-mix(in oklch, var(--destructive) 85%, var(--foreground));
-}
-@media (max-width: 520px) {
-  .realityCheckGrid {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 .presetGrid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 7px;
 }
 .presetTile.btn {
   display: grid;
-  gap: 2px;
-  justify-content: stretch;
-  align-content: center;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 4px;
   text-align: start;
-  min-height: 62px;
-  padding: 9px 11px;
+  padding: 9px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 .presetTile[aria-pressed="true"] {
-  border-color: var(--foreground);
-  background: var(--muted);
+  border-color: var(--info);
+  background: color-mix(in oklch, var(--info) 7%, var(--card));
 }
 .presetTitle {
   display: flex;
   align-items: center;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 4px;
   font-weight: 650;
-  line-height: 1.35;
+  font-size: 12px;
+}
+.presetTitle > svg {
+  flex: none;
+  color: var(--info);
+}
+.presetTitle:has(small) {
+  flex-wrap: wrap;
 }
 .presetTitle > small {
-  font-weight: 550;
   font-size: 10px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  padding-inline: 4px;
+  font-weight: 550;
+  overflow-wrap: normal;
 }
-.presetTile > small {
-  font-weight: 400;
+.presetTile > small,
+.wizardInputField small {
   font-size: 11px;
+  font-weight: 400;
 }
 .wizardTextButton.btn {
   min-height: 26px;
-  justify-self: start;
   border: 0;
   background: transparent;
   color: var(--muted-foreground);
@@ -335,21 +150,94 @@ dialog:has(.inboundWizard) {
   color: var(--foreground);
   background: var(--muted);
 }
-.credentialGroup {
-  display: grid;
-  gap: 2px;
+.wizardInputGroup {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding-inline-end: 2px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--card);
 }
-.credentialGroup input,
+.wizardInputGroup:focus-within {
+  border-color: var(--ring);
+  outline: 2px solid color-mix(in oklch, var(--ring) 28%, transparent);
+  outline-offset: 1px;
+}
+.wizardInputGroup input {
+  flex: 1 1 0;
+  min-height: 33px;
+  padding-inline: 10px 0;
+  border: 0;
+  background: transparent;
+  outline: none;
+  font-size: 13px;
+}
+.wizardInputGroup .iconBtn {
+  color: var(--muted-foreground);
+}
+.wizardInputGroup .iconBtn:hover {
+  color: var(--foreground);
+}
+.sniStatus:not(:empty),
+.sniStatus > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.sniStatus:not(:empty) {
+  flex: none;
+  padding: 2px 6px;
+  border-radius: 99px;
+  color: var(--muted-foreground);
+  background: var(--muted);
+  font-size: 11px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+.sniStatus[data-tone="pass"] {
+  --sni-tone: var(--success);
+}
+.wizardInputField [data-tone="warn"] {
+  --sni-tone: var(--warning);
+}
+.wizardInputField [data-tone="fail"] {
+  --sni-tone: var(--destructive);
+}
+.wizardInputField .sniStatus:not(:empty):not([data-tone="busy"]) {
+  color: color-mix(in oklch, var(--sni-tone) 76%, var(--foreground));
+  background: color-mix(in oklch, var(--sni-tone) 12%, var(--card));
+}
+.wizardInputField .sniIssue {
+  color: color-mix(in oklch, var(--sni-tone) 75%, var(--foreground));
+  overflow-wrap: anywhere;
+}
+.credentialSection input,
 .inboundWizard textarea {
-  font-family: var(--font-mono);
+  font: 12px / 1.5 var(--font-mono);
+}
+.credentialSection input[name="reality_public_key"] {
+  color: var(--muted-foreground);
+  background: color-mix(in oklch, var(--muted) 60%, var(--card));
+}
+.credentialSection > .row {
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.credentialSection > .row output {
   font-size: 12px;
+  color: var(--muted-foreground);
+}
+.inboundWizard .wizardKeyGrid {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 0.86fr);
 }
 .wizardAdvanced {
-  border-block: 1px solid var(--border);
+  border-top: 1px solid var(--border);
 }
 .wizardDisclosure.btn {
   width: 100%;
-  min-height: 40px;
+  min-height: 36px;
   justify-content: space-between;
   border: 0;
   padding-inline: 3px;
@@ -359,16 +247,34 @@ dialog:has(.inboundWizard) {
   transform: rotate(180deg);
 }
 .wizardAdvancedBody {
-  padding: 6px 2px 12px;
+  padding-block: 6px;
 }
-.inboundWizard > .btn[type="submit"] {
-  justify-self: end;
-}
-@media (max-width: 470px) {
+@media (width < 580px) {
   .presetGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .inboundWizard .wizardRealityRow,
+  .inboundWizard .wizardKeyGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .inboundWizard .formActions {
+    flex-wrap: wrap;
+    padding-block: 9px;
+  }
+  .wizardSummary {
+    flex-basis: 100%;
+  }
+  dialog.uiDialog:has(.inboundWizard) .uiDialogBody {
+    scroll-padding-bottom: 98px;
+  }
+}
+@media (width < 400px) {
+  .presetGrid,
+  .inboundWizard .formGrid {
     grid-template-columns: minmax(0, 1fr);
   }
   .presetTile.btn {
-    min-height: 48px;
+    gap: 1px;
+    padding: 6px 9px;
   }
 }

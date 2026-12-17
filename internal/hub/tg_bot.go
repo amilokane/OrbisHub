@@ -2,13 +2,16 @@ package hub
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
 	"log"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,15 +23,27 @@ import (
 type tgUpdate struct {
 	UpdateID int64 `json:"update_id"`
 	Message  *struct {
+		From struct {
+			ID    int64 `json:"id"`
+			IsBot bool  `json:"is_bot"`
+		} `json:"from"`
 		Chat struct {
-			ID int64 `json:"id"`
+			Type string `json:"type"`
+			ID   int64  `json:"id"`
 		} `json:"chat"`
 		Text string `json:"text"`
 	} `json:"message"`
 }
 
+var defaultTGPollClient = func() *http.Client {
+	c := notify.SafeHTTPClient()
+	c.Timeout = 35 * time.Second
+	return c
+}()
+
 func (s *Server) runTelegramBotLoop(ctx context.Context) {
 	var offset int64
+	var lastToken string
 	for ctx.Err() == nil {
 		settings, err := s.cachedSettings()
 		if err != nil {
@@ -38,11 +53,15 @@ func (s *Server) runTelegramBotLoop(ctx context.Context) {
 			continue
 		}
 		cfg := settings.Telegram
-		if !cfg.Enabled || !cfg.BotCommandsEnabled || strings.TrimSpace(cfg.BotToken) == "" || strings.TrimSpace(cfg.ChatID) == "" {
+		if !cfg.Enabled || !cfg.BotCommandsEnabled || strings.TrimSpace(cfg.BotToken) == "" || len(cfg.AdminUserIDs) == 0 {
 			if !sleepCtx(ctx, 10*time.Second) {
 				return
 			}
 			continue
+		}
+		if cfg.BotToken != lastToken {
+			offset = 0
+			lastToken = cfg.BotToken
 		}
 		updates, nextOffset, err := s.pollTelegramUpdates(ctx, cfg, offset)
 		if err != nil {
@@ -58,21 +77,72 @@ func (s *Server) runTelegramBotLoop(ctx context.Context) {
 		if nextOffset > offset {
 			offset = nextOffset
 		}
-		expectedChat := strings.TrimSpace(cfg.ChatID)
 		for _, upd := range updates {
-			if upd.Message == nil || strings.TrimSpace(upd.Message.Text) == "" {
-				continue
-			}
-			// Strictly authenticate incoming commands to the configured administrator ChatID.
-			if strconv.FormatInt(upd.Message.Chat.ID, 10) != expectedChat {
-				continue
-			}
-			replyHTML := s.handleTelegramCommand(ctx, settings, strings.TrimSpace(upd.Message.Text))
-			if replyHTML != "" {
-				if err := notify.SendTelegramHTML(ctx, s.notificationClient, cfg, replyHTML); err != nil {
-					log.Printf("telegram bot reply failed: %v", err)
-				}
-			}
+			s.processTelegramUpdate(ctx, cfg, upd)
+		}
+	}
+}
+
+type telegramAdmin struct {
+	id            string
+	bot           model.TelegramConfig
+	epoch         uint64
+	backupTargets []string
+}
+
+func (a *telegramAdmin) authorized(cfg model.TelegramConfig) bool {
+	return cfg.Enabled && cfg.BotCommandsEnabled && cfg.BotToken != "" && a.bot.BotToken == cfg.BotToken && a.bot.APIBase == cfg.APIBase && slices.Contains(cfg.AdminUserIDs, a.id)
+}
+
+func (s *Server) processTelegramUpdate(ctx context.Context, source model.TelegramConfig, upd tgUpdate) {
+	msg := upd.Message
+	if msg == nil || msg.From.ID <= 0 || msg.From.IsBot || msg.Chat.Type != "private" || msg.Chat.ID != msg.From.ID {
+		return
+	}
+	admin := &telegramAdmin{id: strconv.FormatInt(msg.From.ID, 10), bot: source, epoch: s.restoreEpoch.Load()}
+	// A long poll may finish after the bot was disabled, replaced or an admin revoked.
+	settings, err := s.cachedSettings()
+	if err != nil {
+		return
+	}
+	cfg := settings.Telegram
+	if !admin.authorized(cfg) {
+		return
+	}
+	cmd, arg := telegramCommand(msg.Text)
+	if cmd == "" {
+		return
+	}
+	reply, success := s.handleTelegramCommand(ctx, cmd, arg, admin)
+	s.restoreMu.RLock()
+	if s.restoreEpoch.Load() != admin.epoch {
+		s.restoreMu.RUnlock()
+		return
+	}
+	switch cmd {
+	case "/user", "/reset", "/backup", "/status", "/nodes":
+		entry := model.AuditLog{Actor: "telegram:" + admin.id, Action: "telegram_" + strings.TrimPrefix(cmd, "/"), Status: "ok"}
+		if cmd == "/user" || cmd == "/reset" {
+			entry.Target = arg
+		} else if cmd == "/backup" {
+			entry.Target = strings.Join(admin.backupTargets, ",")
+		}
+		if !success {
+			entry.Status = "failed"
+		}
+		if err := s.store.AddAuditLog(entry); err != nil {
+			log.Printf("telegram command audit failed: %v", err)
+		}
+	}
+	s.restoreMu.RUnlock()
+	latest, err := s.cachedSettings()
+	if err != nil || !admin.authorized(latest.Telegram) {
+		return
+	}
+	cfg.ChatID = admin.id
+	if reply != "" {
+		if err := notify.SendTelegramHTML(ctx, s.notificationClient, cfg, reply); err != nil {
+			log.Printf("telegram bot reply failed: %s", redactSecret(err.Error(), cfg.BotToken))
 		}
 	}
 }
@@ -93,7 +163,7 @@ func (s *Server) pollTelegramUpdates(ctx context.Context, cfg model.TelegramConf
 	if base == "" {
 		base = "https://api.telegram.org"
 	}
-	u := fmt.Sprintf("%s/bot%s/getUpdates?timeout=25&allowed_updates=[\"message\"]", base, url.PathEscape(cfg.BotToken))
+	u := fmt.Sprintf("%s/bot%s/getUpdates?timeout=25&allowed_updates=%s", base, url.PathEscape(cfg.BotToken), url.QueryEscape(`["message"]`))
 	if offset > 0 {
 		u += fmt.Sprintf("&offset=%d", offset)
 	}
@@ -101,16 +171,16 @@ func (s *Server) pollTelegramUpdates(ctx context.Context, cfg model.TelegramConf
 	defer cancel()
 	req, err := http.NewRequestWithContext(pollCtx, http.MethodGet, u, nil)
 	if err != nil {
-		return nil, offset, err
+		return nil, offset, fmt.Errorf("build telegram getUpdates request failed")
 	}
 	client := s.notificationClient
 	if client == nil {
-		client = notify.SafeHTTPClient()
-		client.Timeout = 35 * time.Second
+		client = defaultTGPollClient
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, offset, err
+		// Never return raw *url.Error because its message embeds the request URL containing BotToken.
+		return nil, offset, fmt.Errorf("telegram getUpdates transport failed")
 	}
 	defer resp.Body.Close()
 	var parsed struct {
@@ -132,17 +202,18 @@ func (s *Server) pollTelegramUpdates(ctx context.Context, cfg model.TelegramConf
 	return parsed.Result, next, nil
 }
 
+func telegramCommand(raw string) (string, string) {
+	raw = strings.TrimSpace(raw)
+	if !strings.HasPrefix(raw, "/") {
+		return "", ""
+	}
+	command := strings.Fields(raw)[0]
+	cmd, _, _ := strings.Cut(strings.ToLower(command), "@")
+	return cmd, strings.TrimSpace(raw[len(command):])
+}
+
 // handleTelegramCommand processes authorized admin ChatOps commands.
-func (s *Server) handleTelegramCommand(ctx context.Context, settings model.SystemSettings, raw string) string {
-	fields := strings.Fields(raw)
-	if len(fields) == 0 || !strings.HasPrefix(fields[0], "/") {
-		return ""
-	}
-	cmd, _, _ := strings.Cut(strings.ToLower(fields[0]), "@")
-	arg := ""
-	if len(fields) > 1 {
-		arg = strings.TrimSpace(fields[1])
-	}
+func (s *Server) handleTelegramCommand(ctx context.Context, cmd, arg string, admin *telegramAdmin) (string, bool) {
 	switch cmd {
 	case "/start", "/help":
 		return "<b>OrbisHub 控制台指令</b>\n\n" +
@@ -150,13 +221,16 @@ func (s *Server) handleTelegramCommand(ctx context.Context, settings model.Syste
 			"• <code>/nodes</code> — 列出各主机在线状态与流量\n" +
 			"• <code>/user &lt;用户名&gt;</code> — 查看用户配额、到期与活跃 IP\n" +
 			"• <code>/reset &lt;用户名&gt;</code> — 重置用户流量并解除临时熔断\n" +
-			"• <code>/backup</code> — 立即执行备份并推送文件"
+			"• <code>/backup</code> — 立即备份到已配置的目标", true
 	case "/status":
 		sum, err := s.store.DashboardCounts()
 		if err != nil {
-			return "⚠️ 获取状态失败：" + html.EscapeString(err.Error())
+			return "⚠️ 获取状态失败：" + html.EscapeString(err.Error()), false
 		}
-		ns, _ := s.store.ListNodes()
+		ns, err := s.store.ListNodes()
+		if err != nil {
+			return "⚠️ 获取主机状态失败", false
+		}
 		var online int
 		var up, down int64
 		for i := range ns {
@@ -177,14 +251,14 @@ func (s *Server) handleTelegramCommand(ctx context.Context, settings model.Syste
 			sum.UsersActive, sum.UsersTotal, sum.UsersExhausted, sum.UsersExpiring14d,
 			notify.FormatBytes(up), notify.FormatBytes(down),
 			sum.CertsTotal, sum.CertsFailed, sum.CertsExpiring14d,
-		)
+		), true
 	case "/nodes":
 		ns, err := s.store.ListNodes()
 		if err != nil {
-			return "⚠️ 查询主机失败"
+			return "⚠️ 查询主机失败", false
 		}
 		if len(ns) == 0 {
-			return "暂无主机节点。"
+			return "暂无主机节点。", true
 		}
 		var b strings.Builder
 		b.WriteString("<b>🖥 主机列表</b>\n")
@@ -202,72 +276,69 @@ func (s *Server) handleTelegramCommand(ctx context.Context, settings model.Syste
 			}
 			fmt.Fprintf(&b, "\n%s <b>%s</b> · <code>%s</code>", dot, html.EscapeString(ns[i].Name), quota)
 		}
-		return b.String()
-	case "/user":
+		return b.String(), true
+	case "/user", "/reset":
 		if arg == "" {
-			return "用法：<code>/user &lt;用户名&gt;</code>"
+			return "用法：<code>" + cmd + " &lt;用户名&gt;</code>", false
 		}
-		users, err := s.store.ListUsers()
+		epoch := admin.epoch
+		u, err := s.store.UserByName(arg)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "未找到用户：<code>" + html.EscapeString(arg) + "</code>", false
+		}
 		if err != nil {
-			return "⚠️ 查询用户失败"
+			return "⚠️ 查询用户失败", false
 		}
-		for _, u := range users {
-			if strings.EqualFold(u.Username, arg) {
-				quota := notify.FormatBytes(u.TrafficUsed)
-				if u.TrafficLimit > 0 {
-					quota += " / " + notify.FormatBytes(u.TrafficLimit)
-				}
-				ips := 0
-				if s.ipGuard != nil {
-					ips = len(s.ipGuard.listForUser(u.ID, time.Now().Unix()))
-				}
-				return fmt.Sprintf(
-					"<b>👤 %s</b>（<code>%s</code>）\n\n流量：<code>%s</code>\n活跃源 IP：<code>%d</code>\n到期：<code>%s</code>",
-					html.EscapeString(u.Username), html.EscapeString(u.Status(time.Now().Unix())),
-					quota, ips, formatExpirySummary(u.ExpireAt),
-				)
+		if cmd == "/user" {
+			quota := notify.FormatBytes(u.TrafficUsed)
+			if u.TrafficLimit > 0 {
+				quota += " / " + notify.FormatBytes(u.TrafficLimit)
 			}
-		}
-		return "未找到用户：<code>" + html.EscapeString(arg) + "</code>"
-	case "/reset":
-		if arg == "" {
-			return "用法：<code>/reset &lt;用户名&gt;</code>"
-		}
-		users, err := s.store.ListUsers()
-		if err != nil {
-			return "⚠️ 查询用户失败"
-		}
-		for _, u := range users {
-			if strings.EqualFold(u.Username, arg) {
-				epoch := s.restoreEpoch.Load()
-				if err := s.store.ResetUserTraffic(u.ID); err != nil {
-					return "⚠️ 重置失败：" + html.EscapeString(err.Error())
-				}
-				_ = s.store.SetUserSuspendedUntil(u.ID, 0)
-				if s.ipGuard != nil {
-					s.ipGuard.clearUser(u.ID)
-				}
-				next, _ := s.store.GetUser(u.ID)
-				s.recordUserActivity(nil, u.ID, u.Username, "admin", "tg_reset", "traffic reset & unsuspended via Telegram Bot")
-				s.goBackground(func() { s.syncUser(u, next, true, epoch) })
-				return fmt.Sprintf("✅ 已重置用户 <b>%s</b> 的已用流量并解除临时熔断。", html.EscapeString(u.Username))
+			ips := 0
+			if s.ipGuard != nil {
+				ips = len(s.ipGuard.listForUser(u.ID, time.Now().Unix()))
 			}
+			return fmt.Sprintf(
+				"<b>👤 %s</b>（<code>%s</code>）\n\n流量：<code>%s</code>\n活跃源 IP：<code>%d</code>\n到期：<code>%s</code>",
+				html.EscapeString(u.Username), html.EscapeString(u.Status(time.Now().Unix())),
+				quota, ips, formatExpirySummary(u.ExpireAt),
+			), true
 		}
-		return "未找到用户：<code>" + html.EscapeString(arg) + "</code>"
+		s.gate.Lock()
+		if s.restoreEpoch.Load() != epoch {
+			s.gate.Unlock()
+			return "⚠️ 数据已恢复，请重新查询", false
+		}
+		current, err := s.cachedSettings()
+		if err != nil || !admin.authorized(current.Telegram) {
+			s.gate.Unlock()
+			return "", false
+		}
+		cur, err := s.store.UserByName(arg)
+		if err != nil || cur.ID != u.ID {
+			s.gate.Unlock()
+			return "⚠️ 用户已变更，请重新查询", false
+		}
+		if err = s.store.ResetAndUnsuspendUser(cur.ID, arg); err != nil {
+			s.gate.Unlock()
+			return "⚠️ 重置失败", false
+		}
+		if s.ipGuard != nil {
+			s.ipGuard.clearUser(cur.ID)
+		}
+		next := cur
+		next.TrafficUsed, next.UploadUsed, next.DownloadUsed, next.SuspendedUntil = 0, 0, 0, 0
+		s.recordUserActivity(nil, cur.ID, cur.Username, "admin", "tg_reset", "traffic reset & unsuspended via Telegram Bot")
+		s.gate.Unlock()
+		s.goBackground(func() { s.syncUser(cur, next, true, epoch) })
+		return fmt.Sprintf("✅ 已重置用户 <b>%s</b> 的已用流量并解除临时熔断。", html.EscapeString(cur.Username)), true
 	case "/backup":
-		res, err := s.executeScheduledBackup(ctx, true)
+		res, err := s.executeScheduledBackup(ctx, true, admin)
 		if err != nil {
-			return "❌ 备份失败：" + html.EscapeString(err.Error())
+			return "❌ 备份失败，请查看控制台的备份记录。", false
 		}
-		if !settings.BackupSchedule.TargetTelegram && settings.Telegram.Enabled && strings.TrimSpace(settings.Telegram.BotToken) != "" && strings.TrimSpace(settings.Telegram.ChatID) != "" {
-			// Always deliver directly when explicitly requested via /backup command.
-			data, name, _, berr := s.buildBackupPayload(ctx, settings.BackupSchedule.Passphrase)
-			if berr == nil {
-				_ = notify.SendTelegramDocument(ctx, s.notificationClient, settings.Telegram, name, data, "OrbisHub 手动指令备份 · "+name)
-			}
-		}
-		return fmt.Sprintf("✅ 备份已完成：<code>%s</code>", html.EscapeString(fmt.Sprint(res["filename"])))
+		return fmt.Sprintf("✅ 备份已完成：<code>%s</code>", html.EscapeString(fmt.Sprint(res["filename"]))), true
 	default:
-		return "未知指令，请发送 <code>/help</code> 查看支持的命令。"
+		return "未知指令，请发送 <code>/help</code> 查看支持的命令。", false
 	}
 }

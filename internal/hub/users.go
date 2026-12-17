@@ -18,6 +18,7 @@ import (
 	"github.com/orbishub/orbishub/internal/model"
 	"github.com/orbishub/orbishub/internal/notify"
 	p "github.com/orbishub/orbishub/internal/protocol"
+	"golang.org/x/sync/errgroup"
 )
 
 func (s *Server) userRoutes(a chi.Router) {
@@ -120,6 +121,9 @@ func (s *Server) user(w http.ResponseWriter, r *http.Request) {
 	case r.Method == "DELETE":
 		e = s.store.DeleteUser(u.ID)
 		if e == nil {
+			if s.ipGuard != nil {
+				s.ipGuard.clearUser(old.ID)
+			}
 			s.recordUserActivity(r, old.ID, old.Username, "admin", "delete", fmt.Sprintf("deleted account (total used %s)", notify.FormatBytes(old.TrafficUsed)))
 			s.goBackground(func() { s.syncUser(old, model.User{}, true, epoch) })
 		}
@@ -344,6 +348,9 @@ func (s *Server) batchUsers(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		succeeded = append(succeeded, id)
+		if req.Action == "delete" && s.ipGuard != nil {
+			s.ipGuard.clearUser(old.ID)
+		}
 		act, det := describeUserBatchAction(req, old, next)
 		uname := next.Username
 		if uname == "" {
@@ -430,7 +437,7 @@ func (c userSyncChange) collectTargets(n model.Node, inbounds []model.Inbound, t
 		seen[in.KernelType] = true
 		ref := db.NodeKernelRef{NodeID: n.ID, KernelType: in.KernelType}
 		payload := targets[ref]
-		if c.kick && c.old.ID != 0 && in.KernelType == "singbox" {
+		if (c.kick || (before && !after)) && c.old.ID != 0 && in.KernelType == "singbox" {
 			payload.UserIDs = append(payload.UserIDs, c.old.ID)
 			payload.Identifiers = append(payload.Identifiers, c.old.Username)
 		}
@@ -443,34 +450,53 @@ func (s *Server) syncUsersBatch(changes []userSyncChange, epoch uint64) {
 	if e != nil {
 		return
 	}
+	allInbounds, e := s.store.ListAllInbounds()
+	if e != nil {
+		return
+	}
+	inboundsByNode := make(map[int64][]model.Inbound, len(ns))
+	for _, in := range allInbounds {
+		inboundsByNode[in.NodeID] = append(inboundsByNode[in.NodeID], in)
+	}
 	targets := map[db.NodeKernelRef]p.KickUserPayload{}
 	for _, n := range ns {
-		ins, e := s.store.ListInboundsByNode(n.ID)
-		if e != nil {
-			continue
-		}
+		ins := inboundsByNode[n.ID]
 		for _, change := range changes {
 			change.collectTargets(n, ins, targets)
 		}
 	}
-	for ref, payload := range targets {
-		// Capture the session before checking its generation. A restore that
-		// races the send can only disconnect or restrict that original peer.
-		session := s.WS.currentPeer(ref.NodeID)
-		if s.restoreEpoch.Load() != epoch {
-			return
+	s.syncTargets(targets, epoch)
+}
+
+// Serialize both kernels for a node while sharing one authorization snapshot.
+func (s *Server) syncTargets(targets map[db.NodeKernelRef]p.KickUserPayload, epoch uint64) {
+	byNode := map[int64]map[string]bool{}
+	for ref := range targets {
+		if byNode[ref.NodeID] == nil {
+			byNode[ref.NodeID] = map[string]bool{}
 		}
-		if len(payload.UserIDs) > 0 {
-			if len(payload.UserIDs) == 1 {
-				payload.UserID, payload.Username = payload.UserIDs[0], payload.Identifiers[0]
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			s.WS.sendToPeer(ctx, session, p.KickUser, payload)
-			cancel()
-			if s.restoreEpoch.Load() != epoch {
-				return
-			}
-		}
-		s.backgroundSync(ref.NodeID, ref.KernelType)
+		byNode[ref.NodeID][ref.KernelType] = true
 	}
+	var group errgroup.Group
+	group.SetLimit(8)
+	for id, kinds := range byNode {
+		group.Go(func() error {
+			session := s.WS.currentPeer(id)
+			if session == nil || session.epoch != epoch || s.restoreEpoch.Load() != epoch {
+				return nil
+			}
+			pl := targets[db.NodeKernelRef{NodeID: id, KernelType: "singbox"}]
+			if pl.All || len(pl.UserIDs) > 0 {
+				if len(pl.UserIDs) == 1 && len(pl.Identifiers) == 1 {
+					pl.UserID, pl.Username = pl.UserIDs[0], pl.Identifiers[0]
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_, _ = s.WS.sendToPeer(ctx, session, p.KickUser, pl)
+				cancel()
+			}
+			s.syncNodeKinds(id, session, kinds, false)
+			return nil
+		})
+	}
+	_ = group.Wait()
 }

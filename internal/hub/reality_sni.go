@@ -382,10 +382,16 @@ func (s *Server) probeRealitySNI(w http.ResponseWriter, r *http.Request) {
 		if c := cmp.Compare(aReg, bReg); c != 0 {
 			return c
 		}
-		if a.RTTMs > 0 && b.RTTMs > 0 {
-			if c := cmp.Compare(a.RTTMs, b.RTTMs); c != 0 {
-				return c
-			}
+		const missingRTT int64 = 1<<62 - 1
+		aRTT, bRTT := a.RTTMs, b.RTTMs
+		if aRTT <= 0 {
+			aRTT = missingRTT
+		}
+		if bRTT <= 0 {
+			bRTT = missingRTT
+		}
+		if c := cmp.Compare(aRTT, bRTT); c != 0 {
+			return c
 		}
 		return strings.Compare(a.Domain, b.Domain)
 	})

@@ -254,7 +254,7 @@ func (s *Server) notifyRendered(eventType, targetKey string, build func(settings
 			done <- sent
 			close(done)
 		}()
-		cfg, err := s.store.GetAll()
+		cfg, err := s.cachedSettings()
 		if err != nil {
 			return
 		}
@@ -275,6 +275,7 @@ func (s *Server) notifyRendered(eventType, targetKey string, build func(settings
 			}
 		}
 		msg := build(cfg, now)
+		var tgSent bool
 		if tgOn {
 			sendErr, dbErr := s.sendNotification(context.Background(), cfg.Telegram, model.NotificationLog{
 				EventType: eventType, TargetKey: targetKey, Title: msg.Title, Message: msg.Summary,
@@ -282,7 +283,8 @@ func (s *Server) notifyRendered(eventType, targetKey string, build func(settings
 			if dbErr != nil {
 				log.Printf("record notification: %v", dbErr)
 			}
-			sent = sendErr == nil
+			tgSent = sendErr == nil
+			sent = tgSent
 		}
 		var auxErrs []string
 		if webhookOn {
@@ -303,7 +305,7 @@ func (s *Server) notifyRendered(eventType, targetKey string, build func(settings
 				sent = true
 			}
 		}
-		if !tgOn && (webhookOn || barkOn) {
+		if (!tgOn && (webhookOn || barkOn)) || (tgOn && !tgSent && sent) {
 			status := "sent"
 			errStr := ""
 			if len(auxErrs) > 0 {
@@ -411,7 +413,7 @@ func (s *Server) hostHelloLocked(id int64) {
 		return
 	}
 	nodeName, nodeHost, offlineAt := alert.nodeName, alert.nodeHost, alert.offlineAt
-	go func() {
+	s.goBackground(func() {
 		if <-alert.sent {
 			downtime := time.Since(offlineAt)
 			if nodeName == "" {
@@ -423,7 +425,7 @@ func (s *Server) hostHelloLocked(id int64) {
 				return notify.BuildHostOnline(id, nodeName, nodeHost, downtime, settings.HubPublicURL, now)
 			}, 0)
 		}
-	}()
+	})
 }
 
 func (s *Server) resetOfflineAlerts() {
@@ -473,7 +475,7 @@ func (s *Server) checkLatencyAlert(node model.Node, res model.NodeLatency, setti
 }
 
 func (s *Server) checkScheduledAlerts(now time.Time, nodes []model.Node) error {
-	settings, err := s.store.GetAll()
+	settings, err := s.cachedSettings()
 	if err != nil {
 		return err
 	}
@@ -517,7 +519,7 @@ func (s *Server) checkScheduledAlerts(now time.Time, nodes []model.Node) error {
 			expiry("node", n.ID, n.Name, n.Host, *n.ExpireAt)
 		}
 	}
-	users, err := s.store.ListUsers()
+	users, err := s.store.AlertUsers()
 	if err != nil {
 		return err
 	}

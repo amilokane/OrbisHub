@@ -15,7 +15,7 @@ import (
 	p "github.com/orbishub/orbishub/internal/protocol"
 )
 
-func tuningSocket(t *testing.T, f *fixture, n model.Node) *websocket.Conn {
+func tuningSocket(t *testing.T, f *fixture, n model.Node, existing ...p.PortHopRule) *websocket.Conn {
 	t.Helper()
 	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(f.url, "http")+"/ws/agent", http.Header{"Authorization": {"Bearer " + n.Token}})
 	if err != nil {
@@ -26,7 +26,15 @@ func tuningSocket(t *testing.T, f *fixture, n model.Node) *websocket.Conn {
 	if err = conn.WriteJSON(hello); err != nil {
 		t.Fatal(err)
 	}
-	// A request after hello establishes ordering without issuing tuning commands.
+	// The Hub also checks for rules retained while the node was offline.
+	last, err := f.store.LatestTuning(n.ID)
+	if err != nil || (last.State != "unconfirmed" && last.State != "queued" && last.State != "running" && last.State != "awaiting_confirm") {
+		env, _ := tuningRequest(t, conn, "status")
+		ack, _ := p.NewEnvelope(p.HostTuningAck, env.RequestID, p.TuningReply{OK: true, Status: p.TuningStatus{Writable: true, PortHops: existing}})
+		if err = conn.WriteJSON(ack); err != nil {
+			t.Fatal(err)
+		}
+	}
 	heartbeat, _ := p.NewEnvelope(p.Heartbeat, "", p.HeartbeatPayload{UptimeSec: 73})
 	if err = conn.WriteJSON(heartbeat); err != nil {
 		t.Fatal(err)
@@ -47,7 +55,12 @@ func tuningSocket(t *testing.T, f *fixture, n model.Node) *websocket.Conn {
 
 func tuningRequest(t *testing.T, conn *websocket.Conn, action string) (p.Envelope, p.TuningRequest) {
 	t.Helper()
-	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	return tuningRequestWithin(t, conn, action, 3*time.Second)
+}
+
+func tuningRequestWithin(t *testing.T, conn *websocket.Conn, action string, timeout time.Duration) (p.Envelope, p.TuningRequest) {
+	t.Helper()
+	conn.SetReadDeadline(time.Now().Add(timeout))
 	var env p.Envelope
 	if err := conn.ReadJSON(&env); err != nil {
 		t.Fatal(err)
@@ -78,6 +91,63 @@ func waitTuningRecord(t *testing.T, f *fixture, node int64, state string) db.Tun
 			t.Fatalf("expected %s, got %+v %v", state, got, err)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestReconnectClearsStalePortHopping(t *testing.T) {
+	f := setup(t)
+	f.login("first-password", 200)
+	n, err := f.store.CreateNode(model.Node{Name: "stale-hops", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := tuningSocket(t, f, n, p.PortHopRule{ListenPort: 443, PortRanges: []string{"2000-2010"}})
+	env, req := tuningRequest(t, c, "sync_port_hopping")
+	if len(req.PortHops) != 0 {
+		t.Fatal("expected empty rule set", req)
+	}
+	ack, _ := p.NewEnvelope(p.HostTuningAck, env.RequestID, p.TuningReply{OK: false, Error: "private agent details"})
+	if err = c.WriteJSON(ack); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(2 * time.Second); ; {
+		var info model.Node
+		f.request("GET", fmt.Sprintf("/api/nodes/%d", n.ID), "", 200, &info)
+		status := info.SyncResults["port_hopping"]
+		if status.Error == "rejected" && !status.Pending && status.RetryAt > status.AttemptedAt {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("missing rejection or retry: %+v", status)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// The retry first re-reads the retained rules from this same session.
+	env, _ = tuningRequestWithin(t, c, "status", 8*time.Second)
+	stale := p.TuningStatus{Writable: true, PortHops: []p.PortHopRule{{ListenPort: 443, PortRanges: []string{"2000-2010"}}}}
+	ack, _ = p.NewEnvelope(p.HostTuningAck, env.RequestID, p.TuningReply{OK: true, Status: stale})
+	if err := c.WriteJSON(ack); err != nil {
+		t.Fatal(err)
+	}
+	env, req = tuningRequest(t, c, "sync_port_hopping")
+	if len(req.PortHops) != 0 {
+		t.Fatal("retry did not remove stale rules")
+	}
+	ack, _ = p.NewEnvelope(p.HostTuningAck, env.RequestID, p.TuningReply{OK: true, Status: p.TuningStatus{Writable: true}})
+	if err := c.WriteJSON(ack); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(2 * time.Second); ; {
+		var info model.Node
+		f.request("GET", fmt.Sprintf("/api/nodes/%d", n.ID), "", 200, &info)
+		status := info.SyncResults["port_hopping"]
+		if status.AttemptedAt > 0 && !status.Pending && status.Error == "" && status.RetryAt == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("error persisted after successful retry: %+v", status)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

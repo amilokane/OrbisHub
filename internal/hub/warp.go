@@ -20,9 +20,7 @@ import (
 
 const defaultWarpRegisterURL = "https://api.cloudflareclient.com/v0a2158/reg"
 
-func (s *Server) SetWarpClient(c *http.Client) {
-	s.warpClient = c
-}
+var defaultWarpHTTPClient = &http.Client{Timeout: 15 * time.Second}
 
 type warpRegisterResult struct {
 	Type         string   `json:"type"`
@@ -60,7 +58,7 @@ func registerCloudflareWARP(ctx context.Context, client *http.Client, endpointUR
 		endpointURL = defaultWarpRegisterURL
 	}
 	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
+		client = defaultWarpHTTPClient
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpointURL, bytes.NewReader(rawBody))
 	if err != nil {
@@ -242,7 +240,7 @@ func ParseWireGuardConf(raw string) (warpRegisterResult, error) {
 func (s *Server) registerWarpHandler(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	res, err := registerCloudflareWARP(ctx, s.warpClient, s.warpEndpointURL)
+	res, err := registerCloudflareWARP(ctx, s.warpClient, "")
 	if err != nil {
 		fail(w, http.StatusBadGateway, err.Error())
 		return

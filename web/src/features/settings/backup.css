@@ -1,17 +1,3 @@
-.backupExport {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px 24px;
-}
-.backupExport .settingsCardHeader {
-  flex: 1 1 270px;
-  margin: 0;
-}
-.backupExport > .btn {
-  flex: none;
-}
 .backupPicker {
   position: relative;
   display: flex;
@@ -162,22 +148,6 @@
   display: grid;
   gap: 14px;
   margin: 0;
-}
-.backupScheduleHead {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-}
-.backupScheduleHead h2 {
-  font-size: 15px;
-  font-weight: 600;
-}
-.backupScheduleHead p {
-  font-size: 12.5px;
-  color: var(--muted-foreground);
-  margin-top: 2px;
 }
 .backupRunMeta {
   display: flex;

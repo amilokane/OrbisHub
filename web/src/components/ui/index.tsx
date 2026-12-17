@@ -83,6 +83,9 @@ export function Dialog({
     function onKey(event: KeyboardEvent) {
       if (!dialog || dialogStack[dialogStack.length - 1] !== titleId) return;
       if (event.key === "Escape") {
+        if (event.defaultPrevented || document.querySelector(":popover-open")) {
+          return;
+        }
         event.preventDefault();
         event.stopPropagation();
         close.current();
@@ -107,9 +110,9 @@ export function Dialog({
         }
       }
     }
-    document.addEventListener("keydown", onKey, true);
+    document.addEventListener("keydown", onKey);
     return () => {
-      document.removeEventListener("keydown", onKey, true);
+      document.removeEventListener("keydown", onKey);
       const wasTop = dialogStack[dialogStack.length - 1] === titleId;
       const idx = dialogStack.indexOf(titleId);
       if (idx >= 0) dialogStack.splice(idx, 1);

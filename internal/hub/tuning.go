@@ -48,14 +48,14 @@ func (s *Server) nodePortHopRules(nodeID int64) ([]p.PortHopRule, error) {
 		}
 		var cfg spec.InboundConfig
 		if in.ConfigJSON == "" || json.Unmarshal([]byte(in.ConfigJSON), &cfg) != nil {
-			continue
+			return nil, errors.New("invalid port hopping configuration")
 		}
 		if strings.TrimSpace(cfg.Hy2HopPorts) == "" {
 			continue
 		}
 		_, norm, err := spec.ParsePortHopRanges(cfg.Hy2HopPorts)
 		if err != nil || norm == "" {
-			continue
+			return nil, errors.New("invalid port hopping ranges")
 		}
 		rules = append(rules, p.PortHopRule{
 			ListenPort: in.Port,
@@ -65,45 +65,129 @@ func (s *Server) nodePortHopRules(nodeID int64) ([]p.PortHopRule, error) {
 	return rules, nil
 }
 
-func (s *Server) syncNodePortHopping(ctx context.Context, nodeID int64) (p.TuningReply, error) {
-	n, err := s.store.GetNode(nodeID)
-	if err != nil {
-		return p.TuningReply{}, err
+func (s *Server) applyPortHops(ctx context.Context, nodeID int64, q *peer, attempt uint64, discover bool, retryDelay time.Duration) (response p.TuningReply, err error) {
+	q.hopMu.Lock()
+	defer q.hopMu.Unlock()
+	m := s.WS
+	m.mu.Lock()
+	if m.peers[nodeID] != q || q.hopAttempt != attempt || q.stopping {
+		m.mu.Unlock()
+		return response, errors.New("superseded port hopping request")
 	}
-	q, reason := s.tuningPeer(n)
-	if q == nil {
-		return p.TuningReply{Error: reason}, errors.New(reason)
-	}
+	q.hopRecheck = time.Time{}
+	q.hopResult = model.SyncResult{AttemptedAt: time.Now().Unix(), Pending: true}
+	m.mu.Unlock()
+	failure := "render"
+	defer func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.peers[nodeID] != q || q.hopAttempt != attempt {
+			return
+		}
+		q.hopResult.Pending = false
+		if err != nil {
+			q.hopResult.Error = failure
+			if errors.Is(err, context.DeadlineExceeded) {
+				q.hopResult.Error = "timeout"
+			}
+			if retryDelay == 0 {
+				q.hopRecheck = time.Now().Add(5 * time.Minute)
+				q.hopResult.RetryAt = q.hopRecheck.Unix()
+			} else {
+				q.hopResult.RetryAt = time.Now().Add(retryDelay).Unix()
+			}
+		} else if discover && !response.Status.Writable && len(response.Status.PortHops) == 0 {
+			// The optional helper can start later than the Agent. An unavailable
+			// helper cannot confirm that its persistent rules are empty.
+			if response.Status.Supported && response.Status.HelperVersion == "" {
+				q.hopRecheck = time.Now().Add(5 * time.Minute)
+			}
+			q.hopResult = model.SyncResult{}
+		}
+	}()
 	rules, err := s.nodePortHopRules(nodeID)
 	if err != nil {
-		return p.TuningReply{}, err
+		return response, err
 	}
+	failure = "delivery"
+	if discover && len(rules) == 0 {
+		// Older agents also expose the helper's persistent rules through status.
+		response, err = s.tuningCommand(ctx, q, "status", "")
+		if err != nil {
+			return response, err
+		}
+		if !response.OK {
+			failure = "rejected"
+			return response, errors.New("port hopping status rejected")
+		}
+		if len(response.Status.PortHops) == 0 {
+			return response, nil
+		}
+	}
+	discover = false
 	cmdCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	env, err := s.WS.sendToPeer(cmdCtx, q, p.HostTuning, p.TuningRequest{
 		Action:   "sync_port_hopping",
 		PortHops: rules,
 	})
-	var response p.TuningReply
 	if err != nil {
 		return response, err
 	}
+	response = p.TuningReply{}
 	if env.Type != p.HostTuningAck || json.Unmarshal(env.Payload, &response) != nil {
+		failure = "ack"
 		return response, errors.New("invalid tuning acknowledgment")
+	}
+	if !response.OK {
+		failure = "rejected"
+		return response, errors.New("port hopping rejected by agent")
 	}
 	return response, nil
 }
 
-func (s *Server) syncNodePortHoppingAsync(nodeID int64, onlyIfConfigured bool) {
+func (s *Server) beginPortHops(nodeID int64) (*peer, uint64) {
+	s.WS.mu.Lock()
+	defer s.WS.mu.Unlock()
+	q := s.WS.peers[nodeID]
+	if q == nil || !q.supportsTuning || q.stopping {
+		return nil, 0
+	}
+	q.hopRecheck = time.Time{}
+	q.hopAttempt++
+	return q, q.hopAttempt
+}
+
+func (s *Server) syncNodePortHoppingAsync(nodeID int64, discover bool) {
+	q, attempt := s.beginPortHops(nodeID)
+	if q == nil {
+		return
+	}
+	s.schedulePortHops(nodeID, q, attempt, discover)
+}
+
+func (s *Server) schedulePortHops(nodeID int64, q *peer, attempt uint64, discover bool) {
 	s.goBackground(func() {
-		if onlyIfConfigured {
-			rules, err := s.nodePortHopRules(nodeID)
-			if err != nil || len(rules) == 0 {
+		for _, delay := range []time.Duration{5 * time.Second, 20 * time.Second, 0} {
+			_, err := s.applyPortHops(context.Background(), nodeID, q, attempt, discover, delay)
+			if err == nil {
 				return
 			}
-		}
-		if _, err := s.syncNodePortHopping(context.Background(), nodeID); err != nil {
+			s.WS.mu.Lock()
+			current := s.WS.peers[nodeID] == q && q.hopAttempt == attempt
+			s.WS.mu.Unlock()
+			if !current {
+				return
+			}
 			log.Printf("sync port hopping for node %d: %v", nodeID, err)
+			if delay == 0 {
+				return
+			}
+			select {
+			case <-q.done:
+				return
+			case <-time.After(delay):
+			}
 		}
 	})
 }
@@ -113,13 +197,22 @@ func (s *Server) tuningSyncPortHopping(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	resp, err := s.syncNodePortHopping(r.Context(), n.ID)
-	if err != nil {
-		fail(w, http.StatusBadGateway, err.Error())
+	if !n.Enabled {
+		fail(w, 502, "node_disabled")
 		return
 	}
-	if !resp.OK {
-		fail(w, http.StatusBadGateway, resp.Error)
+	q, attempt := s.beginPortHops(n.ID)
+	if q == nil {
+		fail(w, 502, "agent_unavailable")
+		return
+	}
+	resp, err := s.applyPortHops(r.Context(), n.ID, q, attempt, false, 0)
+	if err != nil {
+		if resp.Error != "" {
+			fail(w, 502, resp.Error)
+		} else {
+			fail(w, 502, err.Error())
+		}
 		return
 	}
 	reply(w, http.StatusOK, resp.Status)
@@ -221,6 +314,9 @@ func (s *Server) tuningStart(w http.ResponseWriter, r *http.Request) {
 	// selected peer to the same generation of the node.
 	s.gate.Lock()
 	defer s.gate.Unlock()
+	if !s.requestEpochCurrent(w, r) {
+		return
+	}
 	n, ok := s.tuningNode(w, r)
 	if !ok {
 		return
@@ -277,7 +373,10 @@ func (s *Server) tuningStart(w http.ResponseWriter, r *http.Request) {
 	if created {
 		job := &tuningJob{id: op.ID}
 		s.tuningJobs[n.ID] = job
-		go s.runTuning(s.restoreEpoch.Load(), n.ID, q, op.TuningOperation, job)
+		epoch := s.restoreEpoch.Load()
+		nodeID := n.ID
+		opCopy := op.TuningOperation
+		s.goBackground(func() { s.runTuning(epoch, nodeID, q, opCopy, job) })
 	}
 	replyTuningJob(w, op)
 }
@@ -291,10 +390,16 @@ func replyTuningJob(w http.ResponseWriter, op db.TuningRecord) {
 }
 
 func (s *Server) tuningCancel(w http.ResponseWriter, r *http.Request) {
+	if !emptyTuningInput(w, r) {
+		return
+	}
 	s.gate.Lock()
 	defer s.gate.Unlock()
+	if !s.requestEpochCurrent(w, r) {
+		return
+	}
 	n, ok := s.tuningNode(w, r)
-	if !ok || !emptyTuningInput(w, r) {
+	if !ok {
 		return
 	}
 	s.tuningMu.Lock()

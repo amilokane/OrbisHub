@@ -132,6 +132,63 @@ func TestBookTrafficBatchAggregationAndCrossingOnce(t *testing.T) {
 	if err != nil || updated.UploadUsed != 65 || updated.DownloadUsed != 65 || updated.TrafficUsed != 130 {
 		t.Fatalf("unexpected user usage: %+v err=%v", updated, err)
 	}
+	checkEvents := func(want int) {
+		t.Helper()
+		var events int
+		if err := s.Reader().QueryRow(`SELECT count(*) FROM user_activity_logs WHERE user_id=? AND action='quota_exhausted'`, u.ID).Scan(&events); err != nil || events != want {
+			t.Fatalf("exhaustion records=%d want %d: %v", events, want, err)
+		}
+	}
+	checkEvents(1)
+	batch := p.TrafficBatchPayload{Stream: "5f5a42b9-99ca-48c1-b277-61780c5b2178", Sequence: 1, Entries: []p.TrafficReportPayload{{InboundTag: tag, UserID: u.ID, Upload: 101, CollectedAt: now.UnixNano()}}}
+	for range 2 {
+		if next, err := s.BookBatch(n.ID, batch, now); err != nil || len(next.UserIDs) > 0 {
+			t.Fatalf("repeated exhaustion: %+v %v", next, err)
+		}
+	}
+	checkEvents(1)
+	if err = s.ResetUserTraffic(u.ID); err != nil {
+		t.Fatal(err)
+	}
+	now = time.Now().UTC().Add(time.Second)
+	batch.Sequence++
+	batch.Entries[0].CollectedAt = now.UnixNano()
+	if next, err := s.BookBatch(n.ID, batch, now); err != nil || len(next.UserIDs) != 1 {
+		t.Fatalf("missing second crossing: %+v %v", next, err)
+	}
+	checkEvents(2)
+}
+
+func TestCreateInboundsRollsBackWholeNode(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "blueprint.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	n, err := s.CreateNode(model.Node{Name: "target", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := []model.Inbound{
+		{NodeID: n.ID, KernelType: "singbox", Name: "first", Protocol: "vless", Port: 1443, Enabled: true, ConfigJSON: "{}"},
+		{NodeID: n.ID, KernelType: "xray", Name: "second", Protocol: "vless", Port: 2443, Enabled: true, ConfigJSON: "{}"},
+	}
+	if _, err := s.DB.Exec(`CREATE TRIGGER abort_second BEFORE INSERT ON inbounds WHEN NEW.port=2443 BEGIN SELECT RAISE(ABORT,'second write failed'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := s.CreateInbounds(plan); err == nil || len(rows) != 0 {
+		t.Fatal("partial batch accepted")
+	}
+	if rows, err := s.ListInboundsByNode(n.ID); err != nil || len(rows) != 0 {
+		t.Fatalf("partial rows persisted: %+v, %v", rows, err)
+	}
+	if _, err := s.DB.Exec("DROP TRIGGER abort_second"); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.CreateInbounds(plan)
+	if err != nil || len(rows) != 2 || rows[0].ID == rows[1].ID || rows[0].Port != 1443 || rows[1].Port != 2443 {
+		t.Fatalf("retry failed: %+v, %v", rows, err)
+	}
 }
 
 func TestAccessLogCursorSkipsAggregateAndDashboardAlerts(t *testing.T) {

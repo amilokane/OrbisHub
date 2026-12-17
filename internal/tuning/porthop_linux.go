@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -52,6 +53,18 @@ func (linuxHost) portHopBackend() string {
 func (h linuxHost) syncPortHops(ctx context.Context, rules []p.PortHopRule) error {
 	_, hasNFT := findTrustedTool("nft")
 	_, hasIPT := findTrustedTool("iptables")
+	active, _ := activePortHopBackend.Load().(string)
+	if len(rules) == 0 {
+		switch active {
+		case "iptables":
+			return applyPortHopsIPTables(ctx, nil)
+		case "nftables":
+			return applyPortHopsNFT(ctx, nil)
+		}
+	}
+	if active == "iptables" && hasIPT {
+		hasNFT = false
+	}
 	backend, err := syncPortHopsWithFallback(ctx, hasNFT, hasIPT, applyPortHopsNFT, applyPortHopsIPTables, rules)
 	if err == nil {
 		activePortHopBackend.Store(backend)
@@ -127,13 +140,44 @@ func applyPortHopsIPTables(ctx context.Context, rules []p.PortHopRule) error {
 	}
 	for _, bin := range bins {
 		if err := syncIPTablesBin(ctx, bin.name, bin.path, rules); err != nil {
-			if bin.name == "ip6tables" {
+			if bin.name == "ip6tables" && len(rules) > 0 {
 				continue // IPv6 NAT table may be absent on some kernels.
 			}
 			return err
 		}
 	}
 	return nil
+}
+
+func listIPTablesNAT(ctx context.Context, binName, binPath string) ([]string, error) {
+	cmd := exec.CommandContext(ctx, binPath, "-w", "5", "-t", "nat", "-S")
+	cmd.Env = append(os.Environ(), xtablesLockEnv, "LC_ALL=C")
+	listing, err := cmd.CombinedOutput()
+	if err != nil {
+		if binName == "ip6tables" && bytes.Contains(listing, []byte("Table does not exist")) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("inspect %s NAT rules: %w", binName, err)
+	}
+	return strings.Split(string(listing), "\n"), nil
+}
+
+// Old journals only contain the rules. If nft is also installed, a previous
+// fallback to iptables must be identified before replaying or clearing them.
+func restorePortHopBackend(ctx context.Context, state diskState) {
+	if len(state.PortHops) == 0 {
+		return
+	}
+	if state.PortHopBackend == "iptables" || state.PortHopBackend == "nftables" {
+		activePortHopBackend.Store(state.PortHopBackend)
+		return
+	}
+	if bin, ok := findTrustedTool("iptables"); ok {
+		lines, err := listIPTablesNAT(ctx, "iptables", bin)
+		if err == nil && (slices.Contains(lines, "-N "+iptChainName) || slices.Contains(lines, "-N "+legacyIPTChainName)) {
+			activePortHopBackend.Store("iptables")
+		}
+	}
 }
 
 func syncIPTablesBin(ctx context.Context, binName, binPath string, rules []p.PortHopRule) error {
@@ -151,25 +195,78 @@ func syncIPTablesBin(ctx context.Context, binName, binPath string, rules []p.Por
 		}
 		return nil
 	}
+	if len(rules) == 0 {
+		// A missing chain is already clean. A failed inspection or removal must
+		// leave the durable rules intact for a later retry.
+		lines, err := listIPTablesNAT(ctx, binName, binPath)
+		if err != nil {
+			return err
+		}
+		for _, chain := range []string{iptChainName, legacyIPTChainName} {
+			if !slices.Contains(lines, "-N "+chain) {
+				continue
+			}
+			for _, line := range lines {
+				if line == "-A PREROUTING -j "+chain {
+					if err := run("-t", "nat", "-D", "PREROUTING", "-j", chain); err != nil {
+						return err
+					}
+				}
+			}
+			if err := run("-t", "nat", "-F", chain); err != nil {
+				return err
+			}
+			if err := run("-t", "nat", "-X", chain); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	// Best-effort cleanup of legacy NodaHub chain after upgrade.
 	_ = run("-t", "nat", "-D", "PREROUTING", "-j", legacyIPTChainName)
 	_ = run("-t", "nat", "-F", legacyIPTChainName)
 	_ = run("-t", "nat", "-X", legacyIPTChainName)
 
-	if len(rules) == 0 {
-		_ = run("-t", "nat", "-D", "PREROUTING", "-j", iptChainName)
-		_ = run("-t", "nat", "-F", iptChainName)
-		_ = run("-t", "nat", "-X", iptChainName)
+	if restorePath, ok := findTrustedTool(binName + "-restore"); ok {
+		var script strings.Builder
+		script.WriteString("*nat\n")
+		script.WriteString(":" + iptChainName + " - [0:0]\n")
+		script.WriteString("-F " + iptChainName + "\n")
+		for _, r := range rules {
+			parsed, _, err := spec.ParsePortHopRanges(strings.Join(r.PortRanges, ","))
+			if err != nil {
+				return err
+			}
+			for _, pr := range parsed {
+				specPort := strconv.Itoa(pr.Start)
+				if pr.Start != pr.End {
+					specPort = pr.ColonString()
+				}
+				fmt.Fprintf(&script, "-A %s -p udp --dport %s -j REDIRECT --to-ports %d\n", iptChainName, specPort, r.ListenPort)
+			}
+		}
+		script.WriteString("COMMIT\n")
+		cmd := exec.CommandContext(ctx, restorePath, "--noflush", "-w", "5")
+		cmd.Env = append(os.Environ(), xtablesLockEnv)
+		cmd.Stdin = strings.NewReader(script.String())
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err != nil {
+			if msg := strings.TrimSpace(stderr.String()); msg != "" {
+				return fmt.Errorf("%s-restore: %s", binName, msg)
+			}
+			return err
+		}
+		if err := run("-t", "nat", "-C", "PREROUTING", "-j", iptChainName); err != nil {
+			if err := run("-t", "nat", "-I", "PREROUTING", "1", "-j", iptChainName); err != nil {
+				return err
+			}
+		}
 		return nil
 	}
 	_ = run("-t", "nat", "-N", iptChainName)
 	if err := run("-t", "nat", "-F", iptChainName); err != nil {
 		return err
-	}
-	if err := run("-t", "nat", "-C", "PREROUTING", "-j", iptChainName); err != nil {
-		if err := run("-t", "nat", "-I", "PREROUTING", "1", "-j", iptChainName); err != nil {
-			return err
-		}
 	}
 	for _, r := range rules {
 		parsed, _, err := spec.ParsePortHopRanges(strings.Join(r.PortRanges, ","))
@@ -184,6 +281,11 @@ func syncIPTablesBin(ctx context.Context, binName, binPath string, rules []p.Por
 			if err := run("-t", "nat", "-A", iptChainName, "-p", "udp", "--dport", specPort, "-j", "REDIRECT", "--to-ports", strconv.Itoa(r.ListenPort)); err != nil {
 				return err
 			}
+		}
+	}
+	if err := run("-t", "nat", "-C", "PREROUTING", "-j", iptChainName); err != nil {
+		if err := run("-t", "nat", "-I", "PREROUTING", "1", "-j", iptChainName); err != nil {
+			return err
 		}
 	}
 	return nil

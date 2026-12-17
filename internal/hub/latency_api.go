@@ -44,6 +44,9 @@ func (s *Server) nodeLatencyTargets(w http.ResponseWriter, r *http.Request) {
 	}
 	s.gate.Lock()
 	defer s.gate.Unlock()
+	if !s.requestEpochCurrent(w, r) {
+		return
+	}
 	node, err := s.store.GetNode(id)
 	if err != nil {
 		result(w, nil, err)
@@ -89,8 +92,8 @@ func (s *Server) nodeLatencyTargets(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		s.WS.merge(&node)
 		if changed && node.Online && len(current) > 0 {
-			go s.probeInBackground(id)
-			go s.routeInBackground(id)
+			s.goBackground(func() { s.probeInBackground(id) })
+			s.goBackground(func() { s.routeInBackground(id) })
 		}
 	}
 	result(w, node, err)

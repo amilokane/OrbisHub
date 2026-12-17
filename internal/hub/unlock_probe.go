@@ -113,9 +113,11 @@ func (s *Server) runNodeUnlockProbe(ctx context.Context, n model.Node, via strin
 	}
 	defer release()
 
+	epoch := s.restoreEpoch.Load()
+	session := s.WS.currentPeer(n.ID)
 	cmdCtx, cancel := context.WithTimeout(ctx, 28*time.Second)
 	defer cancel()
-	ack, err := s.WS.SendCommand(cmdCtx, n.ID, p.ProbeUnlock, payload)
+	ack, err := s.WS.sendToPeer(cmdCtx, session, p.ProbeUnlock, payload)
 	if err != nil {
 		return model.NodeUnlockProbe{}, http.StatusBadGateway, err
 	}
@@ -125,6 +127,11 @@ func (s *Server) runNodeUnlockProbe(ctx context.Context, n model.Node, via strin
 	}
 	if !resp.OK {
 		return model.NodeUnlockProbe{}, http.StatusBadGateway, errors.New(resp.Error)
+	}
+	s.gate.Lock()
+	defer s.gate.Unlock()
+	if s.restoreEpoch.Load() != epoch || s.WS.currentPeer(n.ID) != session {
+		return model.NodeUnlockProbe{}, http.StatusConflict, errors.New("node session changed during unlock probe")
 	}
 	if err := s.store.SetNodeUnlockProbe(n.ID, resp.Result); err != nil {
 		return model.NodeUnlockProbe{}, http.StatusInternalServerError, err
@@ -207,8 +214,8 @@ func (s *Server) runScheduledUnlockProbes(ctx context.Context, now time.Time) er
 		prevProbe := prev
 		hadPrev := hasPrev
 		via := "direct"
-		if hadPrev && (prevProbe.Via == "direct" || prevProbe.Via == "unlock") {
-			via = prevProbe.Via
+		if hadPrev && prevProbe.Via == "unlock" && n.Routing != nil && n.Routing.Unlock != nil && n.Routing.Unlock.Enabled && (n.Routing.Unlock.Type == "socks5" || n.Routing.Unlock.Type == "http") {
+			via = "unlock"
 		}
 		group.Go(func() error {
 			res, _, err := s.runNodeUnlockProbe(ctx, n, via)

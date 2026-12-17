@@ -155,15 +155,9 @@ function formatJobMessage(message: string, t: TFunction) {
     .join(" ");
 }
 
-function JobSummary({
-  job,
-  defaultDiffOpen = false,
-}: {
-  job: Job;
-  defaultDiffOpen?: boolean;
-}) {
+function JobSummary({ job }: { job: Job }) {
   const { t, i18n } = useTranslation();
-  const [diffOpen, setDiffOpen] = useState(defaultDiffOpen);
+  const [diffOpen, setDiffOpen] = useState(false);
   const formatTime = (unix: number) =>
     new Date(unix * 1000).toLocaleString(i18n.language);
   const changeCount = job.changes?.length ?? 0;
@@ -252,11 +246,6 @@ function TuningSpecs({
       icon: Gauge,
     },
     {
-      label: t("tuning.available"),
-      value: snapshot.available?.join(" · "),
-      icon: SlidersHorizontal,
-    },
-    {
       label: t("tuning.defaultQueue"),
       value: snapshot.default_qdisc,
       icon: Layers3,
@@ -274,17 +263,22 @@ function TuningSpecs({
     },
   ];
   return (
-    <dl className="tuningFacts">
-      {facts.map(({ icon: Icon, label, value }) => (
-        <div key={label}>
-          <dt>
-            <Icon size={14} aria-hidden="true" />
-            {label}
-          </dt>
-          <dd>{value || "—"}</dd>
-        </div>
-      ))}
-    </dl>
+    <div className="tuningSpecs">
+      <dl className="tuningFacts">
+        {facts.map(({ icon: Icon, label, value }) => (
+          <div key={label}>
+            <dt>
+              <Icon size={13} aria-hidden="true" />
+              {label}
+            </dt>
+            <dd>{value || "—"}</dd>
+          </div>
+        ))}
+      </dl>
+      {!!snapshot.available?.length && (
+        <small>{t("tuning.available")}: {snapshot.available.join(" · ")}</small>
+      )}
+    </div>
   );
 }
 
@@ -295,6 +289,7 @@ export function HostTuningCard({ node }: { node: Node }) {
     `${location.origin}${appPath("")}`;
   const installCommand = `curl -fsSLg '${base.replace(/'/g, "'\\''")}/install/tuning.sh' | sudo bash`;
   const { t } = useTranslation();
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [showAllRecords, setShowAllRecords] = useState(false);
   const [syncingPortHops, setSyncingPortHops] = useState(false);
   const path = `nodes/${node.id}/tuning`;
@@ -349,6 +344,7 @@ export function HostTuningCard({ node }: { node: Node }) {
   return (
     <div className="hostTuning">
       <SectionCard
+        compact
         icon={<SlidersHorizontal size={16} />}
         title={t("tuning.title")}
         className="tuningPanel"
@@ -361,7 +357,7 @@ export function HostTuningCard({ node }: { node: Node }) {
             <RefreshCw
               size={13}
               aria-hidden="true"
-              className={status.isFetching ? "latencySpin" : undefined}
+              className={status.isFetching ? "uiSpin" : undefined}
             />
             {t("refresh")}
           </Button>
@@ -492,9 +488,9 @@ export function HostTuningCard({ node }: { node: Node }) {
       </SectionCard>
 
       <SectionCard
+        compact
         icon={<Shuffle size={16} />}
         title={t("tuning.portHoppingTitle")}
-        description={t("tuning.portHoppingDesc")}
         className="tuningPanel"
         actions={
           connected && current?.writable ? (
@@ -521,7 +517,7 @@ export function HostTuningCard({ node }: { node: Node }) {
               <RefreshCw
                 size={13}
                 aria-hidden="true"
-                className={syncingPortHops ? "latencySpin" : undefined}
+                className={syncingPortHops ? "uiSpin" : undefined}
               />
               {t("tuning.syncPortHopping")}
             </Button>
@@ -533,6 +529,7 @@ export function HostTuningCard({ node }: { node: Node }) {
             <span className="muted">{t("tuning.portHopBackend")}:</span>
             <Badge>{current?.port_hop_backend || "—"}</Badge>
           </div>
+          <p className="tuningHopDesc">{t("tuning.portHoppingDesc")}</p>
           {current?.port_hops?.length ? (
             <div className="tuningHopBadges">
               {current.port_hops.map((rule) => (
@@ -548,11 +545,27 @@ export function HostTuningCard({ node }: { node: Node }) {
       </SectionCard>
 
       <SectionCard
+        compact
         icon={<History size={16} />}
-        title={t("hostDetail.tuning.records")}
-        className="tuningPanel"
+        title={
+          <button
+            className="tuningHistoryToggle"
+            type="button"
+            aria-expanded={historyOpen}
+            onClick={() => setHistoryOpen((open) => !open)}
+          >
+            {t("hostDetail.tuning.records")}
+            {history.error ? (
+              <AlertCircle size={14} className="danger" aria-label={history.error.message} />
+            ) : (
+              <Badge>{records.length}</Badge>
+            )}
+            <ChevronRight size={15} aria-hidden="true" />
+          </button>
+        }
+        className="tuningPanel tuningRecords"
       >
-        {history.error && records.length === 0 ? (
+        {historyOpen && (history.error && records.length === 0 ? (
           <div className="tuningHistoryError">
             <p role="alert">{history.error.message}</p>
             <Button className="sm" onClick={() => history.refetch()}>
@@ -564,9 +577,9 @@ export function HostTuningCard({ node }: { node: Node }) {
         ) : visibleRecords.length > 0 ? (
           <>
             <ol className="tuningHistory" aria-live="polite">
-              {visibleRecords.map((job, idx) => (
+              {visibleRecords.map((job) => (
                 <li key={job.id}>
-                  <JobSummary job={job} defaultDiffOpen={idx === 0} />
+                  <JobSummary job={job} />
                 </li>
               ))}
             </ol>
@@ -585,7 +598,7 @@ export function HostTuningCard({ node }: { node: Node }) {
           </>
         ) : (
           <p className="tuningHopEmpty">{t("tuning.noHistory")}</p>
-        )}
+        ))}
       </SectionCard>
     </div>
   );

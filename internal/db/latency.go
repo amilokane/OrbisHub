@@ -119,7 +119,7 @@ func writeLatestLatency(tx *sql.Tx, nodeID int64, res model.NodeLatency) error {
 }
 
 func (s *Store) QueryLatencyHistory(nodeID int64, sinceUnix int64) ([]LatencySample, error) {
-	rows, err := s.DB.Query(`SELECT target_name,endpoint,sampled_at,ok,latency_ms,loss_pct FROM node_latency_history
+	rows, err := s.Reader().Query(`SELECT target_name,endpoint,sampled_at,ok,latency_ms,loss_pct FROM node_latency_history
 		WHERE node_id=? AND sampled_at>=? ORDER BY sampled_at,id`, nodeID, sinceUnix)
 	if err != nil {
 		return nil, err
@@ -137,7 +137,7 @@ func (s *Store) QueryLatencyHistory(nodeID int64, sinceUnix int64) ([]LatencySam
 }
 
 func (s *Store) LatestLatencyByNode() (map[int64]model.NodeLatency, error) {
-	rows, err := s.DB.Query(`SELECT node_id,snapshot FROM node_latency_latest`)
+	rows, err := s.Reader().Query(`SELECT node_id,snapshot FROM node_latency_latest`)
 	if err != nil {
 		return nil, err
 	}

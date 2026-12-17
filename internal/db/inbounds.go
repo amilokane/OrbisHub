@@ -1,9 +1,11 @@
 package db
 
 import (
-	"github.com/orbishub/orbishub/internal/model"
-
+	"database/sql"
+	"strings"
 	"time"
+
+	"github.com/orbishub/orbishub/internal/model"
 )
 
 const inCols = `id,node_id,kernel_type,name,protocol,listen,port,share_host,share_port,cert_id,config_json,enabled,sort_order,created_at,updated_at`
@@ -13,7 +15,7 @@ func scanInbound(row interface{ Scan(...any) error }) (i model.Inbound, e error)
 	return
 }
 func (s *Store) listInbounds(filter string, args ...any) ([]model.Inbound, error) {
-	rows, e := s.DB.Query(`SELECT `+inCols+` FROM inbounds `+filter+` ORDER BY sort_order,id`, args...)
+	rows, e := s.Reader().Query(`SELECT `+inCols+` FROM inbounds `+filter+` ORDER BY sort_order,id`, args...)
 	if e != nil {
 		return nil, e
 	}
@@ -33,19 +35,40 @@ func (s *Store) ListInboundsByNode(id int64) ([]model.Inbound, error) {
 	return s.listInbounds("WHERE node_id=?", id)
 }
 func (s *Store) GetInbound(id int64) (model.Inbound, error) {
-	return scanInbound(s.DB.QueryRow(`SELECT `+inCols+` FROM inbounds WHERE id=?`, id))
+	return scanInbound(s.Reader().QueryRow(`SELECT `+inCols+` FROM inbounds WHERE id=?`, id))
 }
 func (s *Store) CreateInbound(i model.Inbound) (model.Inbound, error) {
+	result, err := s.CreateInbounds([]model.Inbound{i})
+	if err != nil {
+		return i, err
+	}
+	return result[0], nil
+}
+
+// CreateInbounds commits the planned inbounds for one node together.
+func (s *Store) CreateInbounds(planned []model.Inbound) ([]model.Inbound, error) {
+	if len(planned) == 0 {
+		return []model.Inbound{}, nil
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	created := make([]model.Inbound, 0, len(planned))
 	now := time.Now().UTC()
-	r, e := s.DB.Exec(`INSERT INTO inbounds(node_id,kernel_type,name,protocol,listen,port,share_host,share_port,cert_id,config_json,enabled,sort_order,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, i.NodeID, i.KernelType, i.Name, i.Protocol, i.Listen, i.Port, i.ShareHost, i.SharePort, i.CertID, i.ConfigJSON, i.Enabled, i.SortOrder, now, now)
-	if e != nil {
-		return i, e
+	for _, i := range planned {
+		row := tx.QueryRow(`INSERT INTO inbounds(node_id,kernel_type,name,protocol,listen,port,share_host,share_port,cert_id,config_json,enabled,sort_order,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING `+inCols, i.NodeID, i.KernelType, i.Name, i.Protocol, i.Listen, i.Port, i.ShareHost, i.SharePort, i.CertID, i.ConfigJSON, i.Enabled, i.SortOrder, now, now)
+		item, err := scanInbound(row)
+		if err != nil {
+			return nil, err
+		}
+		created = append(created, item)
 	}
-	id, e := r.LastInsertId()
-	if e != nil {
-		return i, e
+	if err = tx.Commit(); err != nil {
+		return nil, err
 	}
-	return s.GetInbound(id)
+	return created, nil
 }
 func (s *Store) UpdateInbound(i model.Inbound) error {
 	return affected(s.DB.Exec(`UPDATE inbounds SET kernel_type=?,name=?,protocol=?,listen=?,port=?,share_host=?,share_port=?,cert_id=?,config_json=?,enabled=?,sort_order=?,updated_at=? WHERE id=? AND node_id=?`, i.KernelType, i.Name, i.Protocol, i.Listen, i.Port, i.ShareHost, i.SharePort, i.CertID, i.ConfigJSON, i.Enabled, i.SortOrder, time.Now().UTC(), i.ID, i.NodeID))
@@ -54,32 +77,67 @@ func (s *Store) DeleteInbound(id int64) error {
 	return s.deleteAndPruneUserPolicies("DELETE FROM inbounds WHERE id=?", id)
 }
 func (s *Store) ListCertificatesByIDs(ids []int64) ([]model.Certificate, error) {
-	out := []model.Certificate{}
-	seen := map[int64]bool{}
+	unique := make([]int64, 0, len(ids))
+	seen := make(map[int64]bool, len(ids))
 	for _, id := range ids {
 		if seen[id] {
 			continue
 		}
 		seen[id] = true
-		c, e := s.GetCertificate(id)
+		unique = append(unique, id)
+	}
+	if len(unique) == 0 {
+		return []model.Certificate{}, nil
+	}
+	byID := make(map[int64]model.Certificate, len(unique))
+	const chunkSize = 400
+	for start := 0; start < len(unique); start += chunkSize {
+		end := min(start+chunkSize, len(unique))
+		chunk := unique[start:end]
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		marks := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
+		rows, e := s.Reader().Query(certSelect+`WHERE id IN (`+marks+`)`, args...)
 		if e != nil {
 			return nil, e
+		}
+		for rows.Next() {
+			c, e := scanCert(rows)
+			if e != nil {
+				rows.Close()
+				return nil, e
+			}
+			byID[c.ID] = c
+		}
+		if e := rows.Err(); e != nil {
+			rows.Close()
+			return nil, e
+		}
+		rows.Close()
+	}
+	out := make([]model.Certificate, 0, len(unique))
+	for _, id := range unique {
+		c, ok := byID[id]
+		if !ok {
+			return nil, sql.ErrNoRows
 		}
 		out = append(out, c)
 	}
 	return out, nil
 }
 func (s *Store) AuthorizedUsers(n model.Node, ins []model.Inbound) (map[int64][]model.User, error) {
-	us, e := s.queryUsers(`SELECT ` + userCols + `,0,0,NULL FROM users ORDER BY id`)
+	if len(ins) == 0 {
+		return map[int64][]model.User{}, nil
+	}
+	now := time.Now().Unix()
+	us, e := s.queryUserRows(`SELECT `+userCols+`,0,0,NULL FROM users WHERE enabled AND suspended_until<=? AND (expire_at=0 OR expire_at>?) AND (traffic_limit=0 OR traffic_used<traffic_limit) ORDER BY id`, false, now, now)
 	if e != nil {
 		return nil, e
 	}
 	out := map[int64][]model.User{}
-	now := time.Now().Unix()
 	for _, u := range us {
-		if u.Status(now) != "active" {
-			continue
-		}
 		for _, i := range ins {
 			if model.PolicyAllows(u.Policy, n, i) {
 				out[i.ID] = append(out[i.ID], u)

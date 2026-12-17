@@ -18,7 +18,7 @@ func scanCert(r interface{ Scan(...any) error }) (c model.Certificate, e error) 
 			if json.Unmarshal([]byte(c.DNSConfigJSON), &dns) == nil {
 				c.DNSProvider = dns["provider"]
 			}
-		} else if c.ACMEChallenge == "cloudflare" || c.ACMEChallenge == "dnspod" || c.ACMEChallenge == "alidns" {
+		} else if c.ACMEChallenge == "cloudflare" || c.ACMEChallenge == "dnspod" || c.ACMEChallenge == "alidns" || c.ACMEChallenge == "porkbun" || c.ACMEChallenge == "desec" {
 			c.DNSProvider = c.ACMEChallenge
 		}
 	}
@@ -96,7 +96,7 @@ type NodeKernelRef struct {
 }
 
 func (s *Store) ListNodesUsingCertificate(id int64) ([]NodeKernelRef, error) {
-	r, e := s.DB.Query(`SELECT DISTINCT node_id,kernel_type FROM inbounds WHERE cert_id=?`, id)
+	r, e := s.Reader().Query(`SELECT DISTINCT node_id,kernel_type FROM inbounds WHERE cert_id=?`, id)
 	if e != nil {
 		return nil, e
 	}

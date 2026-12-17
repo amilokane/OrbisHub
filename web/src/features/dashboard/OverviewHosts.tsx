@@ -22,7 +22,13 @@ import { RouteTag, V6RouteTag, knownRoute } from "../latency/RouteModal";
 import { severity } from "../latency/latencyModel";
 import { targetDisplayName } from "../latency/presets";
 import { formatRate } from "./OverviewStats";
-import { dueDays, hostIssues, kernelIssues, kernelTotals } from "./health";
+import {
+  dueDays,
+  hasNodeUnlock,
+  hostIssues,
+  kernelIssues,
+  kernelTotals,
+} from "./health";
 import "./hosts-table.css";
 
 const filters = {
@@ -192,7 +198,7 @@ function HostName({ node }: { node: Node }) {
         )
         .join(t("management.separator"))
     : t("dashboard.kernelRatio", kernels);
-  const hasUnlock = Boolean(node.routing?.unlock?.enabled);
+  const hasUnlock = hasNodeUnlock(node);
 
   return (
     <div className="fleetIdentity">

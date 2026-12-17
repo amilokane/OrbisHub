@@ -1,12 +1,3 @@
-.hostPageHead {
-  margin-bottom: 17px;
-}
-.hostPageHead h1 {
-  margin: 0 0 4px;
-}
-.hostPageHead p {
-  font-size: 13px;
-}
 .hostTabs {
   display: flex;
   align-items: stretch;
@@ -146,12 +137,7 @@
 }
 @media (prefers-reduced-motion: no-preference) {
   .hostCard .isOnline {
-    animation: hostPulse 3s ease-in-out infinite alternate;
-  }
-}
-@keyframes hostPulse {
-  to {
-    box-shadow: 0 0 0 2px color-mix(in oklch, var(--success) 4%, transparent);
+    animation: onlineDotPulse 3s ease-in-out infinite alternate;
   }
 }
 .hostName {

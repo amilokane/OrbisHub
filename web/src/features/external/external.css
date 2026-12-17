@@ -173,12 +173,9 @@
   border-color: var(--foreground);
   box-shadow: 0 0 0 1px var(--foreground);
 }
-.externalSpin {
-  animation: external-spin 0.9s linear infinite;
-}
-@keyframes external-spin {
-  to {
-    transform: rotate(360deg);
+@media (prefers-reduced-motion: no-preference) {
+  .externalSpin {
+    animation: ui-spin 0.9s linear infinite;
   }
 }
 @media (max-width: 520px) {

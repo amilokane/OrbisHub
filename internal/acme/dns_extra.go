@@ -109,6 +109,9 @@ func (p *porkbunProvider) Present(domain, token, keyAuth string) error {
 		}
 		lastErr = err
 	}
+	if lastErr == nil {
+		lastErr = errors.New("invalid domain")
+	}
 	return fmt.Errorf("porkbun present TXT %s: %w", fqdn, lastErr)
 }
 
@@ -135,6 +138,7 @@ type desecProvider struct {
 	token   string
 	baseURL string
 	client  *http.Client
+	mu      sync.Mutex
 }
 
 func newDESECProvider(token string) (*desecProvider, error) {
@@ -148,52 +152,91 @@ func newDESECProvider(token string) (*desecProvider, error) {
 	}, nil
 }
 
-func (d *desecProvider) request(method, path string, payload any) error {
+func (d *desecProvider) requestJSON(method, path string, payload, out any) (int, error) {
 	var body io.Reader
 	if payload != nil {
 		raw, err := json.Marshal(payload)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		body = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequest(method, strings.TrimRight(d.baseURL, "/")+path, body)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	req.Header.Set("Authorization", "Token "+d.token)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := d.client.Do(req)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("deSEC API HTTP %d", resp.StatusCode)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+	if err != nil {
+		return resp.StatusCode, err
 	}
-	return nil
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return resp.StatusCode, fmt.Errorf("deSEC API HTTP %d", resp.StatusCode)
+	}
+	if out != nil && len(data) > 0 {
+		if err := json.Unmarshal(data, out); err != nil {
+			return resp.StatusCode, err
+		}
+	}
+	return resp.StatusCode, nil
 }
 
 func (d *desecProvider) Present(domain, token, keyAuth string) error {
 	info := dns01.GetChallengeInfo(domain, keyAuth)
 	fqdn := strings.ToLower(strings.TrimSuffix(info.EffectiveFQDN, "."))
+	quoted := fmt.Sprintf("%q", info.Value)
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	var lastErr error
 	for _, zone := range candidateZones(fqdn) {
 		sub := strings.TrimSuffix(fqdn, "."+zone)
 		if sub == fqdn {
 			sub = ""
 		}
-		err := d.request(http.MethodPut, "/"+zone+"/rrsets/", []map[string]any{{
+		subPath := sub
+		if subPath == "" {
+			subPath = "@"
+		}
+		records := []string{quoted}
+		var existing struct {
+			Records []string `json:"records"`
+		}
+		status, getErr := d.requestJSON(http.MethodGet, "/"+zone+"/rrsets/"+subPath+"/TXT/", nil, &existing)
+		if getErr == nil {
+			records = append([]string(nil), existing.Records...)
+			found := false
+			for _, r := range records {
+				if r == quoted {
+					found = true
+					break
+				}
+			}
+			if !found {
+				records = append(records, quoted)
+			}
+		} else if status != http.StatusNotFound && status != 0 {
+			lastErr = getErr
+			continue
+		}
+		_, err := d.requestJSON(http.MethodPut, "/"+zone+"/rrsets/", []map[string]any{{
 			"subname": sub,
 			"type":    "TXT",
 			"ttl":     3600,
-			"records": []string{fmt.Sprintf("%q", info.Value)},
-		}})
+			"records": records,
+		}}, nil)
 		if err == nil {
 			return nil
 		}
 		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = errors.New("invalid domain")
 	}
 	return fmt.Errorf("deSEC present TXT %s: %w", fqdn, lastErr)
 }
@@ -201,19 +244,45 @@ func (d *desecProvider) Present(domain, token, keyAuth string) error {
 func (d *desecProvider) CleanUp(domain, token, keyAuth string) error {
 	info := dns01.GetChallengeInfo(domain, keyAuth)
 	fqdn := strings.ToLower(strings.TrimSuffix(info.EffectiveFQDN, "."))
+	quoted := fmt.Sprintf("%q", info.Value)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var lastErr error
 	for _, zone := range candidateZones(fqdn) {
 		sub := strings.TrimSuffix(fqdn, "."+zone)
 		if sub == fqdn {
 			sub = ""
 		}
-		if err := d.request(http.MethodPut, "/"+zone+"/rrsets/", []map[string]any{{
+		subPath := sub
+		if subPath == "" {
+			subPath = "@"
+		}
+		var existing struct {
+			Records []string `json:"records"`
+		}
+		status, getErr := d.requestJSON(http.MethodGet, "/"+zone+"/rrsets/"+subPath+"/TXT/", nil, &existing)
+		if getErr != nil {
+			if status != http.StatusNotFound {
+				lastErr = getErr
+			}
+			continue
+		}
+		remaining := make([]string, 0, len(existing.Records))
+		for _, r := range existing.Records {
+			if r != quoted {
+				remaining = append(remaining, r)
+			}
+		}
+		_, err := d.requestJSON(http.MethodPut, "/"+zone+"/rrsets/", []map[string]any{{
 			"subname": sub,
 			"type":    "TXT",
 			"ttl":     3600,
-			"records": []string{},
-		}}); err == nil {
+			"records": remaining,
+		}}, nil)
+		if err == nil {
 			return nil
 		}
+		lastErr = err
 	}
-	return nil
+	return lastErr
 }

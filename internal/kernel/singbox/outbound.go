@@ -81,7 +81,7 @@ func ClientOutbound(ep spec.ProxyEndpoint, tag string, insecure bool) map[string
 				fp = "chrome"
 			}
 		}
-		if fp != "" {
+		if fp != "" && ep.Protocol != "hysteria2" && ep.Protocol != "tuic" {
 			tls["utls"] = obj{"enabled": true, "fingerprint": fp}
 		}
 		out["tls"] = tls

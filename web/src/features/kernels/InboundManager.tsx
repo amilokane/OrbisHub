@@ -25,7 +25,29 @@ import { InboundForm } from "./InboundForm";
 import { InboundRow } from "./InboundRow";
 import { invalidateInbounds } from "./invalidateInbounds";
 import { stackLabel } from "./stackLabels";
-import type { Inbound, InboundConfig, KernelCapabilities } from "./types";
+import {
+  type Inbound,
+  type InboundConfig,
+  type KernelCapabilities,
+  readConfig,
+} from "./types";
+import "./kernels.css";
+
+function listenNetworks(item: Inbound, kernels: KernelCapabilities[]) {
+  const networks = kernels
+    .find((kernel) => kernel.type === item.kernel_type)
+    ?.protocols.find((p) => p.protocol === item.protocol)?.networks;
+  // Match PortNetworks: Shadowsocks can reserve just one of TCP and UDP.
+  if (item.protocol === "shadowsocks" || !networks?.length) {
+    try {
+      const { transport } = readConfig(item.config_json);
+      if (transport === "tcp" || transport === "udp") return [transport];
+    } catch {
+      // Still show the port if the saved configuration is unreadable.
+    }
+  }
+  return networks?.length ? networks : [""];
+}
 
 type Modal =
   | { action: "newInbound" }
@@ -72,6 +94,17 @@ export function InboundManager({
   const [modal, open] = useState<Modal | null>(null);
   const hostDetail = nodeId !== undefined;
   const hideFilters = hostDetail && records.length < 6;
+  const showSearch = !hostDetail || records.length > 3 || search !== "";
+  const occupied = new Set<string>();
+  if (hideFilters) {
+    for (const item of records) {
+      if (!item.enabled || item.node_id !== nodeId) continue;
+      for (const network of listenNetworks(item, kernels)) {
+        const suffix = network ? `/${network.toUpperCase()}` : "";
+        occupied.add(`:${item.port}${suffix}`);
+      }
+    }
+  }
   useEffect(() => {
     if (hideFilters) {
       setKernel("");
@@ -229,12 +262,24 @@ export function InboundManager({
           {!hosts.length && <Link to="/hosts">{t("createHostFirst")}</Link>}
         </>
       )}
-      <div className="managementToolbar">
-        <SearchBox
-          label={t(hostDetail ? "hostDetail.inboundSearch" : "inboundSearch")}
-          value={search}
-          onChange={setSearch}
-        />
+      <div
+        className={`managementToolbar${hideFilters ? " hostInboundToolbar" : ""}`}
+      >
+        {hideFilters && (
+          <div className="hostInboundPorts">
+            <span>{t("hostDetail.occupiedPorts", "Ports in use")}</span>
+            {occupied.size
+              ? Array.from(occupied, (port) => <code key={port}>{port}</code>)
+              : "—"}
+          </div>
+        )}
+        {showSearch && (
+          <SearchBox
+            label={t(hostDetail ? "hostDetail.inboundSearch" : "inboundSearch")}
+            value={search}
+            onChange={setSearch}
+          />
+        )}
         <div className="toolbarGroup">
           {!hideFilters && (
             <>
@@ -344,7 +389,7 @@ export function InboundManager({
         modal.action !== "deleteInbound" &&
         modal.action !== "blueprint" && (
           <Dialog
-            variant={modal.action === "management.share" ? "modal" : "drawer"}
+            variant="modal"
             size={modal.action === "management.share" ? "md" : "lg"}
             title={t(modal.action)}
             onClose={dismiss}

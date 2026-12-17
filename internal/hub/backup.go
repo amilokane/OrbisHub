@@ -3,6 +3,7 @@ package hub
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/orbishub/orbishub/internal/crypto"
@@ -23,7 +25,32 @@ import (
 	"github.com/orbishub/orbishub/internal/notify"
 )
 
-const maxBackupBytes = 64 << 20
+const (
+	maxBackupBytes = 64 << 20
+	// Base64 adds one third, plus GCM authentication and the JSON envelope.
+	maxBackupFileBytes = 86 << 20
+)
+
+var (
+	errBackupJSONSize = errors.New("configuration exceeds the 64 MiB JSON backup limit; use a consistent SQLite backup")
+	errBackupFileSize = errors.New("encrypted backup exceeds 86 MiB")
+)
+
+func backupPassphrase(r *http.Request) (string, error) {
+	legacy := r.Header.Values("X-Backup-Passphrase")
+	encoded := r.Header.Values("X-Backup-Passphrase-Base64")
+	if len(legacy)+len(encoded) > 1 {
+		return "", errors.New("conflicting backup passphrase headers")
+	}
+	if len(encoded) == 0 {
+		return strings.TrimSpace(r.Header.Get("X-Backup-Passphrase")), nil
+	}
+	raw, err := base64.StdEncoding.Strict().DecodeString(encoded[0])
+	if err != nil || !utf8.Valid(raw) || strings.TrimSpace(string(raw)) == "" {
+		return "", errors.New("invalid encoded backup passphrase")
+	}
+	return strings.TrimSpace(string(raw)), nil
+}
 
 func (s *Server) buildBackupPayload(ctx context.Context, passphrase string) (data []byte, filename string, encrypted bool, err error) {
 	b, err := s.store.ExportBackup(ctx)
@@ -38,13 +65,16 @@ func (s *Server) buildBackupPayload(ctx context.Context, passphrase string) (dat
 		return nil, "", false, err
 	}
 	if len(raw) > maxBackupBytes {
-		return nil, "", false, errors.New("configuration exceeds the 64 MiB JSON backup limit; use a consistent SQLite backup")
+		return nil, "", false, errBackupJSONSize
 	}
 	ts := b.ExportedAt.Format("20060102-150405")
-	if strings.TrimSpace(passphrase) != "" {
-		enc, err := crypto.EncryptBackup(raw, passphrase)
+	if trimmed := strings.TrimSpace(passphrase); trimmed != "" {
+		enc, err := crypto.EncryptBackup(raw, trimmed)
 		if err != nil {
 			return nil, "", false, err
+		}
+		if len(enc) > maxBackupFileBytes {
+			return nil, "", false, errBackupFileSize
 		}
 		return enc, fmt.Sprintf("orbishub-backup-%s.enc.json", ts), true, nil
 	}
@@ -52,14 +82,18 @@ func (s *Server) buildBackupPayload(ctx context.Context, passphrase string) (dat
 }
 
 func (s *Server) exportBackup(w http.ResponseWriter, r *http.Request) {
-	passphrase := strings.TrimSpace(r.Header.Get("X-Backup-Passphrase"))
-	raw, filename, _, err := s.buildBackupPayload(r.Context(), passphrase)
+	passphrase, err := backupPassphrase(r)
+	if err != nil || (r.URL.Query().Get("encrypted") == "1" && passphrase == "") {
+		fail(w, 400, "invalid or missing backup passphrase")
+		return
+	}
+	raw, filename, encrypted, err := s.buildBackupPayload(r.Context(), passphrase)
 	if err != nil {
 		if errors.Is(err, db.ErrInvalidBackup) {
 			fail(w, http.StatusConflict, err.Error()+"; correct the setting before export")
 			return
 		}
-		if strings.Contains(err.Error(), "64 MiB") {
+		if errors.Is(err, errBackupJSONSize) || errors.Is(err, errBackupFileSize) {
 			fail(w, http.StatusRequestEntityTooLarge, err.Error())
 			return
 		}
@@ -68,6 +102,9 @@ func (s *Server) exportBackup(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
+	if encrypted {
+		w.Header().Set("X-Backup-Encrypted", "1")
+	}
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
 	w.Write(raw)
 }
@@ -142,7 +179,7 @@ func (s *Server) downloadBackupSnapshot(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) runBackupNow(w http.ResponseWriter, r *http.Request) {
-	res, err := s.executeScheduledBackup(r.Context(), true)
+	res, err := s.executeScheduledBackup(r.Context(), true, nil)
 	if err != nil {
 		fail(w, http.StatusBadGateway, err.Error())
 		return
@@ -150,12 +187,31 @@ func (s *Server) runBackupNow(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusOK, res)
 }
 
-func (s *Server) executeScheduledBackup(ctx context.Context, manual bool) (map[string]any, error) {
+func (s *Server) executeScheduledBackup(ctx context.Context, manual bool, admin *telegramAdmin) (map[string]any, error) {
+	s.backupMu.Lock()
+	defer s.backupMu.Unlock()
+	epoch := s.restoreEpoch.Load()
 	settings, err := s.store.GetAll()
 	if err != nil {
 		return nil, err
 	}
 	cfg := settings.BackupSchedule
+	if admin != nil {
+		// Recheck after waiting for another backup. Only record destination
+		// names from the exact configuration used for this delivery.
+		if admin.epoch != epoch || !admin.authorized(settings.Telegram) {
+			return nil, errors.New("Telegram administrator authorization changed")
+		}
+		if cfg.TargetLocal {
+			admin.backupTargets = append(admin.backupTargets, "local")
+		}
+		if cfg.TargetTelegram {
+			admin.backupTargets = append(admin.backupTargets, "telegram")
+		}
+		if cfg.TargetWebDAV {
+			admin.backupTargets = append(admin.backupTargets, "webdav")
+		}
+	}
 	if !manual {
 		if !cfg.Enabled {
 			return nil, nil
@@ -169,17 +225,25 @@ func (s *Server) executeScheduledBackup(ctx context.Context, manual bool) (map[s
 		}
 	}
 	data, filename, encrypted, err := s.buildBackupPayload(ctx, cfg.Passphrase)
+	// Restore updates the epoch after committing the entire database. Wait for
+	// an in-flight restore before using pre-restore delivery settings.
+	s.restoreMu.RLock()
+	current := s.restoreEpoch.Load() == epoch
+	s.restoreMu.RUnlock()
+	if !current {
+		return nil, errors.New("database restored during backup")
+	}
 	if err != nil {
-		s.recordBackupRunStatus(cfg, "failed", err.Error())
+		s.recordBackupRunStatus(epoch, "failed", err.Error())
 		return nil, err
 	}
 	var delivered []string
 	var errs []string
-	if cfg.TargetLocal || (!cfg.TargetTelegram && !cfg.TargetWebDAV) {
+	if cfg.TargetLocal {
 		dir := s.backupsDir()
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			errs = append(errs, "local mkdir: "+err.Error())
-		} else if err := os.WriteFile(filepath.Join(dir, filename), data, 0600); err != nil {
+		} else if err := writeFileAtomic(filepath.Join(dir, filename), data, 0600); err != nil {
 			errs = append(errs, "local write: "+err.Error())
 		} else {
 			delivered = append(delivered, "local")
@@ -187,14 +251,12 @@ func (s *Server) executeScheduledBackup(ctx context.Context, manual bool) (map[s
 		}
 	}
 	if cfg.TargetTelegram {
-		if !settings.Telegram.Enabled || settings.Telegram.BotToken == "" || settings.Telegram.ChatID == "" {
+		if !encrypted {
+			errs = append(errs, "telegram: encrypted backup required")
+		} else if !settings.Telegram.Enabled || settings.Telegram.BotToken == "" || settings.Telegram.ChatID == "" {
 			errs = append(errs, "telegram: not configured")
 		} else {
-			encLabel := "明文"
-			if encrypted {
-				encLabel = "AES-256-GCM 加密"
-			}
-			caption := fmt.Sprintf("OrbisHub 自动备份 · %s (%s, %s)", filename, encLabel, notify.FormatBytes(int64(len(data))))
+			caption := fmt.Sprintf("OrbisHub 自动备份 · %s (AES-256-GCM 加密, %s)", filename, notify.FormatBytes(int64(len(data))))
 			if err := notify.SendTelegramDocument(ctx, s.notificationClient, settings.Telegram, filename, data, caption); err != nil {
 				errs = append(errs, "telegram: "+err.Error())
 			} else {
@@ -213,12 +275,18 @@ func (s *Server) executeScheduledBackup(ctx context.Context, manual bool) (map[s
 			delivered = append(delivered, "webdav")
 		}
 	}
+	if len(delivered) == 0 && len(errs) == 0 {
+		errs = append(errs, "select at least one backup target")
+	}
 	if len(errs) > 0 {
 		msg := strings.Join(errs, "; ")
-		s.recordBackupRunStatus(cfg, "failed", msg)
+		if len(delivered) > 0 {
+			msg = "delivered to " + strings.Join(delivered, ", ") + "; " + msg
+		}
+		s.recordBackupRunStatus(epoch, "failed", msg)
 		return nil, errors.New(msg)
 	}
-	s.recordBackupRunStatus(cfg, "ok", "")
+	s.recordBackupRunStatus(epoch, "ok", "")
 	return map[string]any{
 		"status":    "ok",
 		"filename":  filename,
@@ -226,6 +294,40 @@ func (s *Server) executeScheduledBackup(ctx context.Context, manual bool) (map[s
 		"encrypted": encrypted,
 		"delivered": delivered,
 	}, nil
+}
+
+func writeFileAtomic(dst string, data []byte, perm os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".orbishub-backup-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, dst); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 func (s *Server) pruneLocalBackups(dir string, keep int) {
@@ -255,9 +357,12 @@ func (s *Server) pruneLocalBackups(dir string, keep int) {
 	}
 }
 
-func (s *Server) recordBackupRunStatus(cfg model.BackupScheduleConfig, status, errMsg string) {
+func (s *Server) recordBackupRunStatus(epoch uint64, status, errMsg string) {
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
+	if s.restoreEpoch.Load() != epoch {
+		return
+	}
 	m, err := s.store.GetAll()
 	if err != nil {
 		return
@@ -293,7 +398,7 @@ func (s *Server) validateBackupSettings(settings map[string]string) error {
 			n, err := strconv.Atoi(v)
 			valid = err == nil && n >= 0 && n <= 168
 		case "portal_announcement":
-			valid = len(v) <= 2000
+			valid = utf8.RuneCountInString(v) <= 2000
 		case "latency_targets":
 			var targets []model.LatencyTarget
 			valid = json.Unmarshal([]byte(v), &targets) == nil && targets != nil && validateLatencyTargets(targets) == nil
@@ -342,24 +447,32 @@ func (s *Server) validateBackupExternalSubscriptions(subs []model.ExternalSubscr
 }
 
 func (s *Server) restoreBackup(w http.ResponseWriter, r *http.Request) {
-	if r.ContentLength > maxBackupBytes {
-		fail(w, http.StatusRequestEntityTooLarge, "backup exceeds 64 MiB")
+	passphrase, err := backupPassphrase(r)
+	if err != nil {
+		fail(w, 400, err.Error())
 		return
 	}
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBackupBytes))
+	if r.ContentLength > maxBackupFileBytes {
+		fail(w, 413, "backup file exceeds 86 MiB")
+		return
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBackupFileBytes))
 	if err != nil {
 		var sizeErr *http.MaxBytesError
 		if errors.As(err, &sizeErr) {
-			fail(w, http.StatusRequestEntityTooLarge, "backup exceeds 64 MiB")
+			fail(w, http.StatusRequestEntityTooLarge, "backup file exceeds 86 MiB")
 		} else {
 			fail(w, http.StatusBadRequest, "failed to read backup")
 		}
 		return
 	}
-	passphrase := strings.TrimSpace(r.Header.Get("X-Backup-Passphrase"))
 	plain, _, decErr := crypto.DecryptBackup(raw, passphrase)
 	if decErr != nil {
 		fail(w, http.StatusBadRequest, decErr.Error())
+		return
+	}
+	if len(plain) > maxBackupBytes {
+		fail(w, 413, "backup JSON exceeds 64 MiB")
 		return
 	}
 	decoder := json.NewDecoder(bytes.NewReader(plain))
@@ -400,7 +513,7 @@ func (s *Server) restoreBackup(w http.ResponseWriter, r *http.Request) {
 		result(w, nil, err)
 		return
 	}
-	reply(w, http.StatusOK, map[string]any{"status": "ok", "counts": b.Data.Counts()})
+	reply(w, http.StatusOK, map[string]any{"status": "ok", "counts": b.Data.Counts(), "hub_public_url": b.Data.Settings["hub_public_url"]})
 }
 
 func (s *Server) installBackup(ctx context.Context, b *db.Backup) error {
@@ -440,7 +553,9 @@ func (s *Server) installBackup(ctx context.Context, b *db.Backup) error {
 	s.setSubPath(b.Data.Settings["sub_path"])
 	restored := make(map[string]bool, len(b.Data.Nodes))
 	for _, row := range b.Data.Nodes {
-		restored[row["token"].(string)] = true
+		if tok, ok := row["token"].(string); ok {
+			restored[tok] = true
+		}
 	}
 	for token, q := range m.retired {
 		if restored[token] {
@@ -464,14 +579,15 @@ func (s *Server) installBackup(ctx context.Context, b *db.Backup) error {
 	clear(m.routes)
 	clear(m.unlockProbes)
 	m.rates = nil
-	routes, err := s.store.ListNodeRoutes()
-	if err == nil {
+	if routes, rerr := s.store.ListNodeRoutes(); rerr == nil {
 		m.routes = routes
+	} else {
+		log.Printf("reload node routes after restore: %v", rerr)
 	}
 	m.mu.Unlock()
 	for _, q := range stops {
 		s.beginNodeStop(model.Node{}, q)
 	}
 	s.resetOfflineAlerts()
-	return err
+	return nil
 }

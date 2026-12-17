@@ -58,52 +58,58 @@ func pruneUserPolicies(ctx context.Context, tx *sql.Tx) error {
 	missingNode := func(id int64) bool { return !nodes[id] }
 	missingInbound := func(id int64) bool { return !inbounds[id] }
 	missingExtSub := func(id int64) bool { return !extSubs[id] }
-	rows, err := tx.QueryContext(ctx, "SELECT id,policy_json FROM users")
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	updates := make(map[int64]string)
-	for rows.Next() {
-		var id int64
-		var raw []byte
-		var p model.AccessPolicy
-		if err := rows.Scan(&id, &raw); err != nil {
-			return err
-		}
-		if err := json.Unmarshal(raw, &p); err != nil {
-			return err
-		}
-		nodeCount, inboundCount := len(p.NodeIDs), len(p.InboundIDs)
-		denied := len(p.DenyNodes) + len(p.DenyInbounds)
-		extSubCount := len(p.ExternalSubIDs)
-		p.NodeIDs = slices.DeleteFunc(p.NodeIDs, missingNode)
-		p.InboundIDs = slices.DeleteFunc(p.InboundIDs, missingInbound)
-		p.DenyNodes = slices.DeleteFunc(p.DenyNodes, missingNode)
-		p.DenyInbounds = slices.DeleteFunc(p.DenyInbounds, missingInbound)
-		p.ExternalSubIDs = slices.DeleteFunc(p.ExternalSubIDs, missingExtSub)
-		if nodeCount == len(p.NodeIDs) && inboundCount == len(p.InboundIDs) && denied == len(p.DenyNodes)+len(p.DenyInbounds) && extSubCount == len(p.ExternalSubIDs) {
-			continue
-		}
-		if nodeCount > 0 && len(p.NodeIDs) == 0 {
-			p.RequireNodeID = true
-		}
-		if inboundCount > 0 && len(p.InboundIDs) == 0 {
-			p.RequireInboundID = true
-		}
-		raw, err := json.Marshal(p)
+	pruneTable := func(table string) error {
+		rows, err := tx.QueryContext(ctx, "SELECT id,policy_json FROM "+table)
 		if err != nil {
 			return err
 		}
-		updates[id] = string(raw)
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	for id, policy := range updates {
-		if _, err := tx.ExecContext(ctx, "UPDATE users SET policy_json=? WHERE id=?", policy, id); err != nil {
+		defer rows.Close()
+		updates := make(map[int64]string)
+		for rows.Next() {
+			var id int64
+			var raw []byte
+			var p model.AccessPolicy
+			if err := rows.Scan(&id, &raw); err != nil {
+				return err
+			}
+			if err := json.Unmarshal(raw, &p); err != nil {
+				return err
+			}
+			nodeCount, inboundCount := len(p.NodeIDs), len(p.InboundIDs)
+			denied := len(p.DenyNodes) + len(p.DenyInbounds)
+			extSubCount := len(p.ExternalSubIDs)
+			p.NodeIDs = slices.DeleteFunc(p.NodeIDs, missingNode)
+			p.InboundIDs = slices.DeleteFunc(p.InboundIDs, missingInbound)
+			p.DenyNodes = slices.DeleteFunc(p.DenyNodes, missingNode)
+			p.DenyInbounds = slices.DeleteFunc(p.DenyInbounds, missingInbound)
+			p.ExternalSubIDs = slices.DeleteFunc(p.ExternalSubIDs, missingExtSub)
+			if nodeCount == len(p.NodeIDs) && inboundCount == len(p.InboundIDs) && denied == len(p.DenyNodes)+len(p.DenyInbounds) && extSubCount == len(p.ExternalSubIDs) {
+				continue
+			}
+			if nodeCount > 0 && len(p.NodeIDs) == 0 {
+				p.RequireNodeID = true
+			}
+			if inboundCount > 0 && len(p.InboundIDs) == 0 {
+				p.RequireInboundID = true
+			}
+			raw, err := json.Marshal(p)
+			if err != nil {
+				return err
+			}
+			updates[id] = string(raw)
+		}
+		if err := rows.Err(); err != nil {
 			return err
 		}
+		for id, policy := range updates {
+			if _, err := tx.ExecContext(ctx, "UPDATE "+table+" SET policy_json=? WHERE id=?", policy, id); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
-	return nil
+	if err := pruneTable("users"); err != nil {
+		return err
+	}
+	return pruneTable("policy_groups")
 }

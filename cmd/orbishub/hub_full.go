@@ -73,10 +73,10 @@ func runHub(ctx context.Context, stop context.CancelFunc, args []string) error {
 		return e
 	case <-ctx.Done():
 	}
+	cancelReqs()
 	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	e = srv.Shutdown(shutdown)
-	cancelReqs()
 	stopScheduler()
 	h.Close()
 	return e

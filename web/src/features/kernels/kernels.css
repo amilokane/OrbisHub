@@ -70,7 +70,38 @@
   overflow-wrap: anywhere;
   font-size: 13px;
 }
-.kernelControlBody {
+.kernelControl .sectionCardTitleGroup {
+  flex-basis: 100px;
+}
+.kernelControl.isRunning .sectionCardIcon {
+  color: var(--success);
+  background: color-mix(in oklch, var(--success) 10%, var(--card));
+  border-color: color-mix(in oklch, var(--success) 24%, var(--border));
+}
+.card.sectionCard.kernelControl.isUninstalled {
+  border: 1px dashed color-mix(in oklch, var(--foreground) 16%, var(--border));
+  background: color-mix(in oklch, var(--muted) 38%, var(--card));
+  box-shadow: none;
+}
+.kernelControl.isUninstalled .sectionCardTitleGroup h2,
+.kernelControl.isUninstalled .sectionCardIcon {
+  color: var(--muted-foreground);
+}
+.kernelControl.isUninstalled .kernelControlBody {
+  border-top: 0;
+  justify-content: center;
+  padding-top: 0;
+}
+.kernelControl.isUninstalled .kernelActions {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+.kernelControl.isUninstalled .kernelOperations,
+.kernelControl.isUninstalled .kernelOperations .btn {
+  flex: 1;
+}
+.kernelControl .kernelControlBody {
   display: flex;
   flex-direction: column;
   gap: var(--space-3, 12px);
@@ -123,10 +154,27 @@
   color: var(--foreground);
   font: 12px / 1.35 var(--font-mono);
 }
+.kernelDetails {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 10px;
+}
+.kernelDetails:empty {
+  display: none;
+}
+.kernelDetails small.hasDropped {
+  color: color-mix(in oklch, var(--warning) 76%, var(--foreground));
+}
 .kernelMeta code {
   display: block;
+  font-weight: 650;
   width: fit-content;
   align-content: center;
+}
+.kernelHash {
+  font-size: 11px;
+  border: 1px solid var(--border);
 }
 .kernelHash span,
 .kernelMeta code {
@@ -155,23 +203,19 @@
   flex: none;
   margin-top: 2px;
 }
-.kernelDrawerStack {
+.kernelModalStack {
   display: flex;
   flex-direction: column;
   gap: 12px;
   height: 100%;
   min-height: 0;
 }
-.kernelDrawerToolbar {
+.kernelModalToolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px 12px;
-}
-.kernelDrawerHash {
-  font-size: 11px;
-  padding: 2px 6px;
 }
 .kernelRedactToggle {
   display: inline-flex;
@@ -183,9 +227,9 @@
   cursor: pointer;
 }
 .kernelCodeBlock {
-  flex: 1;
-  min-height: 360px;
-  max-height: calc(100dvh - 180px);
+  flex: 1 1 auto;
+  min-height: min(320px, 32dvh);
+  max-height: 60dvh;
   margin: 0;
   overflow: auto;
   font-size: 12px;
@@ -196,10 +240,10 @@
   min-height: 32px;
   font-size: 12px;
 }
-.kernelLogViewer {
-  flex: 1;
-  min-height: 360px;
-  max-height: calc(100dvh - 190px);
+.terminal.kernelLogViewer {
+  flex: 1 1 auto;
+  min-height: min(320px, 32dvh);
+  max-height: 60dvh;
   padding: 10px 12px;
   border-radius: 8px;
   font: 12px / 1.55 var(--font-mono);
@@ -242,6 +286,29 @@
 }
 .kernelActions .btn {
   padding-inline: 8px;
+}
+.hostInboundToolbar .managementSearch {
+  flex: 1 1 160px;
+  max-width: 230px;
+}
+.hostInboundToolbar .toolbarGroup {
+  margin-inline-start: auto;
+}
+.hostInboundPorts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  flex: 1 1 220px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.hostInboundPorts code {
+  color: var(--foreground);
+  padding: 3px 6px;
+  font-size: 11px;
+  white-space: nowrap;
 }
 .hostInboundFingerprint,
 .hostInboundStack {

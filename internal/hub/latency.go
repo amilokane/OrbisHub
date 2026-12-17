@@ -59,7 +59,7 @@ func (s *Server) probeTargets(id int64) ([]p.ProbeTarget, error) {
 	if err != nil {
 		return nil, err
 	}
-	settings, err := s.store.GetAll()
+	settings, err := s.cachedSettings()
 	if err != nil {
 		return nil, err
 	}
@@ -143,7 +143,7 @@ func (s *Server) saveLatencyIfCurrent(id int64, targets []p.ProbeTarget, res mod
 	if err != nil {
 		return nil, err
 	}
-	settings, err := s.store.GetAll()
+	settings, err := s.cachedSettings()
 	if err != nil {
 		return nil, err
 	}

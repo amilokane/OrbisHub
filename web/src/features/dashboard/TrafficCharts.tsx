@@ -320,7 +320,9 @@ function RelayPipelineList({ relays }: { relays: DashboardRelay[] }) {
             : t(
                 rel.mode === "server_detour"
                   ? "relayUI.shortServer"
-                  : "relayUI.client_chain",
+                  : rel.mode === "port_forward"
+                    ? "relayUI.port_forward"
+                    : "relayUI.client_chain",
               );
         return (
           <li key={rel.id}>
@@ -370,6 +372,9 @@ export function TopologyProtocolCard({
   ).length;
   const clientChainCount = relays.filter(
     (r) => r.enabled && r.mode === "client_chain",
+  ).length;
+  const portForwardCount = relays.filter(
+    (r) => r.enabled && r.mode === "port_forward",
   ).length;
   const extEnabled = data.external_nodes_enabled ?? 0;
 
@@ -440,6 +445,9 @@ export function TopologyProtocolCard({
                     detour: serverDetourCount,
                     chain: clientChainCount,
                   })}
+                  {portForwardCount > 0
+                    ? ` · ${portForwardCount} ${t("relayUI.port_forward")}`
+                    : ""}
                 </small>
               </div>
               <div className="topoStageCard">

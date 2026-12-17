@@ -45,7 +45,7 @@ export function initialDDNS(cfg?: NodeDDNSConfig | null): DDNSFormState {
     mode: cfg?.mode ?? "host_only",
     ip_family: cfg?.ip_family ?? "ipv4",
     interval_minutes: String(cfg?.interval_minutes || 5),
-    dns_provider: cfg?.dns_provider ?? "cloudflare",
+    dns_provider: cfg?.dns_provider || "cloudflare",
     record_domain: cfg?.record_domain ?? "",
     cert_id: cfg?.cert_id ? String(cfg.cert_id) : "",
     cf_token: "",
@@ -106,7 +106,10 @@ export function HostDDNSCard({
   const id = useId();
   const certs = useResource<Certificate[]>("certificates", { enabled: active });
   const dnsCerts = (certs.data ?? []).filter(
-    (c) => c.provider === "acme" && c.acme_challenge === "dns-01",
+    (c) =>
+      c.provider === "acme" &&
+      (Boolean(c.dns_provider) ||
+        (Boolean(c.acme_challenge) && c.acme_challenge !== "http-01")),
   );
 
   const syncNow = useMutation({
@@ -134,14 +137,15 @@ export function HostDDNSCard({
 
   return (
     <SectionCard
+      compact
       id="ddns"
       headingId={`${id}-ddns-title`}
       icon={<Waypoints size={16} />}
-      title={<label htmlFor={`${id}-ddns-enabled`}>{t("ddns.title")}</label>}
-      description={t("ddns.desc")}
+      title={<label htmlFor={`${id}-ddns-enabled`} title={t("ddns.desc")}>{t("ddns.title")}</label>}
+      description={values.enabled && t("ddns.desc")}
       actions={
         <>
-          {status?.enabled && (
+          {values.enabled && status?.enabled && (
             <Button
               className="sm subtle"
               disabled={!node.online || syncNow.isPending}
@@ -150,7 +154,7 @@ export function HostDDNSCard({
               <RefreshCw
                 size={13}
                 aria-hidden="true"
-                className={syncNow.isPending ? "latencySpin" : undefined}
+                className={syncNow.isPending ? "uiSpin" : undefined}
               />
               {t(syncNow.isPending ? "loading" : "ddns.syncNow")}
             </Button>
@@ -164,7 +168,7 @@ export function HostDDNSCard({
         </>
       }
     >
-      {(values.enabled || hasStatusBar) && (
+      {values.enabled && (
         <fieldset
           className="ddnsFieldset"
           disabled={disabled}
@@ -189,9 +193,7 @@ export function HostDDNSCard({
             </div>
           )}
 
-          {values.enabled && (
-            <>
-              <div className="routingFields3">
+          <div className="routingFields3">
                 <div className="routingField">
                   <Label>{t("ddns.mode")}</Label>
                   <Select
@@ -405,8 +407,6 @@ export function HostDDNSCard({
                   )}
                 </div>
               )}
-            </>
-          )}
         </fieldset>
       )}
     </SectionCard>

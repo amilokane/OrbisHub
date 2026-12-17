@@ -90,10 +90,7 @@ export function SystemUpdateTab() {
       mounted.current = false;
     };
   }, []);
-  const [batchProgress, setBatchProgress] = useState<{
-    current: number;
-    total: number;
-  } | null>(null);
+  const [batchTotal, setBatchTotal] = useState<number | null>(null);
   const [pending, setPending] = useState<"hub" | "agents">();
 
   async function waitForRestart(expectedVersion?: string) {
@@ -238,10 +235,7 @@ export function SystemUpdateTab() {
 
   async function upgradeAllOutdated() {
     if (!upgradeableOutdated.length) return;
-    setBatchProgress({
-      current: 0,
-      total: upgradeableOutdated.length,
-    });
+    setBatchTotal(upgradeableOutdated.length);
     try {
       const res = await api<{
         results: { node_name: string; status: string; message?: string }[];
@@ -269,7 +263,7 @@ export function SystemUpdateTab() {
     } catch (err) {
       toast.error((err as Error).message);
     } finally {
-      if (mounted.current) setBatchProgress(null);
+      if (mounted.current) setBatchTotal(null);
     }
   }
 
@@ -353,7 +347,7 @@ export function SystemUpdateTab() {
             )}
             <Button
               className="subtle sm"
-              disabled={!!batchProgress || checkNow.isPending || restarting}
+              disabled={batchTotal !== null || checkNow.isPending || restarting}
               onClick={() => checkNow.mutate()}
             >
               <RefreshCw
@@ -370,7 +364,9 @@ export function SystemUpdateTab() {
             {data.can_self_upgrade && data.update_available && (
               <Button
                 className="primary sm"
-                disabled={!!batchProgress || upgradeHub.isPending || restarting}
+                disabled={
+                  batchTotal !== null || upgradeHub.isPending || restarting
+                }
                 onClick={() => setPending("hub")}
               >
                 <ArrowUpCircle size={14} aria-hidden="true" />
@@ -563,20 +559,20 @@ export function SystemUpdateTab() {
           </div>
 
           <div className="updHeroActions">
-            {batchProgress && (
+            {batchTotal !== null && (
               <Badge className="info">
                 <LoaderCircle
                   size={12}
                   className="updSpin"
                   aria-hidden="true"
                 />
-                {batchProgress.current} / {batchProgress.total}
+                {t("systemUpdate.upgrading")} ({batchTotal})
               </Badge>
             )}
-            {(batchProgress || upgradeableOutdated.length > 0) && (
+            {(batchTotal !== null || upgradeableOutdated.length > 0) && (
               <Button
                 className="primary sm"
-                disabled={!!batchProgress || upgradeAgent.isPending}
+                disabled={batchTotal !== null || upgradeAgent.isPending}
                 onClick={() => setPending("agents")}
               >
                 <ArrowUpCircle size={14} aria-hidden="true" />
@@ -727,7 +723,7 @@ export function SystemUpdateTab() {
                                   agent.outdated ? "primary sm" : "subtle sm"
                                 }
                                 disabled={
-                                  !!batchProgress || upgradeAgent.isPending
+                                  batchTotal !== null || upgradeAgent.isPending
                                 }
                                 onClick={() =>
                                   upgradeAgent.mutate({

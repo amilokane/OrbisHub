@@ -58,13 +58,18 @@ func (s *Store) clearAdminCache() {
 
 func Open(path string) (*Store, error) {
 	isPlainFile := path != "" && path != ":memory:" && !strings.Contains(path, ":memory:") && !strings.HasPrefix(path, "file:") && !strings.Contains(path, "?")
+	openDSN := path
 	if isPlainFile {
 		if f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0600); err == nil {
 			_ = f.Chmod(0600)
 			_ = f.Close()
 		}
+		if abs, err := filepath.Abs(path); err == nil {
+			slashed := filepath.ToSlash(abs)
+			openDSN = "file:" + (&url.URL{Path: slashed}).EscapedPath() + "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_pragma=synchronous(NORMAL)"
+		}
 	}
-	d, e := sql.Open("sqlite", path)
+	d, e := sql.Open("sqlite", openDSN)
 	if e != nil {
 		return nil, e
 	}
@@ -81,7 +86,7 @@ func Open(path string) (*Store, error) {
 	if isPlainFile {
 		if abs, err := filepath.Abs(path); err == nil {
 			slashed := filepath.ToSlash(abs)
-			dsn := "file:" + (&url.URL{Path: slashed}).EscapedPath() + "?_pragma=busy_timeout(5000)&_pragma=query_only(ON)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
+			dsn := "file:" + (&url.URL{Path: slashed}).EscapedPath() + "?_pragma=busy_timeout(5000)&_pragma=query_only(ON)"
 			if rd, err := sql.Open("sqlite", dsn); err == nil {
 				rd.SetMaxOpenConns(4)
 				rd.SetMaxIdleConns(4)
@@ -206,7 +211,24 @@ func (s *Store) migrate() error {
 	if e = migrateSharedPasswords(tx); e != nil {
 		return e
 	}
+	if e = ensureIndexes(tx); e != nil {
+		return e
+	}
 	return tx.Commit()
+}
+
+func ensureIndexes(tx *sql.Tx) error {
+	_, err := tx.Exec(`
+		DROP INDEX IF EXISTS traffic_user;
+		DROP INDEX IF EXISTS tuning_node;
+		CREATE INDEX IF NOT EXISTS idx_sub_pull_time ON sub_pull_logs(pulled_at DESC, id DESC);
+		CREATE INDEX IF NOT EXISTS idx_latency_sampled_at ON node_latency_history(sampled_at);
+		CREATE INDEX IF NOT EXISTS idx_relays_entry ON relays(entry_inbound_id);
+		CREATE INDEX IF NOT EXISTS idx_relays_exit_inbound ON relays(exit_inbound_id);
+		CREATE INDEX IF NOT EXISTS idx_relays_exit_external ON relays(exit_external_id);
+		CREATE INDEX IF NOT EXISTS idx_users_policy_group ON users(policy_group_id);
+	`)
+	return err
 }
 func (s *Store) Close() error {
 	var rerr error
@@ -265,14 +287,17 @@ func (s *Store) AdminByID(id int64) (model.Admin, error) {
 	if ok {
 		return cloneAdmin(cached), nil
 	}
+	s.adminMu.Lock()
+	defer s.adminMu.Unlock()
+	if cached, ok := s.admins[id]; ok {
+		return cloneAdmin(cached), nil
+	}
 	a, e := scanAdmin(s.Reader().QueryRow(`SELECT id,username,password_hash,totp_secret,totp_enabled,totp_recovery_hashes,totp_last_step,session_version,created_at FROM admins WHERE id=?`, id))
 	if e == nil {
-		s.adminMu.Lock()
 		if s.admins == nil {
 			s.admins = make(map[int64]model.Admin)
 		}
 		s.admins[id] = cloneAdmin(a)
-		s.adminMu.Unlock()
 	}
 	return a, e
 }
@@ -324,6 +349,7 @@ func (s *Store) CreateNode(n model.Node) (model.Node, error) {
 		return n, err
 	}
 	n.Latency, n.Route, n.UnlockProbe, n.DiskUsed, n.DiskTotal = nil, nil, nil, 0, 0
+	n.SyncResults, n.AccessLogs = nil, nil
 	b, e := json.Marshal(n)
 	if e != nil {
 		return n, e
@@ -346,6 +372,12 @@ func (s *Store) getNode(r *sql.Row) (model.Node, error) {
 	}
 	return n, e
 }
+
+// GetNodeConfig omits kernel inventory and inbound counts for routing decisions.
+func (s *Store) GetNodeConfig(id int64) (model.Node, error) {
+	return scanNode(s.Reader().QueryRow(`SELECT `+nodeColumns+`,0 FROM nodes WHERE id=?`, id))
+}
+
 func (s *Store) GetNode(id int64) (model.Node, error) {
 	return s.getNode(s.Reader().QueryRow(`SELECT `+columns+` FROM nodes WHERE id=?`, id))
 }
@@ -412,6 +444,7 @@ func (s *Store) updateNode(n model.Node, replaceRouting bool) error {
 	}
 	n.Latency, n.Route, n.UnlockProbe, n.DiskUsed, n.DiskTotal = nil, nil, nil, 0, 0
 	n.Token = ""
+	n.SyncResults, n.AccessLogs = nil, nil
 	n.Kernels = nil
 	b, e := json.Marshal(n)
 	if e != nil {
@@ -609,6 +642,7 @@ func (s *Store) SetManyWithProbeChanges(m model.SystemSettings, changed map[int6
 func (s *Store) DashboardCounts() (m model.DashboardSummary, e error) {
 	e = s.Reader().QueryRow(`WITH active_users AS (
 			SELECT expire_at FROM users WHERE enabled AND (expire_at = 0 OR expire_at > unixepoch())
+				AND (suspended_until = 0 OR suspended_until <= unixepoch())
 				AND (traffic_limit = 0 OR traffic_used < traffic_limit)
 		)
 		SELECT (SELECT COUNT(*) FROM nodes),
@@ -621,8 +655,8 @@ func (s *Store) DashboardCounts() (m model.DashboardSummary, e error) {
 			(SELECT COUNT(*) FROM active_users WHERE expire_at BETWEEN unixepoch() AND unixepoch('now','+7 days')),
 			(SELECT COUNT(*) FROM active_users WHERE expire_at <= unixepoch('now','+14 days') AND expire_at > 0),
 			(SELECT COUNT(*) FROM users WHERE enabled AND (expire_at = 0 OR expire_at > unixepoch()) AND traffic_limit > 0 AND traffic_used >= traffic_limit),
-			(SELECT COUNT(*) FROM sub_pull_logs WHERE pulled_at >= unixepoch() - 86400),
-			(SELECT COUNT(DISTINCT client_ip) FROM sub_pull_logs WHERE pulled_at >= unixepoch() - 86400),
+			(SELECT COUNT(*) FROM sub_pull_logs WHERE format <> 'portal' AND pulled_at >= unixepoch() - 86400),
+			(SELECT COUNT(DISTINCT client_ip) FROM sub_pull_logs WHERE format <> 'portal' AND pulled_at >= unixepoch() - 86400),
 			(SELECT COUNT(*) FROM certificates),
 			(SELECT COUNT(*) FROM certificates WHERE not_after BETWEEN unixepoch() AND unixepoch('now','+30 days')),
 			(SELECT COUNT(*) FROM certificates WHERE not_after > unixepoch() AND not_after <= unixepoch('now','+14 days')),
@@ -696,8 +730,9 @@ func (s *Store) dashboardAlertCerts() ([]model.DashboardAlertCert, error) {
 
 func (s *Store) recentPulls() ([]model.DashboardPullLog, error) {
 	rows, err := s.Reader().Query(`SELECT p.id, p.user_id, u.username, p.client_ip, p.user_agent, p.format, p.endpoint_count, p.pulled_at,
-			(SELECT COUNT(DISTINCT s.client_ip) FROM sub_pull_logs s WHERE s.user_id = p.user_id AND s.pulled_at >= unixepoch() - 86400)
+			(SELECT COUNT(DISTINCT s.client_ip) FROM sub_pull_logs s WHERE s.user_id = p.user_id AND s.format <> 'portal' AND s.pulled_at >= unixepoch() - 86400)
 		FROM sub_pull_logs p JOIN users u ON u.id = p.user_id
+		WHERE p.format <> 'portal'
 		ORDER BY p.pulled_at DESC, p.id DESC LIMIT 8`)
 	if err != nil {
 		return nil, err

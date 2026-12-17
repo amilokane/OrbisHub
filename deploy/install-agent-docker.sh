@@ -38,6 +38,7 @@ project_name="orbishub-agent-$install_id"
 
 install -d -m 0750 "$install_dir/deploy"
 cat > "$install_dir/.env" <<EOF
+ORBISHUB_PROJECT_NAME=$project_name
 ORBISHUB_HUB_URL=$hub_url
 ORBISHUB_NODE_TOKEN=$token
 ORBISHUB_AGENT_IMAGE=$image
@@ -45,7 +46,7 @@ EOF
 chmod 0600 "$install_dir/.env"
 
 cat > "$install_dir/deploy/docker-compose.agent.yml" <<'EOF'
-name: orbishub-agent
+name: ${ORBISHUB_PROJECT_NAME:-orbishub-agent}
 services:
   agent:
     image: ${ORBISHUB_AGENT_IMAGE:-ghcr.io/amilokane/orbishub-agent:latest}

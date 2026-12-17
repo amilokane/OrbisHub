@@ -546,12 +546,8 @@
   margin: 0;
 }
 
-@keyframes upd-spin {
-  to {
-    transform: rotate(360deg);
+@media (prefers-reduced-motion: no-preference) {
+  .updSpin {
+    animation: ui-spin 0.9s linear infinite;
   }
-}
-
-.updSpin {
-  animation: upd-spin 0.9s linear infinite;
 }

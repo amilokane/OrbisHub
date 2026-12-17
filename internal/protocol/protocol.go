@@ -114,7 +114,10 @@ type UpgradeAgentPayload struct {
 	Version     string `json:"version"`
 	GitHubProxy string `json:"github_proxy,omitempty"`
 }
+type AccessLogStats = model.AccessLogStats
+
 type HeartbeatPayload struct {
+	AccessLogs             map[string]AccessLogStats    `json:"access_logs,omitempty"`
 	CPUPercent             float64                      `json:"cpu_percent"`
 	MemUsed                uint64                       `json:"mem_used"`
 	MemTotal               uint64                       `json:"mem_total"`

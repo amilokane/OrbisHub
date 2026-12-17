@@ -224,22 +224,24 @@ type ExternalNodeConfig struct {
 }
 
 type Relay struct {
-	ID               int64          `json:"id"`
-	Name             string         `json:"name"`
-	Mode             string         `json:"mode"`
-	EntryInboundID   int64          `json:"entry_inbound_id"`
-	ListenPort       int            `json:"listen_port,omitempty"`
-	ExitType         string         `json:"exit_type"`
-	ExitInboundID    *int64         `json:"exit_inbound_id"`
-	ExitExternalID   *int64         `json:"exit_external_id"`
-	BackupExits      []RelayExitRef `json:"backup_exits,omitempty"`
-	FailoverStrategy string         `json:"failover_strategy,omitempty"`
-	Tags             []string       `json:"tags"`
-	Enabled          bool           `json:"enabled"`
-	SortOrder        int            `json:"sort_order"`
-	Remark           string         `json:"remark"`
-	CreatedAt        time.Time      `json:"created_at"`
-	UpdatedAt        time.Time      `json:"updated_at"`
+	ForwardStatus       string         `json:"forward_status,omitempty"`
+	SkippedIncompatible bool           `json:"skipped_incompatible,omitempty"`
+	ID                  int64          `json:"id"`
+	Name                string         `json:"name"`
+	Mode                string         `json:"mode"`
+	EntryInboundID      int64          `json:"entry_inbound_id"`
+	ListenPort          int            `json:"listen_port,omitempty"`
+	ExitType            string         `json:"exit_type"`
+	ExitInboundID       *int64         `json:"exit_inbound_id"`
+	ExitExternalID      *int64         `json:"exit_external_id"`
+	BackupExits         []RelayExitRef `json:"backup_exits,omitempty"`
+	FailoverStrategy    string         `json:"failover_strategy,omitempty"`
+	Tags                []string       `json:"tags"`
+	Enabled             bool           `json:"enabled"`
+	SortOrder           int            `json:"sort_order"`
+	Remark              string         `json:"remark"`
+	CreatedAt           time.Time      `json:"created_at"`
+	UpdatedAt           time.Time      `json:"updated_at"`
 }
 
 type NodeDDNSConfig struct {
@@ -258,52 +260,66 @@ type NodeDDNSConfig struct {
 	LastError       string `json:"last_error,omitempty"`
 }
 
+type AccessLogStats struct {
+	Queued  int    `json:"queued"`
+	Dropped uint64 `json:"dropped"`
+}
+
+type SyncResult struct {
+	AttemptedAt int64  `json:"attempted_at"`
+	Pending     bool   `json:"pending,omitempty"`
+	Error       string `json:"error,omitempty"`
+	RetryAt     int64  `json:"retry_at,omitempty"`
+}
+
 type Node struct {
-	NodeRole               string              `json:"node_role,omitempty"`
-	AccessMode             string              `json:"access_mode,omitempty"`
-	PendingAction          string              `json:"pending_action,omitempty"`
-	StopConfirmed          bool                `json:"stop_confirmed,omitempty"`
-	Routing                *NodeRouting        `json:"routing,omitempty"`
-	DDNS                   *NodeDDNSConfig     `json:"ddns,omitempty"`
-	LastResetMonth         string              `json:"last_reset_month,omitempty"`
-	LastResetAt            *time.Time          `json:"last_reset_at,omitempty"`
-	ID                     int64               `json:"id"`
-	Name                   string              `json:"name"`
-	Host                   string              `json:"host"`
-	Tags                   []string            `json:"tags"`
-	Token                  string              `json:"token"`
-	Enabled                bool                `json:"enabled"`
-	TrafficLimit           int64               `json:"traffic_limit"`
-	TrafficUsed            int64               `json:"traffic_used"`
-	UploadUsed             int64               `json:"upload_used"`
-	DownloadUsed           int64               `json:"download_used"`
-	TrafficMultiplier      float64             `json:"traffic_multiplier"`
-	ResetDay               int                 `json:"reset_day"`
-	ExpireAt               *time.Time          `json:"expire_at"`
-	Remark                 string              `json:"remark"`
-	OS                     string              `json:"os"`
-	Arch                   string              `json:"arch"`
-	AgentVersion           string              `json:"agent_version"`
-	LastSeenAt             *time.Time          `json:"last_seen_at"`
-	CreatedAt              time.Time           `json:"created_at"`
-	UpdatedAt              time.Time           `json:"updated_at"`
-	Online                 bool                `json:"online"`
-	CPUPercent             float64             `json:"cpu_percent"`
-	MemUsed                uint64              `json:"mem_used"`
-	MemTotal               uint64              `json:"mem_total"`
-	DiskUsed               uint64              `json:"disk_used"`
-	DiskTotal              uint64              `json:"disk_total"`
-	LatencyTargets         *NodeLatencyTargets `json:"latency_targets"`
-	Latency                *NodeLatency        `json:"latency,omitempty"`
-	Route                  *NodeRoute          `json:"route,omitempty"`
-	UnlockProbe            *NodeUnlockProbe    `json:"unlock_probe,omitempty"`
-	UpRate                 int64               `json:"up_rate"`
-	DownRate               int64               `json:"down_rate"`
-	ActiveConnections      int                 `json:"active_connections"`
-	ConnectionsUnavailable bool                `json:"connections_unavailable,omitempty"`
-	InboundCount           int                 `json:"inbound_count"`
-	UptimeSec              int64               `json:"uptime_sec"`
-	Kernels                []NodeKernel        `json:"kernels"`
+	AccessLogs             map[string]AccessLogStats `json:"access_logs,omitempty"`
+	SyncResults            map[string]SyncResult     `json:"sync_results,omitempty"`
+	NodeRole               string                    `json:"node_role,omitempty"`
+	AccessMode             string                    `json:"access_mode,omitempty"`
+	PendingAction          string                    `json:"pending_action,omitempty"`
+	StopConfirmed          bool                      `json:"stop_confirmed,omitempty"`
+	Routing                *NodeRouting              `json:"routing,omitempty"`
+	DDNS                   *NodeDDNSConfig           `json:"ddns,omitempty"`
+	LastResetMonth         string                    `json:"last_reset_month,omitempty"`
+	LastResetAt            *time.Time                `json:"last_reset_at,omitempty"`
+	ID                     int64                     `json:"id"`
+	Name                   string                    `json:"name"`
+	Host                   string                    `json:"host"`
+	Tags                   []string                  `json:"tags"`
+	Token                  string                    `json:"token"`
+	Enabled                bool                      `json:"enabled"`
+	TrafficLimit           int64                     `json:"traffic_limit"`
+	TrafficUsed            int64                     `json:"traffic_used"`
+	UploadUsed             int64                     `json:"upload_used"`
+	DownloadUsed           int64                     `json:"download_used"`
+	TrafficMultiplier      float64                   `json:"traffic_multiplier"`
+	ResetDay               int                       `json:"reset_day"`
+	ExpireAt               *time.Time                `json:"expire_at"`
+	Remark                 string                    `json:"remark"`
+	OS                     string                    `json:"os"`
+	Arch                   string                    `json:"arch"`
+	AgentVersion           string                    `json:"agent_version"`
+	LastSeenAt             *time.Time                `json:"last_seen_at"`
+	CreatedAt              time.Time                 `json:"created_at"`
+	UpdatedAt              time.Time                 `json:"updated_at"`
+	Online                 bool                      `json:"online"`
+	CPUPercent             float64                   `json:"cpu_percent"`
+	MemUsed                uint64                    `json:"mem_used"`
+	MemTotal               uint64                    `json:"mem_total"`
+	DiskUsed               uint64                    `json:"disk_used"`
+	DiskTotal              uint64                    `json:"disk_total"`
+	LatencyTargets         *NodeLatencyTargets       `json:"latency_targets"`
+	Latency                *NodeLatency              `json:"latency,omitempty"`
+	Route                  *NodeRoute                `json:"route,omitempty"`
+	UnlockProbe            *NodeUnlockProbe          `json:"unlock_probe,omitempty"`
+	UpRate                 int64                     `json:"up_rate"`
+	DownRate               int64                     `json:"down_rate"`
+	ActiveConnections      int                       `json:"active_connections"`
+	ConnectionsUnavailable bool                      `json:"connections_unavailable,omitempty"`
+	InboundCount           int                       `json:"inbound_count"`
+	UptimeSec              int64                     `json:"uptime_sec"`
+	Kernels                []NodeKernel              `json:"kernels"`
 }
 type NodeKernel struct {
 	KernelType string `json:"kernel_type"`
@@ -513,6 +529,7 @@ type InstallInfo struct {
 	DockerCompose string `json:"docker_compose"`
 }
 type SystemSettings struct {
+	BackupPassphraseBase64   bool                 `json:"backup_passphrase_base64,omitempty"`
 	Telegram                 TelegramConfig       `json:"telegram"`
 	Webhook                  WebhookConfig        `json:"webhook"`
 	Bark                     BarkConfig           `json:"bark"`

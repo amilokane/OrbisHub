@@ -34,9 +34,12 @@ func DefaultBackupScheduleConfig() BackupScheduleConfig {
 	}
 }
 
-func validOutboundHTTPSURL(raw string, allowHTTP bool) bool {
+func validOutboundHTTPSURL(raw string, allowHTTP, allowQuery bool) bool {
 	u, err := url.Parse(raw)
-	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+	if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+		return false
+	}
+	if !allowQuery && (u.RawQuery != "" || u.ForceQuery) {
 		return false
 	}
 	if strings.IndexFunc(raw, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
@@ -58,10 +61,10 @@ func (c BackupScheduleConfig) Validate() error {
 		return errors.New("backup retention must be between 1 and 90")
 	}
 	if c.TargetWebDAV {
-		if strings.TrimSpace(c.WebDAVURL) == "" || !validOutboundHTTPSURL(c.WebDAVURL, true) {
+		if strings.TrimSpace(c.WebDAVURL) == "" || !validOutboundHTTPSURL(c.WebDAVURL, true, false) {
 			return errors.New("valid WebDAV URL is required")
 		}
-	} else if c.WebDAVURL != "" && !validOutboundHTTPSURL(c.WebDAVURL, true) {
+	} else if c.WebDAVURL != "" && !validOutboundHTTPSURL(c.WebDAVURL, true, false) {
 		return errors.New("invalid WebDAV URL")
 	}
 	if c.Enabled && !c.TargetLocal && !c.TargetTelegram && !c.TargetWebDAV {
@@ -78,7 +81,7 @@ type WebhookConfig struct {
 }
 
 func (c WebhookConfig) Validate() error {
-	if c.URL != "" && !validOutboundHTTPSURL(c.URL, true) {
+	if c.URL != "" && !validOutboundHTTPSURL(c.URL, true, true) {
 		return errors.New("invalid webhook URL")
 	}
 	if c.Enabled && strings.TrimSpace(c.URL) == "" {
@@ -100,7 +103,7 @@ func DefaultBarkConfig() BarkConfig {
 }
 
 func (c BarkConfig) Validate() error {
-	if c.URL != "" && !validOutboundHTTPSURL(c.URL, true) {
+	if c.URL != "" && !validOutboundHTTPSURL(c.URL, true, false) {
 		return errors.New("invalid Bark server URL")
 	}
 	if c.Enabled && strings.TrimSpace(c.DeviceKey) == "" {

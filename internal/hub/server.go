@@ -34,7 +34,7 @@ type Server struct {
 	http.Handler
 	webMount     atomic.Pointer[url.URL]
 	subPath      atomic.Pointer[string]
-	settingsSnap atomic.Pointer[model.SystemSettings]
+	settingsSnap atomic.Pointer[settingsSnapshot]
 	cfg          config.HubConfig
 
 	store                 *db.Store
@@ -133,25 +133,29 @@ func cloneSettings(m model.SystemSettings) model.SystemSettings {
 	return m
 }
 
+type settingsSnapshot struct {
+	gen      uint64
+	settings model.SystemSettings
+}
+
 func (s *Server) setSettingsCache(m model.SystemSettings) {
-	cp := cloneSettings(m)
-	s.settingsSnap.Store(&cp)
+	snap := settingsSnapshot{gen: s.store.SettingsGeneration(), settings: cloneSettings(m)}
+	s.settingsSnap.Store(&snap)
 }
 
 func (s *Server) cachedSettings() (model.SystemSettings, error) {
-	if p := s.settingsSnap.Load(); p != nil {
-		return cloneSettings(*p), nil
+	gen := s.store.SettingsGeneration()
+	if p := s.settingsSnap.Load(); p != nil && p.gen == gen {
+		return cloneSettings(p.settings), nil
 	}
 	m, err := s.store.GetAll()
 	if err != nil {
 		return m, err
 	}
-	snapshot := cloneSettings(m)
-	// A concurrent settings update or restore takes precedence over this read.
-	if !s.settingsSnap.CompareAndSwap(nil, &snapshot) {
-		if current := s.settingsSnap.Load(); current != nil {
-			return cloneSettings(*current), nil
-		}
+	// Only cache if no newer settings update or restore raced with GetAll.
+	if s.store.SettingsGeneration() == gen {
+		snap := settingsSnapshot{gen: gen, settings: cloneSettings(m)}
+		s.settingsSnap.Store(&snap)
 	}
 	return m, nil
 }

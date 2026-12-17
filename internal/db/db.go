@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/orbishub/orbishub/internal/crypto"
@@ -29,10 +30,11 @@ var schemaV5 string
 const SchemaVersion = 9
 
 type Store struct {
-	DB      *sql.DB
-	readDB  *sql.DB
-	adminMu sync.RWMutex
-	admins  map[int64]model.Admin
+	DB          *sql.DB
+	readDB      *sql.DB
+	adminMu     sync.RWMutex
+	admins      map[int64]model.Admin
+	settingsGen atomic.Uint64
 }
 
 // Reader returns the concurrent read-only pool for WAL databases (or DB for
@@ -54,6 +56,10 @@ func (s *Store) clearAdminCache() {
 	s.adminMu.Lock()
 	clear(s.admins)
 	s.adminMu.Unlock()
+}
+
+func (s *Store) SettingsGeneration() uint64 {
+	return s.settingsGen.Load()
 }
 
 func Open(path string) (*Store, error) {
@@ -214,7 +220,11 @@ func (s *Store) migrate() error {
 	if e = ensureIndexes(tx); e != nil {
 		return e
 	}
-	return tx.Commit()
+	if e = tx.Commit(); e != nil {
+		return e
+	}
+	s.settingsGen.Add(1)
+	return nil
 }
 
 func ensureIndexes(tx *sql.Tx) error {
@@ -637,7 +647,11 @@ func (s *Store) SetManyWithProbeChanges(m model.SystemSettings, changed map[int6
 			return e
 		}
 	}
-	return tx.Commit()
+	if e = tx.Commit(); e != nil {
+		return e
+	}
+	s.settingsGen.Add(1)
+	return nil
 }
 func (s *Store) DashboardCounts() (m model.DashboardSummary, e error) {
 	e = s.Reader().QueryRow(`WITH active_users AS (

@@ -571,6 +571,7 @@ func (s *Store) RestoreBackup(ctx context.Context, b *Backup, connectedTokens ..
 		return err
 	}
 	s.clearAdminCache()
+	s.settingsGen.Add(1)
 	return nil
 }
 func restoreRows(ctx context.Context, tx *sql.Tx, table backupTable) error {

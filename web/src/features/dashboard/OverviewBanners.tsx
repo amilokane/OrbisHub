@@ -7,7 +7,9 @@ import {
   Plus,
   Server,
   Users,
+  X,
 } from "lucide-react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import type { Dashboard } from "../../api";
@@ -125,9 +127,59 @@ export function IncidentBanner({
   onViewAll: () => void;
 }) {
   const { t } = useTranslation();
+  const [dismissedKey, setDismissedKey] = useState("");
+  if (todos.length === 0) return null;
   const criticalCount = todos.filter((item) => item.critical).length;
-  if (criticalCount === 0) return null;
   const warnCount = todos.length - criticalCount;
+
+  if (criticalCount === 0) {
+    const warnKey = todos.map((item) => item.id).join(",");
+    if (dismissedKey === warnKey) return null;
+    const primary = todos[0];
+    return (
+      <section
+        className="card incidentBanner isWarningSoft"
+        aria-label={t("dashboard.softWarningTitle")}
+      >
+        <div className="incidentSoftRow">
+          <div className="incidentSummary">
+            <AlertTriangle
+              size={14}
+              className="incidentWarnIcon"
+              aria-hidden="true"
+            />
+            <span className="incidentPill" data-tone="warning">
+              {t("dashboard.needsAttention", { count: warnCount })}
+            </span>
+            <Link to={primary.to} className="incidentSoftLead">
+              <strong>{primary.name}</strong>
+              <span className="muted">
+                {primary.reasons.join(t("management.separator"))}
+              </span>
+            </Link>
+            {warnCount > 1 && (
+              <span className="incidentSoftExtra">+{warnCount - 1}</span>
+            )}
+          </div>
+          <div className="incidentSoftActions">
+            <button type="button" className="incidentMore" onClick={onViewAll}>
+              {t("dashboard.viewAllIssues", { count: todos.length })}
+              <ArrowRight size={13} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="shellIcon incidentSoftClose"
+              aria-label={t("close")}
+              onClick={() => setDismissedKey(warnKey)}
+            >
+              <X size={13} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      </section>
+    );
+  }
+
   const topItems = todos.slice(0, 3);
 
   return (

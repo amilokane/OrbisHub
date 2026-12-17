@@ -105,25 +105,13 @@ export function UserActions({
     <ActionMenu
       aria-label={t("usersUI.actions.moreNamed", { name: user.username })}
       groups={[
-        renewalTerms.map((term) => ({
-          id: term,
-          label: t("usersUI.actions.renew", {
-            term: t(`usersUI.form.${term}`),
-          }),
-          icon: <CalendarPlus size={15} />,
-          disabled: busy,
-          onSelect: () => onQuickChange(user, term),
-        })),
         [
           {
-            id: "capacity",
-            label: t("usersUI.actions.capacity"),
-            icon: <DatabaseZap size={15} />,
-            disabled: busy,
-            onSelect: () => onQuickChange(user, "capacity"),
+            id: "traffic",
+            label: t("usersUI.actions.traffic"),
+            icon: <ChartNoAxesCombined size={15} />,
+            onSelect: () => onTraffic(user),
           },
-        ],
-        [
           {
             id: "portal",
             label: portalLabel,
@@ -145,6 +133,26 @@ export function UserActions({
             icon: <ScrollText size={15} />,
             onSelect: () => onLogs(user),
           },
+        ],
+        [
+          ...renewalTerms.map((term) => ({
+            id: term,
+            label: t("usersUI.actions.renew", {
+              term: t(`usersUI.form.${term}`),
+            }),
+            icon: <CalendarPlus size={15} />,
+            disabled: busy,
+            onSelect: () => onQuickChange(user, term),
+          })),
+          {
+            id: "capacity",
+            label: t("usersUI.actions.capacity"),
+            icon: <DatabaseZap size={15} />,
+            disabled: busy,
+            onSelect: () => onQuickChange(user, "capacity"),
+          },
+        ],
+        [
           {
             id: "toggle",
             label: t(
@@ -160,8 +168,6 @@ export function UserActions({
             disabled: busy,
             onSelect: () => onToggle(user),
           },
-        ],
-        [
           {
             id: "reset-traffic",
             label: t("reset-traffic"),
@@ -205,14 +211,17 @@ export function UserActions({
   });
   return (
     <div className={footer ? "userCardFooterActions" : "userTableActions"}>
-      <Button
-        className="iconBtn ghost"
-        title={trafficLabel}
-        aria-label={trafficLabel}
-        onClick={() => onTraffic(user)}
-      >
-        <ChartNoAxesCombined size={15} aria-hidden="true" />
-      </Button>
+      {footer && (
+        <Button
+          className="iconBtn ghost"
+          title={trafficLabel}
+          aria-label={trafficLabel}
+          onClick={() => onTraffic(user)}
+        >
+          <ChartNoAxesCombined size={15} aria-hidden="true" />
+        </Button>
+      )}
+      <CopySubscription url={url} />
       <Button
         className="iconBtn ghost"
         title={t("usersUI.actions.share")}
@@ -221,7 +230,6 @@ export function UserActions({
       >
         <QrCode size={15} aria-hidden="true" />
       </Button>
-      <CopySubscription url={url} />
       {footer &&
         (path ? (
           <a

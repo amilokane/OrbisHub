@@ -1,5 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
-import { Layers, Plus } from "lucide-react";
+import { Layers, Plus, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -93,6 +93,19 @@ export function InboundManager({
   const effectiveView: ListView = narrow ? "cards" : view;
   const [modal, open] = useState<Modal | null>(null);
   const hostDetail = nodeId !== undefined;
+  useEffect(() => {
+    if (
+      !hostDetail &&
+      params.get("create") === "1" &&
+      hosts.length > 0 &&
+      kernels.length > 0
+    ) {
+      open({ action: "newInbound" });
+      const next = new URLSearchParams(params);
+      next.delete("create");
+      setParams(next, { replace: true });
+    }
+  }, [hostDetail, params, setParams, hosts.length, kernels.length]);
   const hideFilters = hostDetail && records.length < 6;
   const showSearch = !hostDetail || records.length > 3 || search !== "";
   const occupied = new Set<string>();
@@ -227,6 +240,19 @@ export function InboundManager({
     </>
   );
 
+  const hasActiveFilter = Boolean(
+    search.trim() ||
+      effectiveKernel ||
+      effectiveProtocol ||
+      (!hostDetail && owner),
+  );
+  const clearFilters = () => {
+    setSearch("");
+    setKernel("");
+    setProtocol("");
+    if (!hostDetail) selectHost();
+  };
+
   return (
     <>
       {headerActions && createPortal(primaryButtons, headerActions)}
@@ -235,7 +261,17 @@ export function InboundManager({
           {!hideHeader && (
             <PageHeader title={t("nodes")} desc={t("inboundsDesc")} />
           )}
-          <fieldset className="hostPills" aria-label={t("ownerHost")}>
+          {!hosts.length && <Link to="/hosts">{t("createHostFirst")}</Link>}
+        </>
+      )}
+      <div
+        className={`managementToolbar${hideFilters ? " hostInboundToolbar" : " inboundFilterToolbar"}`}
+      >
+        {!hostDetail && hosts.length > 0 && (
+          <fieldset
+            className="hostPills inboundHostPills"
+            aria-label={t("ownerHost")}
+          >
             {[
               {
                 id: undefined,
@@ -259,12 +295,7 @@ export function InboundManager({
               </button>
             ))}
           </fieldset>
-          {!hosts.length && <Link to="/hosts">{t("createHostFirst")}</Link>}
-        </>
-      )}
-      <div
-        className={`managementToolbar${hideFilters ? " hostInboundToolbar" : ""}`}
-      >
+        )}
         {hideFilters && (
           <div className="hostInboundPorts">
             <span>{t("hostDetail.occupiedPorts", "Ports in use")}</span>
@@ -273,14 +304,16 @@ export function InboundManager({
               : "—"}
           </div>
         )}
-        {showSearch && (
-          <SearchBox
-            label={t(hostDetail ? "hostDetail.inboundSearch" : "inboundSearch")}
-            value={search}
-            onChange={setSearch}
-          />
-        )}
-        <div className="toolbarGroup">
+        <div className="toolbarGroup inboundToolbarRight">
+          {showSearch && (
+            <SearchBox
+              label={t(
+                hostDetail ? "hostDetail.inboundSearch" : "inboundSearch",
+              )}
+              value={search}
+              onChange={setSearch}
+            />
+          )}
           {!hideFilters && (
             <>
               <Select
@@ -308,6 +341,12 @@ export function InboundManager({
                 ))}
               </Select>
             </>
+          )}
+          {hasActiveFilter && (
+            <Button className="ghost sm" onClick={clearFilters}>
+              <X size={13} aria-hidden="true" />
+              {t("usersUI.clear")}
+            </Button>
           )}
           {!narrow && (
             <ViewSwitch

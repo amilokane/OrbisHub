@@ -8,13 +8,14 @@ import {
   List,
   Shield,
   Terminal,
+  Zap,
 } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import { type LatencyTarget, type Node, bytes } from "../../api";
 import { TrafficBar } from "../../components/common";
-import { Card } from "../../components/ui";
+import { Button, Card } from "../../components/ui";
 import { relativeTime } from "../../relativeTime";
 import { HostRoleBadges } from "../hosts/HostRoleBadges";
 import { LatencyCell } from "../latency/LatencyCell";
@@ -417,9 +418,13 @@ function HostHeatmapCard({
 export function HostMatrixCard({
   nodes,
   targets,
+  onProbeAll,
+  probing = false,
 }: {
   nodes: Node[];
   targets: LatencyTarget[];
+  onProbeAll?: () => void;
+  probing?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const [choice, setChoice] = useState<Filter>("all");
@@ -494,6 +499,16 @@ export function HostMatrixCard({
           ))}
         </fieldset>
         <div className="fleetHeadRight">
+          {onProbeAll && (
+            <Button
+              className="sm fleetProbeBtn"
+              disabled={probing}
+              onClick={onProbeAll}
+            >
+              <Zap size={12} aria-hidden="true" />
+              {t(probing ? "latencyUI.probing" : "dashboard.probeAll")}
+            </Button>
+          )}
           <fieldset className="overviewTabs" aria-label={t("management.view")}>
             <button
               type="button"

@@ -12,6 +12,7 @@
       "deniedInbounds_one": "排除 {{count}} 个入站",
       "deniedInbounds_other": "排除 {{count}} 个入站",
       "resetDay": "每月 {{day}} 日重置",
+      "resetDayShort": "每月 {{day}} 日",
       "noReset": "不自动重置",
       "daysLeft_one": "剩余 {{count}} 天",
       "daysLeft_other": "剩余 {{count}} 天",
@@ -59,6 +60,10 @@
     "noMatchesHint": "尝试其他用户名或备注，或清除当前筛选条件。",
     "clear": "清空筛选",
     "form": {
+      "tabs": {
+        "basicQuota": "基础与配额",
+        "policyGuard": "访问与风控"
+      },
       "basic": "基本信息",
       "quota": "配额与有效期",
       "limit": "流量上限（GB）",
@@ -105,6 +110,7 @@
       "delete": "删除用户",
       "editNamed": "编辑用户 {{name}}",
       "edit": "编辑",
+      "traffic": "查看流量详情",
       "trafficNamed": "查看 {{name}} 的流量明细",
       "share": "分享 / 二维码",
       "shareNamed": "分享 {{name}} 的订阅二维码或链接",
@@ -1545,6 +1551,7 @@
     "needsAttention_one": "{{count}} 项需关注",
     "needsAttention_other": "{{count}} 项需关注",
     "addHost": "添加主机",
+    "quickCreate": "快捷新建",
     "ranges": {
       "24h": "24h",
       "7d": "7d",
@@ -1596,6 +1603,7 @@
     "probeAllDone_other": "已刷新 {{count}} 台主机的延迟数据",
     "probeAllEmpty": "当前没有可测速的在线主机",
     "incidentTitle": "运行巡检异常提醒",
+    "softWarningTitle": "运行巡检提醒",
     "criticalCount_one": "{{count}} 严重",
     "criticalCount_other": "{{count}} 严重",
     "warningCount_one": "{{count}} 预警",

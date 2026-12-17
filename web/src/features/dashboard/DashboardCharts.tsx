@@ -10,12 +10,16 @@ export function DashboardCharts({
   range,
   status,
   targets,
+  onProbeAll,
+  probing,
 }: {
   data: Dashboard;
   summary?: TrafficSummary;
   range: TrafficSummary["range"];
   status?: ReactNode;
   targets: LatencyTarget[];
+  onProbeAll?: () => void;
+  probing?: boolean;
 }) {
   return (
     <>
@@ -23,7 +27,12 @@ export function DashboardCharts({
         <ObservatoryCard summary={summary} range={range} status={status} />
         <TopologyProtocolCard data={data} summary={summary} status={status} />
       </div>
-      <HostMatrixCard nodes={data.nodes ?? []} targets={targets} />
+      <HostMatrixCard
+        nodes={data.nodes ?? []}
+        targets={targets}
+        onProbeAll={onProbeAll}
+        probing={probing}
+      />
     </>
   );
 }

@@ -1,6 +1,6 @@
 import { useMutation } from "@tanstack/react-query";
 import { Check, Eye, EyeOff, Lock, Shield, Sparkles } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import {
@@ -682,11 +682,18 @@ export default function UserForm({
   onClose,
 }: { user?: User; onClose: () => void }) {
   const { t } = useTranslation();
+  const formId = useId();
+  const [activeTab, setActiveTab] = useState<
+    "basic" | "policy" | "credentials"
+  >("basic");
   const write = useWrite("users", () => {
     void invalidateUserData();
     onClose();
   });
   const groups = useResource<PolicyGroup[]>("policy-groups");
+  const [username, setUsername] = useState(u?.username ?? "");
+  const [enabled, setEnabled] = useState(u?.enabled ?? true);
+  const [remark, setRemark] = useState(u?.remark ?? "");
   const [initialDate] = useState(() => localDate(u?.expire_at ?? 0));
   const [expiry, setExpiry] = useState(initialDate);
   const [limitGb, setLimitGb] = useState(() =>
@@ -711,19 +718,78 @@ export default function UserForm({
     }
     setExpiry(localDate(date.getTime() / 1000));
   }
+  const modalTabs = [
+    { id: "basic" as const, label: t("usersUI.form.tabs.basicQuota") },
+    { id: "policy" as const, label: t("usersUI.form.tabs.policyGuard") },
+    ...(u
+      ? [
+          {
+            id: "credentials" as const,
+            label: t("usersUI.form.credentials", "Connection credentials"),
+          },
+        ]
+      : []),
+  ];
   return (
     <Dialog
-      variant="drawer"
+      variant="modal"
       size="lg"
+      className="userModalDialog"
       title={t(u ? "editUser" : "newUser")}
       onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>{t("cancel")}</Button>
+          <Button
+            type="submit"
+            form={formId}
+            className="primary"
+            disabled={write.isPending}
+          >
+            {t("save")}
+          </Button>
+        </>
+      }
     >
+      <div className="userModalTabs" role="tablist">
+        {modalTabs.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === tab.id}
+            onClick={() => setActiveTab(tab.id)}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
       <form
+        id={formId}
+        noValidate
         className="userForm"
         onSubmit={(e) => {
           e.preventDefault();
-          const f = new FormData(e.currentTarget);
-          const str = (k: string) => String(f.get(k) ?? "");
+          const trimmedName = username.trim();
+          if (!trimmedName) {
+            setActiveTab("basic");
+            toast.error(t("validation.username"));
+            return;
+          }
+          const limitNum = Number(limitGb);
+          const dayNum = Number(resetDay);
+          if (
+            limitGb.trim() === "" ||
+            !Number.isFinite(limitNum) ||
+            limitNum < 0 ||
+            !Number.isInteger(dayNum) ||
+            dayNum < 0 ||
+            dayNum > 31
+          ) {
+            setActiveTab("basic");
+            toast.error(t("invalid"));
+            return;
+          }
           let expireAt = u ? undefined : 0;
           if (expiry !== initialDate) {
             const [year, month, day] = expiry.split("-").map(Number);
@@ -737,167 +803,178 @@ export default function UserForm({
             method: u ? "PUT" : "POST",
             suffix: u ? `/${u.id}` : "",
             body: {
-              username: str("username").trim(),
-              enabled: f.has("enabled"),
-              traffic_limit: Math.round(Number(str("limit")) * 1024 ** 3),
-              reset_day: Number(resetDay),
+              username: trimmedName,
+              enabled,
+              traffic_limit: Math.round(limitNum * 1024 ** 3),
+              reset_day: dayNum,
               expire_at: expireAt,
               policy_group_id: policyGroupId ? Number(policyGroupId) : 0,
               clear_policy_group: !policyGroupId,
-              remark: str("remark"),
+              remark,
               policy,
             },
           });
         }}
       >
         <div className="userFormBody">
-          <section className="userFormSection">
-            <h3>{t("usersUI.form.basic")}</h3>
-            <div className="userFormIdentity">
-              <label>
-                {t("username")}
-                <input
-                  required
-                  pattern=".*\S.*"
-                  name="username"
-                  defaultValue={u?.username}
-                />
-              </label>
-              <label className="userFormSwitch" htmlFor="user-enabled">
-                {t("enabled")}
-                <Switch
-                  id="user-enabled"
-                  name="enabled"
-                  defaultChecked={u?.enabled ?? true}
-                />
-              </label>
-            </div>
-            <label>
-              {t("remark")}
-              <input name="remark" defaultValue={u?.remark} />
-            </label>
-            {(groups.data?.length ?? 0) > 0 && (
-              <div className="userFormField">
-                <Label>
-                  {t("policyGroups.assignLabel")}
-                  <Select
-                    value={policyGroupId}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setPolicyGroupId(val);
-                      const pg = groups.data?.find((g) => String(g.id) === val);
-                      if (pg && !u) {
-                        setLimitGb(String(pg.traffic_limit / 1024 ** 3));
-                        setResetDay(String(pg.reset_day));
-                        set(policyDraft(pg.policy));
-                      }
-                    }}
-                  >
-                    <option value="">{t("policyGroups.none")}</option>
-                    {groups.data?.map((pg) => (
-                      <option key={pg.id} value={String(pg.id)}>
-                        {pg.name}
-                      </option>
-                    ))}
-                  </Select>
-                </Label>
-              </div>
-            )}
-          </section>
-          <section className="userFormSection">
-            <h3>{t("usersUI.form.quota")}</h3>
-            <div className="formGrid">
-              <div className="userFormField">
-                <label>
-                  {t("usersUI.form.limit")}
-                  <input
-                    name="limit"
-                    type="number"
-                    required
-                    min="0"
-                    step="any"
-                    value={limitGb}
-                    onChange={(e) => setLimitGb(e.target.value)}
-                    aria-describedby="user-limit-help"
-                  />
-                </label>
-                <div className="userFormChips userFormPresets">
-                  {quotaPresets.map((gb) => (
-                    <button
-                      key={gb}
-                      type="button"
-                      aria-pressed={
-                        limitGb.trim() !== "" && Number(limitGb) === gb
-                      }
-                      onClick={() => setLimitGb(String(gb))}
-                    >
-                      {gb === 0
-                        ? t("unlimited")
-                        : gb === 1024
-                          ? "1 TB"
-                          : `${gb} GB`}
-                    </button>
-                  ))}
+          {activeTab === "basic" && (
+            <>
+              <section className="userFormSection">
+                <h3>{t("usersUI.form.basic")}</h3>
+                <div className="userFormIdentity">
+                  <label>
+                    {t("username")}
+                    <input
+                      required
+                      pattern=".*\S.*"
+                      name="username"
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                    />
+                  </label>
+                  <label className="userFormSwitch" htmlFor="user-enabled">
+                    {t("enabled")}
+                    <Switch
+                      id="user-enabled"
+                      name="enabled"
+                      checked={enabled}
+                      onChange={(e) => setEnabled(e.target.checked)}
+                    />
+                  </label>
                 </div>
-                <small id="user-limit-help">
-                  {t("usersUI.form.limitHint")}
-                </small>
-              </div>
-              <div className="userFormField">
                 <label>
-                  {t("usersUI.form.resetDay")}
+                  {t("remark")}
                   <input
-                    name="day"
-                    type="number"
-                    required
-                    min="0"
-                    max="31"
-                    value={resetDay}
-                    onChange={(e) => setResetDay(e.target.value)}
-                    aria-describedby="user-day-help"
+                    name="remark"
+                    value={remark}
+                    onChange={(e) => setRemark(e.target.value)}
                   />
                 </label>
-                <small id="user-day-help">{t("usersUI.form.resetHint")}</small>
-              </div>
-            </div>
-            <div className="userFormField">
-              <label>
-                {t("expire_at")}
-                <input
-                  name="expiry"
-                  type="date"
-                  value={expiry}
-                  onChange={(e) => setExpiry(e.target.value)}
-                />
-              </label>
-              <div className="userFormChips userFormPresets">
-                {renewalTerms.map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => applyExpiry(preset)}
-                  >
-                    {t(`usersUI.form.${preset}`)}
-                  </button>
-                ))}
-                <button type="button" onClick={() => setExpiry("")}>
-                  {t("never")}
-                </button>
-              </div>
-            </div>
-          </section>
-          <section className="userFormSection">
-            <h3>{t("usersUI.form.policy")}</h3>
-            <PolicyFields policy={policy} set={set} />
-          </section>
-          {u && <Credentials key={u.id} user={u} />}
+                {(groups.data?.length ?? 0) > 0 && (
+                  <div className="userFormField">
+                    <Label>
+                      {t("policyGroups.assignLabel")}
+                      <Select
+                        value={policyGroupId}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setPolicyGroupId(val);
+                          const pg = groups.data?.find(
+                            (g) => String(g.id) === val,
+                          );
+                          if (pg && !u) {
+                            setLimitGb(String(pg.traffic_limit / 1024 ** 3));
+                            setResetDay(String(pg.reset_day));
+                            set(policyDraft(pg.policy));
+                          }
+                        }}
+                      >
+                        <option value="">{t("policyGroups.none")}</option>
+                        {groups.data?.map((pg) => (
+                          <option key={pg.id} value={String(pg.id)}>
+                            {pg.name}
+                          </option>
+                        ))}
+                      </Select>
+                    </Label>
+                  </div>
+                )}
+              </section>
+              <section className="userFormSection">
+                <h3>{t("usersUI.form.quota")}</h3>
+                <div className="formGrid">
+                  <div className="userFormField">
+                    <label>
+                      {t("usersUI.form.limit")}
+                      <input
+                        name="limit"
+                        type="number"
+                        required
+                        min="0"
+                        step="any"
+                        value={limitGb}
+                        onChange={(e) => setLimitGb(e.target.value)}
+                        aria-describedby="user-limit-help"
+                      />
+                    </label>
+                    <div className="userFormChips userFormPresets">
+                      {quotaPresets.map((gb) => (
+                        <button
+                          key={gb}
+                          type="button"
+                          aria-pressed={
+                            limitGb.trim() !== "" && Number(limitGb) === gb
+                          }
+                          onClick={() => setLimitGb(String(gb))}
+                        >
+                          {gb === 0
+                            ? t("unlimited")
+                            : gb === 1024
+                              ? "1 TB"
+                              : `${gb} GB`}
+                        </button>
+                      ))}
+                    </div>
+                    <small id="user-limit-help">
+                      {t("usersUI.form.limitHint")}
+                    </small>
+                  </div>
+                  <div className="userFormField">
+                    <label>
+                      {t("usersUI.form.resetDay")}
+                      <input
+                        name="day"
+                        type="number"
+                        required
+                        min="0"
+                        max="31"
+                        value={resetDay}
+                        onChange={(e) => setResetDay(e.target.value)}
+                        aria-describedby="user-day-help"
+                      />
+                    </label>
+                    <small id="user-day-help">
+                      {t("usersUI.form.resetHint")}
+                    </small>
+                  </div>
+                </div>
+                <div className="userFormField">
+                  <label>
+                    {t("expire_at")}
+                    <input
+                      name="expiry"
+                      type="date"
+                      value={expiry}
+                      onChange={(e) => setExpiry(e.target.value)}
+                    />
+                  </label>
+                  <div className="userFormChips userFormPresets">
+                    {renewalTerms.map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => applyExpiry(preset)}
+                      >
+                        {t(`usersUI.form.${preset}`)}
+                      </button>
+                    ))}
+                    <button type="button" onClick={() => setExpiry("")}>
+                      {t("never")}
+                    </button>
+                  </div>
+                </div>
+              </section>
+            </>
+          )}
+          {activeTab === "policy" && (
+            <section className="userFormSection">
+              <PolicyFields policy={policy} set={set} />
+            </section>
+          )}
+          {activeTab === "credentials" && u && (
+            <Credentials key={u.id} user={u} />
+          )}
         </div>
-        <footer className="userFormFooter">
-          <Button onClick={onClose}>{t("cancel")}</Button>
-          <Button type="submit" className="primary" disabled={write.isPending}>
-            {t("save")}
-          </Button>
-        </footer>
       </form>
     </Dialog>
   );

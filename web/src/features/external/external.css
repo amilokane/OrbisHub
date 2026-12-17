@@ -6,6 +6,15 @@
   display: grid;
   gap: 10px;
   padding: 15px;
+  transition: opacity 140ms ease;
+}
+.externalCard.isDisabled,
+.externalSubCard.isDisabled {
+  opacity: 0.58;
+}
+.externalCard.isDisabled:is(:hover, :focus-within),
+.externalSubCard.isDisabled:is(:hover, :focus-within) {
+  opacity: 0.85;
 }
 .externalIdentity,
 .externalTags,
@@ -28,7 +37,7 @@
   flex: none;
 }
 .externalEnabled {
-  background: var(--foreground);
+  background: var(--success);
 }
 .externalCard .compactActions {
   border-top: 1px solid var(--border);

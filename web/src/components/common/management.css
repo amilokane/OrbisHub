@@ -11,6 +11,22 @@
   margin-bottom: 0;
   white-space: nowrap;
 }
+.tabCount {
+  display: inline-grid;
+  place-items: center;
+  min-width: 17px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font: 560 11px / 1.45 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.hostTabs a[aria-current="page"] .tabCount,
+.usersTabs button[aria-current="page"] .tabCount {
+  background: color-mix(in oklch, var(--foreground) 10%, transparent);
+  color: var(--foreground);
+}
 .nodeTabs a:focus-visible {
   outline-offset: -3px;
 }
@@ -132,6 +148,9 @@
 .statusDot.isOnline {
   background: var(--success);
 }
+.statusDot.isWarning {
+  background: var(--warning);
+}
 .compactActions {
   gap: 4px;
 }
@@ -170,9 +189,12 @@
 }
 .inboundCard {
   display: grid;
-  gap: 10px;
-  padding: 14px;
-  transition: opacity 140ms ease;
+  gap: 11px;
+  padding: 14px 15px;
+  transition: opacity 140ms ease, border-color 140ms ease;
+}
+.inboundCard:hover {
+  border-color: color-mix(in oklch, var(--muted-foreground) 42%, var(--border));
 }
 .inboundCard.isDisabled,
 .managementTable tbody tr.isDisabled {
@@ -181,6 +203,18 @@
 .inboundCard.isDisabled:is(:hover, :focus-within),
 .managementTable tbody tr.isDisabled:is(:hover, :focus-within) {
   opacity: 0.85;
+}
+.inboundCardTop {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.inboundCardTop .inboundIdentity {
+  flex: 1;
+}
+.inboundCardTop .switch {
+  flex: none;
 }
 .inboundIdentity {
   min-width: 0;
@@ -198,11 +232,90 @@
 }
 .inboundIdentity button:hover {
   text-decoration: underline;
+  text-underline-offset: 3px;
 }
-.inboundIdentity .badge {
+.inboundStateBadge {
+  flex: none;
+  white-space: nowrap;
+  font-size: 10px;
+}
+.inboundKernelBadge {
   margin-left: auto;
   white-space: nowrap;
   flex: none;
+}
+.inboundCardStack {
+  gap: 6px;
+}
+.inboundPortPill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: color-mix(in oklch, var(--muted) 55%, var(--card));
+  color: var(--foreground);
+  font: 600 11.5px / 1.4 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.inboundSni {
+  min-width: 0;
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted-foreground);
+  font: 11px / 1.4 var(--font-mono);
+}
+.inboundCardFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  min-width: 0;
+}
+.inboundHostLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.inboundHostLink > svg,
+.inboundHostLink > .statusDot {
+  flex: none;
+}
+.inboundHostLink > span:not(.statusDot) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inboundHostLink:hover {
+  color: var(--foreground);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.inboundCardActions {
+  margin-inline-start: auto;
+  flex: none;
+}
+.inboundFilterToolbar {
+  align-items: center;
+  gap: 10px 14px;
+}
+.inboundHostPills {
+  margin-bottom: 0;
+}
+.inboundHostPills + .inboundToolbarRight {
+  margin-inline-start: auto;
+}
+.inboundToolbarRight .managementSearch {
+  width: min(220px, 100%);
+  flex: 1 1 180px;
 }
 .fingerprint {
   overflow-wrap: anywhere;
@@ -238,6 +351,12 @@
 .btn.actionMenuTrigger[aria-expanded="true"] {
   background: var(--muted);
   color: var(--foreground);
+}
+.btn.primary.actionMenuTrigger,
+.btn.primary.actionMenuTrigger[aria-expanded="true"] {
+  background: var(--primary);
+  color: var(--primary-foreground);
+  border-color: var(--primary);
 }
 .actionMenu {
   position: fixed;

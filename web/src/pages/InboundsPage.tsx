@@ -2,7 +2,7 @@ import { Cable, Globe2, Network } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, Navigate, useSearchParams } from "react-router-dom";
-import { type Node, useResource } from "../api";
+import { type ExternalNode, type Node, type Relay, useResource } from "../api";
 import { ErrorState, PageHeader } from "../components/common";
 import { Skeleton } from "../components/ui";
 import { ExternalNodesTab } from "../features/external/ExternalNodesTab";
@@ -43,10 +43,19 @@ export default function InboundsPage() {
   const [headerActions, setHeaderActions] = useState<HTMLDivElement | null>(
     null,
   );
+  const inbounds = useResource<Inbound[]>("inbounds");
+  const externalNodes = useResource<ExternalNode[]>("external-nodes");
+  const relays = useResource<Relay[]>("relays");
+  const counts: Record<(typeof tabs)[number][0], number | undefined> = {
+    managed: inbounds.data?.length,
+    external: externalNodes.data?.length,
+    relays: relays.data?.length,
+  };
   const active = tabs.find(([tab]) => tab === params.get("tab"))?.[0];
   function tabLink(tab: (typeof tabs)[number][0]) {
     const next = new URLSearchParams(params);
     next.set("tab", tab);
+    next.delete("create");
     return { search: next.toString() };
   }
   if (!active) return <Navigate replace to={tabLink("managed")} />;
@@ -64,6 +73,9 @@ export default function InboundsPage() {
           >
             <Icon size={15} aria-hidden="true" />
             {t(`nodeTabs.${tab}`)}
+            {counts[tab] !== undefined && (
+              <span className="tabCount">{counts[tab]}</span>
+            )}
           </Link>
         ))}
       </nav>

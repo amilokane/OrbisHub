@@ -264,6 +264,68 @@
   border-inline-start: 3px solid var(--destructive);
 }
 
+.incidentBanner.isWarningSoft {
+  padding: 9px 14px;
+  border-inline-start-color: var(--warning);
+  background: color-mix(in oklch, var(--warning) 5%, var(--card));
+}
+
+.incidentSoftRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  min-width: 0;
+}
+
+.incidentWarnIcon {
+  color: var(--warn-ink);
+  flex: none;
+}
+
+.incidentSoftLead {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 12px;
+}
+
+.incidentSoftLead strong,
+.incidentSoftLead span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.incidentSoftLead:hover strong {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.incidentSoftExtra {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--soft);
+  color: var(--muted-foreground);
+  font: 560 10px / 1.55 var(--font-mono);
+}
+
+.incidentSoftActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  margin-inline-start: auto;
+}
+
+.incidentSoftClose {
+  width: 24px;
+  height: 24px;
+}
+
 .incidentHead {
   display: flex;
   align-items: center;

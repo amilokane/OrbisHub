@@ -35,6 +35,13 @@
   margin-inline-start: auto;
 }
 
+.btn.sm.fleetProbeBtn {
+  min-height: 26px;
+  padding: 2px 8px;
+  font-size: 11px;
+  gap: 4px;
+}
+
 .fleetFilters {
   display: inline-flex;
   flex-wrap: wrap;

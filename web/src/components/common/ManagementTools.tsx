@@ -41,6 +41,7 @@ export type ActionMenuItem = {
 export type ActionMenuProps = {
   "aria-label": string;
   trigger?: ReactNode;
+  triggerClassName?: string;
   align?: "start" | "end";
   groups: readonly (readonly ActionMenuItem[])[];
 };
@@ -118,6 +119,7 @@ function positionMenu(
 export function ActionMenu({
   "aria-label": label,
   trigger,
+  triggerClassName,
   align = "end",
   groups,
 }: ActionMenuProps) {
@@ -192,7 +194,7 @@ export function ActionMenu({
       <button
         type="button"
         ref={buttonRef}
-        className={`btn ghost actionMenuTrigger ${trigger == null ? "iconBtn" : "sm"}`}
+        className={`btn ${triggerClassName ?? "ghost"} actionMenuTrigger ${trigger == null ? "iconBtn" : "sm"}`}
         aria-label={label}
         title={label}
         popoverTarget={id}

@@ -113,7 +113,7 @@ function SubscriptionCard({
 
   return (
     <Card
-      className={`externalSubCard${activeFilter ? " externalSubCardActive" : ""}`}
+      className={`externalSubCard${activeFilter ? " externalSubCardActive" : ""}${!enabled ? " isDisabled" : ""}`}
     >
       <div className="externalIdentity">
         <span
@@ -248,7 +248,9 @@ function ExternalCard({
   const edit = t("management.editNamed", { name: item.name });
   const remove = t("management.deleteNamed", { name: item.name });
   return (
-    <Card className={`externalCard${selected ? " externalCardSelected" : ""}`}>
+    <Card
+      className={`externalCard${selected ? " externalCardSelected" : ""}${!enabled ? " isDisabled" : ""}`}
+    >
       <div className="externalIdentity">
         <input
           type="checkbox"

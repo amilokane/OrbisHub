@@ -1,6 +1,8 @@
 import { useMutation } from "@tanstack/react-query";
 import {
   Activity,
+  ArrowDown,
+  ArrowUp,
   CalendarPlus,
   DatabaseZap,
   History,
@@ -158,7 +160,7 @@ export function UserTrafficDrawer({
   const isSuspended = status(user) === "suspended";
   return (
     <Dialog
-      variant="drawer"
+      variant="modal"
       size="lg"
       title={t("userDetails.trafficTitle", { name: user.username })}
       onClose={onClose}
@@ -185,6 +187,16 @@ export function UserTrafficDrawer({
                   max={user.traffic_limit}
                   label={t("quota")}
                 />
+                <div className="userTrafficBreakdown">
+                  <span>
+                    <ArrowUp size={11} aria-hidden="true" />
+                    {bytes(user.upload_used)}
+                  </span>
+                  <span>
+                    <ArrowDown size={11} aria-hidden="true" />
+                    {bytes(user.download_used)}
+                  </span>
+                </div>
               </dd>
             </div>
             <div>

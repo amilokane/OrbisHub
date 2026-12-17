@@ -1,8 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
-import { Plus, UserPlus, Zap } from "lucide-react";
+import { ChevronDown, Network, Plus, Server, UserPlus } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import {
   type Dashboard,
@@ -14,6 +13,7 @@ import {
   useResource,
 } from "../api";
 import { ErrorState } from "../components/common";
+import { ActionMenu } from "../components/common/ManagementTools";
 import { Button, Skeleton } from "../components/ui";
 import { DashboardCharts } from "../features/dashboard/DashboardCharts";
 import {
@@ -128,26 +128,39 @@ export default function DashboardPage() {
               </button>
             ))}
           </fieldset>
-          {onlineProbingCount > 0 && (
-            <Button
-              className="sm"
-              disabled={probeAll.isPending}
-              onClick={() => probeAll.mutate()}
-            >
-              <Zap size={13} aria-hidden="true" />
-              {t(
-                probeAll.isPending ? "latencyUI.probing" : "dashboard.probeAll",
-              )}
-            </Button>
-          )}
-          <Link className="btn sm overviewQuickUser" to="/users?create=1">
-            <UserPlus size={13} aria-hidden="true" />
-            {t("newUser")}
-          </Link>
-          <Link className="btn primary sm addHost" to="/hosts?create=1">
-            <Plus size={14} aria-hidden="true" />
-            {t("dashboard.addHost")}
-          </Link>
+          <ActionMenu
+            aria-label={t("dashboard.quickCreate")}
+            triggerClassName="primary"
+            trigger={
+              <>
+                <Plus size={14} aria-hidden="true" />
+                {t("dashboard.quickCreate")}
+                <ChevronDown size={12} aria-hidden="true" />
+              </>
+            }
+            groups={[
+              [
+                {
+                  id: "add-host",
+                  label: t("dashboard.addHost"),
+                  icon: <Server size={14} />,
+                  to: "/hosts?create=1",
+                },
+                {
+                  id: "new-inbound",
+                  label: t("newInbound"),
+                  icon: <Network size={14} />,
+                  to: "/inbounds?tab=managed&create=1",
+                },
+                {
+                  id: "new-user",
+                  label: t("newUser"),
+                  icon: <UserPlus size={14} />,
+                  to: "/users?create=1",
+                },
+              ],
+            ]}
+          />
           {data && (
             <OverviewNotificationBell
               data={data}
@@ -172,6 +185,10 @@ export default function DashboardPage() {
             range={range}
             status={trafficStatus}
             targets={settings.data?.latency_targets ?? []}
+            onProbeAll={
+              onlineProbingCount > 0 ? () => probeAll.mutate() : undefined
+            }
+            probing={probeAll.isPending}
           />
         </>
       ) : dashboard.error ? (

@@ -1,6 +1,6 @@
 import { useMutation } from "@tanstack/react-query";
 import { Layers, Pencil, Plus, RefreshCw, Trash2, Users } from "lucide-react";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { type PolicyGroup, api, bytes, client, useResource } from "../../api";
@@ -26,6 +26,8 @@ function PolicyGroupFormModal({
   onClose: () => void;
 }) {
   const { t } = useTranslation();
+  const formId = useId();
+  const [activeTab, setActiveTab] = useState<"basic" | "policy">("basic");
   const [name, setName] = useState(group?.name ?? "");
   const [description, setDescription] = useState(group?.description ?? "");
   const [limitGb, setLimitGb] = useState(() =>
@@ -57,79 +59,112 @@ function PolicyGroupFormModal({
 
   return (
     <Dialog
-      variant="drawer"
+      variant="modal"
       size="lg"
+      className="userModalDialog"
       title={t(group ? "policyGroups.edit" : "policyGroups.create")}
       onClose={onClose}
-    >
-      <form
-        className="userForm"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (name.trim()) save.mutate();
-        }}
-      >
-        <div className="userFormBody">
-          <section className="userFormSection">
-            <h3>{t("usersUI.form.basic")}</h3>
-            <Label>
-              {t("name")}
-              <Input
-                required
-                value={name}
-                placeholder={t("policyGroups.namePlaceholder")}
-                onChange={(e) => setName(e.target.value)}
-              />
-            </Label>
-            <Label>
-              {t("remark")}
-              <Input
-                value={description}
-                placeholder={t("policyGroups.descPlaceholder")}
-                onChange={(e) => setDescription(e.target.value)}
-              />
-            </Label>
-          </section>
-          <section className="userFormSection">
-            <h3>{t("usersUI.form.quota")}</h3>
-            <div className="formGrid">
-              <Label>
-                {t("usersUI.form.limit")}
-                <Input
-                  type="number"
-                  min={0}
-                  step="any"
-                  value={limitGb}
-                  onChange={(e) => setLimitGb(e.target.value)}
-                />
-              </Label>
-              <Label>
-                {t("usersUI.form.resetDay")}
-                <Input
-                  type="number"
-                  min={0}
-                  max={31}
-                  value={resetDay}
-                  onChange={(e) => setResetDay(e.target.value)}
-                />
-              </Label>
-            </div>
-          </section>
-          <section className="userFormSection">
-            <h3>{t("usersUI.form.policy")}</h3>
-            <PolicyFields policy={policy} set={setPolicy} />
-          </section>
-        </div>
-        <footer className="userFormFooter">
+      footer={
+        <>
           <Button onClick={onClose}>{t("cancel")}</Button>
           <Button
             type="submit"
+            form={formId}
             className="primary"
             disabled={!name.trim() || save.isPending}
           >
             {t("save")}
           </Button>
-        </footer>
+        </>
+      }
+    >
+      <div className="userModalTabs" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "basic"}
+          onClick={() => setActiveTab("basic")}
+        >
+          {t("usersUI.form.tabs.basicQuota")}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "policy"}
+          onClick={() => setActiveTab("policy")}
+        >
+          {t("usersUI.form.tabs.policyGuard")}
+        </button>
+      </div>
+      <form
+        id={formId}
+        noValidate
+        className="userForm"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!name.trim()) {
+            setActiveTab("basic");
+            toast.error(t("validation.name"));
+            return;
+          }
+          save.mutate();
+        }}
+      >
+        <div className="userFormBody">
+          {activeTab === "basic" ? (
+            <>
+              <section className="userFormSection">
+                <h3>{t("usersUI.form.basic")}</h3>
+                <Label>
+                  {t("name")}
+                  <Input
+                    required
+                    value={name}
+                    placeholder={t("policyGroups.namePlaceholder")}
+                    onChange={(e) => setName(e.target.value)}
+                  />
+                </Label>
+                <Label>
+                  {t("remark")}
+                  <Input
+                    value={description}
+                    placeholder={t("policyGroups.descPlaceholder")}
+                    onChange={(e) => setDescription(e.target.value)}
+                  />
+                </Label>
+              </section>
+              <section className="userFormSection">
+                <h3>{t("usersUI.form.quota")}</h3>
+                <div className="formGrid">
+                  <Label>
+                    {t("usersUI.form.limit")}
+                    <Input
+                      type="number"
+                      min={0}
+                      step="any"
+                      value={limitGb}
+                      onChange={(e) => setLimitGb(e.target.value)}
+                    />
+                  </Label>
+                  <Label>
+                    {t("usersUI.form.resetDay")}
+                    <Input
+                      type="number"
+                      min={0}
+                      max={31}
+                      value={resetDay}
+                      onChange={(e) => setResetDay(e.target.value)}
+                    />
+                  </Label>
+                </div>
+              </section>
+            </>
+          ) : (
+            <section className="userFormSection">
+              <PolicyFields policy={policy} set={setPolicy} />
+            </section>
+          )}
+        </div>
       </form>
     </Dialog>
   );
@@ -199,7 +234,7 @@ export function PolicyGroupsTab() {
       ) : (
         <div className="managementGrid usersGrid">
           {groups.data.map((pg) => (
-            <Card key={pg.id} className="userCard">
+            <Card key={pg.id} className="policyGroupCard">
               <header className="row spread wrap">
                 <div className="row wrap">
                   <Layers size={16} aria-hidden="true" />

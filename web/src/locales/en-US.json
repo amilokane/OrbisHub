@@ -12,6 +12,7 @@
       "deniedInbounds_one": "{{count}} excluded inbound",
       "deniedInbounds_other": "{{count}} excluded inbounds",
       "resetDay": "Resets on day {{day}}",
+      "resetDayShort": "Day {{day}}",
       "noReset": "No auto-reset",
       "daysLeft_one": "{{count}} day left",
       "daysLeft_other": "{{count}} days left",
@@ -59,6 +60,10 @@
     "noMatchesHint": "Try another username or note, or clear the current filters.",
     "clear": "Clear filters",
     "form": {
+      "tabs": {
+        "basicQuota": "Basic & quota",
+        "policyGuard": "Access & guard"
+      },
       "basic": "Basic information",
       "quota": "Quota and expiry",
       "limit": "Traffic limit (GB)",
@@ -105,6 +110,7 @@
       "delete": "Delete user",
       "editNamed": "Edit {{name}}",
       "edit": "Edit",
+      "traffic": "Traffic details",
       "trafficNamed": "View traffic for {{name}}",
       "share": "Share / QR code",
       "shareNamed": "Share the subscription QR code or link for {{name}}",
@@ -1545,6 +1551,7 @@
     "needsAttention_one": "{{count}} item needs attention",
     "needsAttention_other": "{{count}} items need attention",
     "addHost": "Add host",
+    "quickCreate": "Quick create",
     "ranges": {
       "24h": "24h",
       "7d": "7d",
@@ -1596,6 +1603,7 @@
     "probeAllDone_other": "Refreshed latency on {{count}} hosts",
     "probeAllEmpty": "No online hosts available to probe",
     "incidentTitle": "Operational alerts",
+    "softWarningTitle": "Health reminders",
     "criticalCount_one": "{{count}} critical",
     "criticalCount_other": "{{count}} critical",
     "warningCount_one": "{{count}} warning",

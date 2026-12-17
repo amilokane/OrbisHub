@@ -19,6 +19,7 @@ import { toast } from "sonner";
 import {
   type ExternalSubscription,
   type Node,
+  type PolicyGroup,
   type Settings,
   type User,
   api,
@@ -69,6 +70,11 @@ const filters = [
   "expired",
   "exhausted",
 ] as const;
+const coreFilters = new Set<(typeof filters)[number]>([
+  "all",
+  "active",
+  "disabled",
+]);
 const sorts = ["newest", "usage", "expiry", "ips"] as const;
 const viewKey = "orbishub.users.view";
 const PAGE_SIZE = 25;
@@ -100,6 +106,7 @@ export default function UsersPage() {
     refetchInterval: isList ? 30000 : undefined,
     staleTime: isList ? 3000 : 30000,
   });
+  const policyGroups = useResource<PolicyGroup[]>("policy-groups");
   const settings = useResource<Settings>("settings");
   const nodes = useResource<Node[]>("nodes");
   const inbounds = useResource<Inbound[]>("inbounds", { enabled: isList });
@@ -420,6 +427,14 @@ export default function UsersPage() {
     busy,
   };
 
+  const visibleFilters = filters.filter(
+    (value) =>
+      coreFilters.has(value) || filter === value || (counts[value] ?? 0) > 0,
+  );
+  const hasActiveFilter = Boolean(
+    query || filter !== "all" || policyFilter !== "any",
+  );
+
   return (
     <div className="usersPage">
       <PageHeader title={t("users")} desc={t("usersDesc")}>
@@ -436,6 +451,7 @@ export default function UsersPage() {
         >
           <Users size={15} aria-hidden="true" />
           {t("usersUI.tabs.list")}
+          {users.data && <span className="tabCount">{users.data.length}</span>}
         </button>
         <button
           type="button"
@@ -444,6 +460,9 @@ export default function UsersPage() {
         >
           <Layers size={15} aria-hidden="true" />
           {t("usersUI.tabs.groups")}
+          {policyGroups.data && (
+            <span className="tabCount">{policyGroups.data.length}</span>
+          )}
         </button>
         <button
           type="button"
@@ -469,12 +488,42 @@ export default function UsersPage() {
       ) : (
         <>
           <div className="managementToolbar usersToolbar">
-            <SearchBox
-              label={t("userSearch")}
-              value={term}
-              onChange={(q) => setFilters({ q })}
-            />
+            <fieldset
+              className="hostPills usersFilters"
+              aria-label={t("usersUI.filterLabel")}
+              aria-busy={users.isFetching}
+            >
+              {visibleFilters.map((value) => (
+                <button
+                  type="button"
+                  key={value}
+                  aria-pressed={filter === value}
+                  onClick={() =>
+                    setFilters({ status: value === "all" ? "" : value })
+                  }
+                >
+                  {value !== "all" && (
+                    <span
+                      aria-hidden="true"
+                      className="statusDot"
+                      data-status={value}
+                    />
+                  )}
+                  {value === "expiring"
+                    ? t("usersUI.status.expiring", "Expiring within 14 days")
+                    : t(`usersUI.status.${value}`)}
+                  <span className="pillCount">
+                    {users.data ? counts[value] : "–"}
+                  </span>
+                </button>
+              ))}
+            </fieldset>
             <div className="toolbarGroup usersToolbarControls">
+              <SearchBox
+                label={t("userSearch")}
+                value={term}
+                onChange={(q) => setFilters({ q })}
+              />
               <ActionMenu
                 aria-label={t("usersUI.display.policy")}
                 trigger={
@@ -514,6 +563,15 @@ export default function UsersPage() {
                   })),
                 ]}
               />
+              {hasActiveFilter && (
+                <Button
+                  className="ghost sm"
+                  onClick={() => setFilters({ status: "", policy: "", q: "" })}
+                >
+                  <X size={13} aria-hidden="true" />
+                  {t("usersUI.clear")}
+                </Button>
+              )}
               {!narrow && (
                 <ViewSwitch
                   value={view}
@@ -525,36 +583,6 @@ export default function UsersPage() {
               )}
             </div>
           </div>
-          <fieldset
-            className="hostPills usersFilters"
-            aria-label={t("usersUI.filterLabel")}
-            aria-busy={users.isFetching}
-          >
-            {filters.map((value) => (
-              <button
-                type="button"
-                key={value}
-                aria-pressed={filter === value}
-                onClick={() =>
-                  setFilters({ status: value === "all" ? "" : value })
-                }
-              >
-                {value !== "all" && (
-                  <span
-                    aria-hidden="true"
-                    className="statusDot"
-                    data-status={value}
-                  />
-                )}
-                {value === "expiring"
-                  ? t("usersUI.status.expiring", "Expiring within 14 days")
-                  : t(`usersUI.status.${value}`)}
-                <span className="pillCount">
-                  {users.data ? counts[value] : "–"}
-                </span>
-              </button>
-            ))}
-          </fieldset>
           {allSelectedUsers.length > 0 && (
             <UserBatchBar
               users={allSelectedUsers}

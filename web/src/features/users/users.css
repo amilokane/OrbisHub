@@ -31,10 +31,13 @@
   border-bottom-color: var(--primary);
 }
 .usersToolbar {
-  gap: 10px 16px;
+  align-items: center;
+  gap: 10px 14px;
 }
 .usersToolbar .managementSearch {
-  max-width: 380px;
+  flex: 1 1 180px;
+  width: min(220px, 100%);
+  max-width: 260px;
 }
 .usersToolbarControls {
   margin-inline-start: auto;
@@ -178,7 +181,7 @@
 .usersFilters {
   min-width: 0;
   gap: 6px;
-  margin-bottom: 14px;
+  margin-bottom: 0;
 }
 .usersFilters .statusDot {
   width: 6px;
@@ -187,6 +190,7 @@
 .usersFilters [data-status="active"] {
   background: var(--success);
 }
+.usersFilters [data-status="suspended"],
 .usersFilters [data-status="expiring"],
 .usersFilters [data-status="sharing"],
 .usersFilters [data-status="expired"] {
@@ -251,19 +255,19 @@
   padding-inline-start: 16px;
 }
 .userTable th:nth-child(1) {
-  width: 18%;
-}
-.userTable th:nth-child(2) {
   width: 22%;
 }
+.userTable th:nth-child(2) {
+  width: 21%;
+}
 .userTable th:nth-child(3) {
-  width: 11%;
+  width: 12%;
 }
 .userTable th:nth-child(4) {
-  width: 13%;
+  width: 14%;
 }
 .userTable th:nth-child(6) {
-  width: 17.5rem;
+  width: 13.5rem;
   text-align: end;
   padding-inline-end: 16px;
 }
@@ -271,7 +275,7 @@
   padding-inline-end: 16px;
 }
 :lang(zh) .userTable th:nth-child(6) {
-  width: 16.5rem;
+  width: 13rem;
 }
 .userIdentity,
 .userAccount,
@@ -282,10 +286,31 @@
   gap: 8px;
 }
 .userIdentity {
+  flex: 1;
   gap: 10px;
 }
 .userIdentityText {
   min-width: 0;
+  flex: 1;
+}
+.userIdentityLine {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.userStatusGroup {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  flex: none;
+}
+.badge.userIpBadge {
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 6px;
 }
 .userAvatar {
   --avatar-tone: var(--chart-1);
@@ -370,14 +395,30 @@
 }
 .userTrafficLimit,
 .userTrafficPercent,
+.userTrafficResetTag,
 .userTrafficDetail,
 .userNoExpiry,
 .userCardMeta {
   color: var(--muted-foreground);
 }
 .userTrafficLimit,
-.userTrafficPercent {
+.userTrafficPercent,
+.userTrafficResetTag {
   font-size: 11px;
+}
+.userTrafficMeta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.userTrafficResetTag::before {
+  content: "·";
+  margin-inline-end: 5px;
+  opacity: 0.65;
+}
+.userTrafficMeta > .userTrafficResetTag:first-child::before {
+  content: none;
 }
 .userTrafficDetail {
   gap: 2px 7px;
@@ -428,35 +469,65 @@
 .userExternalGrant {
   white-space: nowrap;
 }
+.badge.userAllNodes {
+  background: color-mix(in oklch, var(--muted) 75%, var(--card));
+  border: 1px solid var(--border);
+  color: var(--foreground);
+}
 .badge.userExternalGrant {
   gap: 4px;
+  background: color-mix(in oklch, var(--warning) 8%, var(--card));
+  border: 1px solid color-mix(in oklch, var(--warning) 24%, var(--border));
+  color: color-mix(in oklch, var(--warning) 72%, var(--foreground));
 }
-.badge.userAuditChip {
-  min-height: 25px;
+.userActivityCell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
   min-width: 0;
-  max-width: 100%;
+}
+.userActivityPrimary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 5px;
-  border: 1px solid var(--border);
-  background: var(--card);
-  color: var(--foreground);
-  text-align: start;
-  line-height: 1.35;
-}
-.userAuditChip svg {
-  flex: none;
-}
-.badge.userAuditChip[data-empty="true"] {
-  border-color: transparent;
-  background: transparent;
+  font-size: 12px;
   color: var(--muted-foreground);
 }
-.badge.userAuditChip.warning {
-  border-color: color-mix(in oklch, var(--warning) 32%, var(--card));
-  background: color-mix(in oklch, var(--warning) 12%, var(--card));
-  color: color-mix(in oklch, var(--warning) 66%, var(--foreground));
+.badge.userClientBadge {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  color: var(--foreground);
 }
-.badge.userAuditChip:hover {
-  border-color: currentColor;
+.userAuditLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  line-height: 1.35;
+  text-align: start;
+}
+.userAuditLink:hover {
+  color: var(--foreground);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.userAuditLink.badge.warning {
+  padding: 2px 7px;
+  border: 1px solid color-mix(in oklch, var(--warning) 32%, var(--card));
+  text-decoration: none;
+}
+.userCardProperties .userActivityCell {
+  flex-basis: 100%;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
 }
 .userTableActions,
 .userCardFooterActions {
@@ -479,6 +550,17 @@
   display: flex;
   flex-direction: column;
   padding: 0;
+}
+.card.policyGroupCard {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+}
+.card.policyGroupCard footer {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
 }
 .userCardHeader {
   padding: 16px 14px 0 16px;
@@ -625,20 +707,48 @@
   }
 }
 
-dialog[open]:has(> .userForm) {
+dialog.userModalDialog {
+  width: min(620px, 95vw);
+  max-height: min(88dvh, 760px);
+}
+dialog.userModalDialog > .uiDialogBody {
+  padding: 0;
   display: flex;
   flex-direction: column;
-  width: min(530px, calc(100% - 24px));
-  max-height: min(90dvh, 790px);
-  padding: 0;
-  border-radius: 14px;
-  overflow: hidden;
 }
-dialog:has(> .userForm) > .row:first-child {
-  flex: none;
-  margin: 0;
-  padding: 16px 22px;
+.userModalTabs {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: stretch;
+  gap: 20px;
+  padding: 0 22px;
   border-bottom: 1px solid var(--border);
+  background: color-mix(in oklch, var(--muted) 42%, var(--card));
+  flex: none;
+}
+.userModalTabs button {
+  display: inline-flex;
+  align-items: center;
+  padding: 10px 2px 9px;
+  margin-bottom: -1px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+.userModalTabs button:hover,
+.userModalTabs button[aria-selected="true"] {
+  color: var(--foreground);
+}
+.userModalTabs button[aria-selected="true"] {
+  border-bottom-color: var(--primary);
+  font-weight: 620;
 }
 .userForm {
   display: flex;
@@ -646,12 +756,11 @@ dialog:has(> .userForm) > .row:first-child {
   gap: 0;
   min-height: 0;
   margin: 0;
+  flex: 1;
 }
 .userFormBody {
   min-height: 0;
-  padding: 0 22px;
-  overflow: auto;
-  overscroll-behavior: contain;
+  padding: 0 22px 10px;
 }
 .userFormSection {
   display: grid;
@@ -837,21 +946,12 @@ dialog:has(> .userForm) > .row:first-child {
   gap: 10px;
   padding-top: 4px;
 }
-.userFormFooter {
-  display: flex;
-  flex: none;
-  justify-content: flex-end;
-  gap: 8px;
-  padding: 12px 22px;
-  border-top: 1px solid var(--border);
-}
 @media (max-width: 440px) {
   .userFormSection .formGrid {
     gap: 9px;
   }
   .userFormBody,
-  .userFormFooter,
-  dialog:has(> .userForm) > .row:first-child {
+  .userModalTabs {
     padding-inline: 15px;
   }
 }

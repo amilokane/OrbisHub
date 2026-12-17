@@ -585,6 +585,7 @@ func (s *Server) installBackup(ctx context.Context, b *db.Backup) error {
 		log.Printf("reload node routes after restore: %v", rerr)
 	}
 	m.mu.Unlock()
+	s.discardLinkTests(0)
 	for _, q := range stops {
 		s.beginNodeStop(model.Node{}, q)
 	}

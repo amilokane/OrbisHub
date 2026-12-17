@@ -161,7 +161,7 @@ func TestTuningAdminOnly(t *testing.T) {
 		f.token = token
 		f.request("GET", "/api/nodes/1/tuning", "", 401, nil)
 		f.request("GET", "/api/nodes/1/tuning/history", "", 401, nil)
-		for _, suffix := range []string{"", "/rollback", "/cancel"} {
+		for _, suffix := range []string{"", "/rollback", "/cancel", "/preview", "/apply-plan", "/archives", "/test", "/test/cancel"} {
 			f.request("POST", "/api/nodes/1/tuning"+suffix, "{}", 401, nil)
 		}
 	}
@@ -177,6 +177,10 @@ func TestTuningZeroInputApplyAndRollback(t *testing.T) {
 	path := fmt.Sprintf("/api/nodes/%d/tuning", n.ID)
 	f.request("POST", path, `{"arbitrary":"setting"}`, 400, nil)
 	socket := tuningSocket(t, f, n)
+	f.request("POST", path+"/preview", `{"mode":"queue","queue":"htb","rate_mbps":-1}`, 400, nil)
+	f.request("POST", path+"/preview", `{"mode":"smart","command":"invalid"}`, 400, nil)
+	f.request("POST", path+"/preview", `{"mode":"congestion","algorithm":"bbr"}`, 409, nil)
+	f.request("POST", path+"/test", `{"peer":1,"budget_mib":128,"host":"invalid"}`, 400, nil)
 	for _, action := range []string{"apply", "rollback"} {
 		url := path
 		if action == "rollback" {

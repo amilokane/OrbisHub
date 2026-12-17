@@ -14,11 +14,19 @@ import (
 	p "github.com/orbishub/orbishub/internal/protocol"
 )
 
+// Only settings in this table may be read or written by a network profile.
 var bufferFiles = map[string]string{
-	"net.core.rmem_max": "/proc/sys/net/core/rmem_max",
-	"net.core.wmem_max": "/proc/sys/net/core/wmem_max",
-	"net.ipv4.tcp_rmem": "/proc/sys/net/ipv4/tcp_rmem",
-	"net.ipv4.tcp_wmem": "/proc/sys/net/ipv4/tcp_wmem",
+	"net.core.somaxconn":                 "/proc/sys/net/core/somaxconn",
+	"net.ipv4.tcp_max_syn_backlog":       "/proc/sys/net/ipv4/tcp_max_syn_backlog",
+	"net.ipv4.tcp_moderate_rcvbuf":       "/proc/sys/net/ipv4/tcp_moderate_rcvbuf",
+	"net.ipv4.tcp_window_scaling":        "/proc/sys/net/ipv4/tcp_window_scaling",
+	"net.ipv4.tcp_mtu_probing":           "/proc/sys/net/ipv4/tcp_mtu_probing",
+	"net.ipv4.tcp_slow_start_after_idle": "/proc/sys/net/ipv4/tcp_slow_start_after_idle",
+	"net.core.netdev_max_backlog":        "/proc/sys/net/core/netdev_max_backlog",
+	"net.core.rmem_max":                  "/proc/sys/net/core/rmem_max",
+	"net.core.wmem_max":                  "/proc/sys/net/core/wmem_max",
+	"net.ipv4.tcp_rmem":                  "/proc/sys/net/ipv4/tcp_rmem",
+	"net.ipv4.tcp_wmem":                  "/proc/sys/net/ipv4/tcp_wmem",
 }
 
 // deliverySample is a passive kernel measurement from one established TCP

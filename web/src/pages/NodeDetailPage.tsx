@@ -344,7 +344,7 @@ function Detail({ id }: { id: number }) {
                 />
               </Suspense>
             )}
-            {active === "system" && <HostTuningCard node={n} />}
+            {active === "system" && <HostTuningCard key={n.id} node={n} />}
           </section>
           {(modal === "deploy" || linkedDeploy) && (
             <Dialog title={t("hostDetail.deploy")} onClose={close}>

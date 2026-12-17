@@ -273,6 +273,9 @@ type SyncResult struct {
 }
 
 type Node struct {
+	SupportsLinkTest       bool                      `json:"supports_link_test,omitempty"`
+	TCPAlgorithm           string                    `json:"tcp_algorithm,omitempty"`
+	TCPSampledAt           int64                     `json:"tcp_sampled_at,omitempty"`
 	AccessLogs             map[string]AccessLogStats `json:"access_logs,omitempty"`
 	SyncResults            map[string]SyncResult     `json:"sync_results,omitempty"`
 	NodeRole               string                    `json:"node_role,omitempty"`
@@ -521,12 +524,13 @@ type DashboardPullLog struct {
 	UniqueIPs24h int    `json:"unique_ips_24h"`
 }
 type InstallInfo struct {
-	HubURL        string `json:"hub_url"`
-	NodeToken     string `json:"node_token"`
-	BinaryCmd     string `json:"binary_cmd"`
-	SystemdCmd    string `json:"systemd_cmd"`
-	DockerRunCmd  string `json:"docker_run_cmd"`
-	DockerCompose string `json:"docker_compose"`
+	DockerManagedCmd string `json:"docker_managed_cmd,omitempty"`
+	HubURL           string `json:"hub_url"`
+	NodeToken        string `json:"node_token"`
+	BinaryCmd        string `json:"binary_cmd"`
+	SystemdCmd       string `json:"systemd_cmd"`
+	DockerRunCmd     string `json:"docker_run_cmd"`
+	DockerCompose    string `json:"docker_compose"`
 }
 type SystemSettings struct {
 	BackupPassphraseBase64   bool                 `json:"backup_passphrase_base64,omitempty"`

@@ -154,7 +154,9 @@ func Serve(ctx context.Context, args []string) error {
 					_ = json.NewEncoder(conn).Encode(p.TuningReply{Error: "invalid tuning request"})
 					return
 				}
-				_ = json.NewEncoder(conn).Encode(e.run(stopCtx, req))
+				requestCtx, cancel := context.WithTimeout(stopCtx, 11*time.Second)
+				defer cancel()
+				_ = json.NewEncoder(conn).Encode(e.run(requestCtx, req))
 			}()
 		default:
 			conn.Close()

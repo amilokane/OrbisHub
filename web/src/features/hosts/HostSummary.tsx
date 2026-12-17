@@ -59,6 +59,13 @@ export function HostMetadata({
   compact = false,
 }: { node: Node; compact?: boolean }) {
   const { t, i18n } = useTranslation();
+  const tcp =
+    node.online && node.tcp_algorithm ? node.tcp_algorithm.toUpperCase() : "";
+  const sampled = node.tcp_sampled_at ?? 0;
+  const cc =
+    tcp && Date.now() / 1000 - sampled > 300
+      ? `${tcp} (${t("tuning.stale")})`
+      : tcp;
   const platform = [node.os, node.arch].filter(Boolean).join("/");
   const version = node.agent_version?.replace(/^v/i, "");
   const agent =
@@ -82,7 +89,7 @@ export function HostMetadata({
   };
 
   if (compact) {
-    const leftParts = [node.host];
+    const leftParts = [node.host, cc];
     if (!node.online && !node.last_seen_at) {
       leftParts.push(t("hostsUI.neverConnected"));
     } else if (!node.online) {
@@ -106,7 +113,7 @@ export function HostMetadata({
     );
   }
 
-  const fields = [node.host];
+  const fields = [node.host, cc];
   if (!node.online && !node.last_seen_at) {
     fields.push(t("hostsUI.neverConnected"));
   } else {

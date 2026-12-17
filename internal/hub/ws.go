@@ -18,8 +18,14 @@ import (
 )
 
 type peer struct {
-	hopMu                sync.Mutex // serialize edits and reconnect reconciliation
-	hopAttempt           uint64     // guarded by WSManager.mu
+	linkIP               string
+	supportsLinkTest     bool
+	supportsTuningPlans  bool // guarded by WSManager.mu
+	tcpAlgorithm         string
+	tcpSampledAt         int64
+	plans                map[string]sessionPlan // guarded by Server.tuningMu
+	hopMu                sync.Mutex             // serialize edits and reconnect reconciliation
+	hopAttempt           uint64                 // guarded by WSManager.mu
 	hopResult            model.SyncResult
 	hopRecheck           time.Time // slow retry on heartbeat after transient failures
 	token                string    // immutable authenticated identity
@@ -326,6 +332,8 @@ func (m *WSManager) merge(n *model.Node) {
 		}
 		h := q.metrics
 		n.Online = true
+		n.SupportsLinkTest = q.supportsLinkTest
+		n.TCPAlgorithm, n.TCPSampledAt = q.tcpAlgorithm, q.tcpSampledAt
 		if !q.lastSeenAt.IsZero() && (n.LastSeenAt == nil || q.lastSeenAt.After(*n.LastSeenAt)) {
 			ts := q.lastSeenAt
 			n.LastSeenAt = &ts
@@ -384,7 +392,7 @@ func (s *Server) gateway(w http.ResponseWriter, r *http.Request) {
 		c.Close()
 		return
 	}
-	q := &peer{token: token, epoch: s.restoreEpoch.Load(), c: c, done: make(chan struct{}), pending: map[string]chan p.Envelope{}}
+	q := &peer{linkIP: s.subscriptionClientIP(r), token: token, epoch: s.restoreEpoch.Load(), c: c, done: make(chan struct{}), pending: map[string]chan p.Envelope{}}
 	q.stopOnly.Store(retired || !n.Enabled)
 	q.metrics.ConnectionsUnavailable = true // waiting for the first heartbeat
 	m := s.WS
@@ -473,6 +481,7 @@ func (s *Server) receive(id int64, q *peer, env p.Envelope) bool {
 	var metrics *p.HeartbeatPayload
 	var firstHello bool
 	var maxConfigBytes int
+	var supportsTuningPlans, supportsLinkTest bool
 	var supportsStop, supportsTuning, supportsTrace, supportsUpgrade, supportsRealityProbe, supportsUnlockProbe, supportsIPDetect bool
 	switch env.Type {
 	case p.Hello:
@@ -483,6 +492,8 @@ func (s *Server) receive(id int64, q *peer, env p.Envelope) bool {
 		os, arch, version, kernels = h.OS, h.Arch, h.AgentVersion, h.Kernels
 		supportsStop = h.SupportsStop
 		supportsTuning = h.SupportsTuning
+		supportsLinkTest = h.SupportsLinkTest
+		supportsTuningPlans = h.SupportsTuningPlans
 		supportsTrace = h.SupportsTrace
 		supportsUpgrade = h.SupportsUpgrade
 		supportsRealityProbe = h.SupportsRealityProbe
@@ -522,6 +533,8 @@ func (s *Server) receive(id int64, q *peer, env p.Envelope) bool {
 		q.reported = kernels
 		q.supportsStop = supportsStop
 		q.supportsTuning = supportsTuning
+		q.supportsLinkTest = supportsLinkTest
+		q.supportsTuningPlans = supportsTuningPlans
 		q.supportsTrace = supportsTrace
 		q.supportsUpgrade = supportsUpgrade
 		q.supportsRealityProbe = supportsRealityProbe
@@ -540,7 +553,7 @@ func (s *Server) receive(id int64, q *peer, env p.Envelope) bool {
 	case p.AccessLogBatch:
 		m.mu.Unlock()
 		return s.recordAccessLogs(id, env.Payload)
-	case p.CommandAck, p.ConfigAck, p.LogsAck, p.ProbeLatencyAck, p.ProbeRealitySNIAck, p.ProbeUnlockAck, p.DetectPublicIPAck, p.TraceRouteAck, p.HostTuningAck, p.Pong:
+	case p.CommandAck, p.ConfigAck, p.LogsAck, p.ProbeLatencyAck, p.ProbeRealitySNIAck, p.ProbeUnlockAck, p.DetectPublicIPAck, p.TraceRouteAck, p.HostTuningAck, p.LinkTestAck, p.Pong:
 		if ch := q.pending[env.RequestID]; ch != nil {
 			select {
 			case ch <- env:

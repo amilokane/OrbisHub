@@ -27,12 +27,13 @@ var sysFiles = map[string]string{
 }
 
 type profile struct {
+	Queues map[string]queueState
 	p.TuningSnapshot
 	Buffers     map[string]string
 	Sample      deliverySample
 	MAC         string
 	SimpleQueue bool
-	BBRModule   bool
+	QueueError  string
 	OwnedQueue  bool
 }
 
@@ -45,6 +46,7 @@ func Inspect(ctx context.Context) p.TuningStatus {
 	if err != nil {
 		return p.TuningStatus{Supported: true, Snapshot: &s.TuningSnapshot, Reason: err.Error()}
 	}
+	sampleTCP(ctx, &s)
 	return p.TuningStatus{Supported: true, Snapshot: &s.TuningSnapshot, Reason: "Host tuning helper is not connected"}
 }
 
@@ -57,6 +59,7 @@ func readText(path string) (string, error) {
 func (linuxHost) inspect(ctx context.Context) (profile, error) {
 	var s profile
 	s.Buffers = readBuffers()
+	readNetworkStats(&s)
 	var err error
 	s.Kernel, _ = readText("/proc/sys/kernel/osrelease")
 	if data, e := os.ReadFile("/proc/meminfo"); e == nil {
@@ -75,9 +78,10 @@ func (linuxHost) inspect(ctx context.Context) (profile, error) {
 	if err != nil {
 		return s, err
 	}
-	s.DefaultQdisc, err = readText(sysFiles[defaultQueue])
-	if err != nil {
-		return s, err
+	s.DefaultQdisc, _ = readText(sysFiles[defaultQueue])
+	s.Parameters = s.Buffers
+	if v, er := readText("/sys/module/tcp_bbr/version"); er == nil && (v == "1" || v == "2" || v == "3") {
+		s.BBRVersion = v
 	}
 	algorithms, err := readText("/proc/sys/net/ipv4/tcp_available_congestion_control")
 	if err != nil {
@@ -92,9 +96,11 @@ func (linuxHost) inspect(ctx context.Context) (profile, error) {
 	}
 	// Ask the kernel's route lookup which interface would carry a public packet.
 	// A route lookup performs no traffic probe; IPv6-only machines use the fallback.
+	var routeError error
 	for _, destination := range []string{"1.1.1.1", "2606:4700:4700::1111"} {
 		b, e := tool(ctx, "ip", "-j", "route", "get", destination)
 		if e != nil {
+			routeError = e
 			continue
 		}
 		var routes []struct{ Dev string }
@@ -104,9 +110,18 @@ func (linuxHost) inspect(ctx context.Context) (profile, error) {
 		}
 	}
 	if s.Interface == "" {
-		return s, fmt.Errorf("cannot determine default route interface")
+		s.QueueError = "Cannot determine default route interface."
+		if routeError != nil {
+			s.QueueError += " " + routeError.Error()
+		}
+		return s, nil
 	}
-	return inspectQueue(ctx, s)
+	interfaceStats(&s)
+	s, err = inspectQueue(ctx, s)
+	if err != nil {
+		s.QueueError = err.Error()
+	}
+	return s, nil
 }
 
 // Recovery uses the recorded interface and individual sysctls. A vanished
@@ -118,6 +133,11 @@ func (linuxHost) inspectChange(ctx context.Context, iface, key string) (profile,
 		v, err := readText(file)
 		s.Buffers = map[string]string{key: v}
 		return s, err
+	}
+	if queueKey(key) && key != activeQueue {
+		s.Interface = iface
+		s.DefaultQdisc, _ = readText(sysFiles[defaultQueue])
+		return inspectQueue(ctx, s)
 	}
 	switch key {
 	case congestion:
@@ -148,7 +168,19 @@ func inspectQueue(ctx context.Context, s profile) (profile, error) {
 		quantum = iface.MTU + 14
 	}
 	s.ActiveQdisc, s.SimpleQueue, s.OwnedQueue = queueProfile(b, quantum)
+	var queues []qdisc
+	if json.Unmarshal(b, &queues) == nil && len(queues) > 1 {
+		s.Children = map[string]int{}
+		for _, q := range queues {
+			if !q.Root {
+				s.Children[q.Kind]++
+			}
+		}
+	}
 	s.SimpleQueue = s.SimpleQueue && s.DefaultQdisc == s.ActiveQdisc
+	if err := inspectPolicies(ctx, &s, queues, quantum); err != nil {
+		s.QueueError = err.Error()
+	}
 	if s.ActiveQdisc == "" {
 		return s, fmt.Errorf("cannot identify active qdisc for %s", s.Interface)
 	}
@@ -176,6 +208,7 @@ func tool(ctx context.Context, name string, args ...string) ([]byte, error) {
 }
 
 type qdisc struct {
+	Parent       string
 	Root         bool
 	Kind, Handle string
 	Options      json.RawMessage
@@ -223,13 +256,13 @@ func plan(s profile) ([]p.TuningChange, string) {
 	buffers, note := bufferPlan(s.MemoryBytes, s.Buffers, s.Sample)
 	changes = append(changes, buffers...)
 	if slices.Contains(s.Available, "bbr") || s.BBRModule {
-		if s.Congestion != "bbr" {
+		if s.Congestion == "cubic" || s.Congestion == "reno" {
 			changes = append(changes, p.TuningChange{Key: congestion, Before: s.Congestion, After: "bbr"})
 		}
 	} else {
 		note += " BBR unavailable in this kernel."
 	}
-	if s.ActiveQdisc == "fq" || s.SimpleQueue {
+	if s.DefaultQdisc != "" && (s.ActiveQdisc == "fq" && s.OwnedQueue || s.SimpleQueue) {
 		if s.SimpleQueue {
 			changes = append(changes, p.TuningChange{Key: activeQueue, Before: s.ActiveQdisc, After: "fq"})
 		}
@@ -248,29 +281,8 @@ func (linuxHost) set(ctx context.Context, s profile, key, value string) error {
 	if file, ok := sysFiles[key]; ok {
 		return os.WriteFile(file, []byte(value+"\n"), 0)
 	}
-	if key != activeQueue || (value != "pfifo_fast" && value != "fq_codel" && value != "fq") {
-		return fmt.Errorf("unsupported tuning key or qdisc")
+	if queueKey(key) {
+		return setPolicy(ctx, s, key, value)
 	}
-	if value != "fq" && !s.OwnedQueue {
-		return fmt.Errorf("existing qdisc no longer belongs to OrbisHub")
-	}
-	// An administrator can attach filters to an implicit pfifo_fast root. Never
-	// replace a root that has them. Check before both forward and reverse writes.
-	data, e := tool(ctx, "tc", "-j", "filter", "show", "dev", s.Interface, "root")
-	if e != nil {
-		return e
-	}
-	var f []json.RawMessage
-	if json.Unmarshal(data, &f) != nil || len(f) > 0 {
-		return fmt.Errorf("preserving existing or unknown filters on %s", s.Interface)
-	}
-	if value != "fq" {
-		if s.DefaultQdisc != value {
-			return fmt.Errorf("default qdisc has changed; preserving root queue")
-		}
-		_, err := tool(ctx, "tc", "qdisc", "del", "dev", s.Interface, "root")
-		return err
-	}
-	_, err := tool(ctx, "tc", "qdisc", "replace", "dev", s.Interface, "root", "handle", "7fe1:", value)
-	return err
+	return fmt.Errorf("unsupported tuning key")
 }

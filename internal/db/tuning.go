@@ -56,6 +56,10 @@ func (s *Store) LatestTuning(node int64) (TuningRecord, error) {
 	return scanTuning(s.Reader().QueryRow("SELECT operation, admin FROM tuning_operations WHERE node_id=? ORDER BY rowid DESC LIMIT 1", node))
 }
 
+func (s *Store) TuningByPlan(node int64, planID string) (TuningRecord, error) {
+	return scanTuning(s.Reader().QueryRow(`SELECT operation,admin FROM tuning_operations WHERE node_id=? AND json_extract(operation,'$.plan_id')=? ORDER BY rowid DESC LIMIT 1`, node, planID))
+}
+
 func (s *Store) TuningByID(node int64, id string) (TuningRecord, error) {
 	return scanTuning(s.Reader().QueryRow("SELECT operation, admin FROM tuning_operations WHERE node_id=? AND id=?", node, id))
 }
@@ -79,7 +83,7 @@ func (s *Store) CreateTuning(node int64, op p.TuningOperation, admin string) (Tu
 	defer tx.Rollback()
 	existing, err := scanTuning(tx.QueryRow("SELECT operation, admin FROM tuning_operations WHERE id=? AND node_id=?", op.ID, node))
 	if err == nil {
-		if existing.Action != op.Action {
+		if existing.Action != op.Action || existing.PlanID != op.PlanID {
 			return TuningRecord{}, false, ErrTuningIDConflict
 		}
 		return existing, false, nil
@@ -89,7 +93,7 @@ func (s *Store) CreateTuning(node int64, op p.TuningOperation, admin string) (Tu
 	}
 	existing, err = scanTuning(tx.QueryRow(`SELECT operation,admin FROM tuning_operations WHERE node_id=? AND json_extract(operation,'$.state') IN ('queued','running','awaiting_confirm')`, node))
 	if err == nil {
-		if existing.Action != op.Action {
+		if existing.Action != op.Action || existing.PlanID != op.PlanID {
 			return TuningRecord{}, false, ErrTuningBusy
 		}
 		return existing, false, nil
@@ -116,6 +120,7 @@ func (s *Store) UpdateTuning(node int64, op p.TuningOperation) error {
 	}
 	_, err = s.DB.Exec(`UPDATE tuning_operations SET operation=? WHERE id=? AND node_id=?
 		AND json_extract(operation,'$.action')=?
-		AND json_extract(operation,'$.state') IN ('queued','running','awaiting_confirm','unconfirmed')`, string(raw), op.ID, node, op.Action)
+		AND (json_extract(operation,'$.state') IN ('queued','running','awaiting_confirm','unconfirmed') OR
+         (json_extract(operation,'$.recovery_pending')=1 AND json_extract(?,'$.state') IN ('rolled_back','cancelled','failed'))) `, string(raw), op.ID, node, op.Action, string(raw))
 	return err
 }

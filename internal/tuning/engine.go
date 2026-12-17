@@ -34,6 +34,7 @@ type pending struct {
 	Deadline int64
 }
 type diskState struct {
+	Archives       []archiveEntry
 	Current        *p.TuningOperation
 	Pending        *pending
 	Installed      []applied
@@ -46,6 +47,12 @@ type host interface {
 	set(context.Context, profile, string, string) error
 }
 type engine struct {
+	counters         map[string]uint64
+	sampledAt        int64
+	lastInterval     int64
+	lastDelta        map[string]uint64
+	sampledInterface string
+	plans            map[string]pendingPlan
 	mu               sync.Mutex
 	target           host
 	file             string
@@ -61,6 +68,9 @@ func openEngine(h host, file string) (*engine, error) {
 	b, err := os.ReadFile(file)
 	if err == nil {
 		err = json.Unmarshal(b, &e.state)
+		if op := e.state.Current; op != nil && e.state.Pending != nil && strings.HasPrefix(op.Message, "Recovery pending:") {
+			op.RecoveryPending = true
+		}
 		if err == nil {
 			if pen := e.state.Pending; pen != nil && (e.state.Current == nil || pen.Deadline <= 0 ||
 				len(pen.Operation.Changes) == 0 || pen.Restore && len(e.state.Installed) == 0 ||
@@ -107,6 +117,9 @@ func (e *engine) save(next diskState) error {
 	return err
 }
 func value(s profile, key string) string {
+	if q, ok := s.Queues[key]; ok {
+		return q.value
+	}
 	if v, ok := s.Buffers[key]; ok {
 		return v
 	}
@@ -149,23 +162,37 @@ func (e *engine) applyOne(ctx context.Context, a applied, key, old, next string,
 	if err != nil {
 		return err
 	}
-	if key == activeQueue && (a.Interface != s.Interface || a.MAC != s.MAC) {
+	if queueKey(key) && (a.Interface != s.Interface || a.MAC != s.MAC) {
 		return errors.New("route interface changed; existing qdisc preserved")
 	}
 	got := value(s, key)
 	if got == next && beforeWrite == nil {
+		if _, live := e.target.(linuxHost); live && queueKey(key) && len(s.TuningSnapshot.Queues) == 0 {
+			return fmt.Errorf("%s queue shape changed", key)
+		}
 		return nil
 	}
-	if got != old {
+	// A journaled HTB write can stop between creating the root, class and leaf.
+	recoveringHTB := got == partialHTB && beforeWrite == nil && e.state.Pending != nil && (strings.HasPrefix(old, "htb@") || strings.HasPrefix(next, "htb@"))
+	if got != old && !recoveringHTB {
 		return fmt.Errorf("%s changed externally; preserving %q", key, got)
 	}
-	if key == activeQueue && next == "fq" && !s.SimpleQueue {
+	if q, ok := s.Queues[key]; ok && q.owned && !recoveringHTB && !e.ownsQueue(s, key, got) {
+		return errors.New("queue has no matching journal record")
+	}
+	if key == activeQueue && next == "fq" && !s.SimpleQueue && !s.OwnedQueue && s.Queues[key].value == "" {
 		return errors.New("existing qdisc is no longer replaceable")
 	}
 	if beforeWrite != nil {
 		if err = beforeWrite(); err != nil {
 			return err
 		}
+	}
+	if q, ok := s.Queues[key]; ok && key == activeQueue && q.owned && next == s.DefaultQdisc {
+		// A later rollback may change default_qdisc again. Keep the root
+		// explicit until the very first managed value has been restored.
+		q.explicit = e.originalValue(key, next) != next
+		s.Queues[key] = q
 	}
 	if err = e.target.set(ctx, s, key, next); err != nil {
 		return err
@@ -183,8 +210,13 @@ func (e *engine) verify(ctx context.Context, a applied, key, want string) error 
 	if err != nil {
 		return err
 	}
-	if key == activeQueue && (a.Interface != s.Interface || a.MAC != s.MAC) {
+	if queueKey(key) && (a.Interface != s.Interface || a.MAC != s.MAC) {
 		return errors.New("route interface changed")
+	}
+	if _, live := e.target.(linuxHost); live && queueKey(key) {
+		if _, ok := s.Queues[key]; !ok || len(s.TuningSnapshot.Queues) == 0 {
+			return fmt.Errorf("%s queue shape changed", key)
+		}
 	}
 	if got := value(s, key); got != want {
 		return fmt.Errorf("%s readback: expected %q, got %q", key, want, got)
@@ -193,7 +225,14 @@ func (e *engine) verify(ctx context.Context, a applied, key, want string) error 
 }
 func (e *engine) status(ctx context.Context) p.TuningStatus {
 	s, err := e.target.inspect(ctx)
+	if _, live := e.target.(linuxHost); live {
+		if e.state.Pending == nil {
+			sampleTCP(ctx, &s)
+		}
+		e.measure(&s, true)
+	}
 	st := p.TuningStatus{
+		Plans: true, Updating: upgradeInProgress(), Diagnostic: s.QueueError,
 		Supported:     true,
 		Writable:      err == nil,
 		HelperVersion: version.Version,
@@ -201,6 +240,20 @@ func (e *engine) status(ctx context.Context) p.TuningStatus {
 		Current:       e.state.Current,
 		CanRollback:   len(e.state.Installed) > 0 && e.state.Pending == nil,
 		PortHops:      slices.Clone(e.state.PortHops),
+	}
+	for _, batch := range e.state.Installed {
+		for _, change := range batch.Changes {
+			if change.Key == congestion {
+				st.ManagedCC = change.After
+			}
+		}
+	}
+	st.LastUpgrade, _ = readText("/var/lib/orbishub-tuning/update.result")
+	if st.Updating || (st.Current != nil && st.Current.RecoveryPending) {
+		st.Writable = false
+	}
+	for _, a := range e.state.Archives {
+		st.Archives = append(st.Archives, a.Info)
 	}
 	if ph, ok := e.target.(portHopHost); ok {
 		st.PortHopBackend = ph.portHopBackend()
@@ -225,15 +278,38 @@ func (e *engine) run(ctx context.Context, req p.TuningRequest) p.TuningReply {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	var err error
-	if req.Action != "status" && req.Action != "sync_port_hopping" && !validID(req.OperationID) {
+	var preview *p.TuningPlan
+	if ctx.Err() != nil {
+		return p.TuningReply{Error: ctx.Err().Error()}
+	}
+	if upgradeInProgress() && req.Action != "status" && req.Action != "cancel" && req.Action != "confirm" {
+		err = errors.New("upgrade in progress")
+	} else if req.Action != "status" && req.Action != "sync_port_hopping" && req.Action != "preview" && req.Action != "upgrade" && !validID(req.OperationID) {
 		err = errors.New("invalid tuning operation ID")
 	} else {
 		switch req.Action {
 		case "status":
+		case "upgrade":
+			err = e.requestUpgrade(req.Release)
+		case "archive":
+			err = e.editArchive(ctx, req.OperationID, req.Archive)
+		case "preview":
+			preview, err = e.preview(ctx, req.Options)
+		case "apply_plan":
+			req.Action = "apply"
+			if req.PlanID == "" {
+				err = errors.New("missing plan ID")
+			} else {
+				err = e.begin(ctx, req)
+			}
 		case "sync_port_hopping":
 			err = e.syncPortHops(ctx, req.PortHops)
 		case "apply", "rollback":
-			err = e.begin(ctx, req)
+			if req.PlanID != "" {
+				err = errors.New("unexpected plan ID")
+			} else {
+				err = e.begin(ctx, req)
+			}
 		case "confirm":
 			err = e.confirm(ctx, req.OperationID)
 		case "cancel":
@@ -242,7 +318,10 @@ func (e *engine) run(ctx context.Context, req p.TuningRequest) p.TuningReply {
 			err = errors.New("unsupported tuning action")
 		}
 	}
-	reply := p.TuningReply{OK: err == nil, Status: e.status(ctx)}
+	reply := p.TuningReply{OK: err == nil, Plan: preview}
+	if req.Action != "preview" && req.Action != "upgrade" {
+		reply.Status = e.status(ctx)
+	}
 	if err != nil {
 		reply.Error = err.Error()
 	}
@@ -277,7 +356,7 @@ func (e *engine) syncPortHops(ctx context.Context, raw []p.PortHopRule) error {
 func (e *engine) begin(ctx context.Context, req p.TuningRequest) error {
 	state := e.state
 	if op := state.Current; op != nil && op.ID == req.OperationID {
-		if op.Action == req.Action {
+		if op.Action == req.Action && op.PlanID == req.PlanID {
 			return nil
 		}
 		return errors.New("operation ID already used")
@@ -295,7 +374,7 @@ func (e *engine) begin(ctx context.Context, req p.TuningRequest) error {
 		state.Previous = ops[max(0, len(ops)-64):]
 	}
 	var a applied
-	var note string
+	var note, mode string
 	var err error
 	if req.Action == "rollback" {
 		if len(state.Installed) == 0 {
@@ -309,19 +388,30 @@ func (e *engine) begin(ctx context.Context, req p.TuningRequest) error {
 			c.Before, c.After = c.After, c.Before
 		}
 		note = "Restoring saved host settings."
+	} else if req.PlanID != "" {
+		entry, loadErr := e.consumePlan(ctx, req.PlanID)
+		if loadErr != nil {
+			return loadErr
+		}
+		a, note, mode = entry.target, entry.plan.Message, entry.plan.Mode
 	} else {
 		s, err := e.target.inspect(ctx)
 		if err != nil {
 			return err
 		}
 		if _, live := e.target.(linuxHost); live {
-			s.Sample, _ = observeDelivery(ctx, s.Interface)
+			e.assessTCP(ctx, &s)
 		}
 		a.Interface, a.MAC = s.Interface, s.MAC
 		a.Changes, note = plan(s)
 	}
 	now := e.now()
-	op := p.TuningOperation{ID: req.OperationID, Action: req.Action, State: "running", Changes: a.Changes, StartedAt: now.Unix(), Message: note}
+	if req.Action == "apply" {
+		if err := e.checkManaged(a); err != nil {
+			return err
+		}
+	}
+	op := p.TuningOperation{PlanID: req.PlanID, Mode: mode, ID: req.OperationID, Action: req.Action, State: "running", Changes: a.Changes, StartedAt: now.Unix(), Message: note}
 	state.Current = &op
 	if len(a.Changes) == 0 {
 		op.State = "unchanged"
@@ -329,6 +419,7 @@ func (e *engine) begin(ctx context.Context, req p.TuningRequest) error {
 		return e.save(state)
 	}
 	e.leaseDeadline = now.Add(confirmationWindow)
+	e.plans = nil
 	state.Pending = &pending{Operation: a, Restore: req.Action == "rollback", Deadline: e.leaseDeadline.Unix()}
 	if !state.Pending.Restore {
 		state.Pending.Attempted = new(int)
@@ -343,6 +434,9 @@ func (e *engine) begin(ctx context.Context, req p.TuningRequest) error {
 			next := e.state
 			pen := *next.Pending
 			if err = e.applyOne(ctx, a, c.Key, c.Before, c.After, func() error {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
 				processed := i + 1
 				pen.Attempted = &processed
 				next.Pending = &pen
@@ -384,6 +478,7 @@ func (e *engine) finish(state, msg string) error {
 	}
 	op := *next.Current
 	op.State = state
+	op.RecoveryPending = false
 	op.Message = msg
 	op.FinishedAt = e.now().Unix()
 	next.Current = &op
@@ -455,6 +550,7 @@ func (e *engine) recoveryError(err error) error {
 		next := e.state
 		changed := *op
 		changed.State = "failed"
+		changed.RecoveryPending = true
 		changed.Message = msg
 		next.Current = &changed
 		if saveErr := e.save(next); saveErr != nil {
@@ -478,14 +574,11 @@ func (e *engine) watchdog(ctx context.Context, restarted bool) error {
 	if pen == nil {
 		return nil
 	}
-	inRecovery := e.state.Current != nil && strings.HasPrefix(e.state.Current.Message, "Recovery pending:")
+	inRecovery := e.state.Current != nil && e.state.Current.RecoveryPending
 	if !restarted && !e.expired(pen) && !inRecovery {
 		return nil
 	}
 	if !restarted && inRecovery {
-		if e.recoveryFailures >= 10 {
-			return nil
-		}
 		if !e.nextRecoveryAt.IsZero() && e.now().Before(e.nextRecoveryAt) {
 			return nil
 		}
@@ -511,7 +604,7 @@ func collapseInstalled(batches []applied) applied {
 			}
 		}
 		for _, c := range a.Changes {
-			if c.Key == activeQueue && a.Interface != "" {
+			if queueKey(c.Key) && a.Interface != "" {
 				out.Interface, out.MAC = a.Interface, a.MAC
 			}
 			if idx, ok := indexByKey[c.Key]; ok {

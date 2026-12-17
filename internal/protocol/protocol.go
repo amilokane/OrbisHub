@@ -88,6 +88,8 @@ type KernelRuntimeInfo struct {
 	LastError  string `json:"last_error"`
 }
 type HelloPayload struct {
+	SupportsLinkTest    bool `json:"supports_link_test,omitempty"`
+	SupportsTuningPlans bool `json:"supports_tuning_plans,omitempty"`
 	// Older agents omit this field and accept at most 1 MiB per message.
 	MaxConfigMessageBytes int                          `json:"max_config_message_bytes,omitempty"`
 	SupportsTrace         bool                         `json:"supports_trace,omitempty"`

@@ -496,6 +496,9 @@ export interface Node {
   remark: string;
   os: string;
   arch: string;
+  supports_link_test?: boolean;
+  tcp_algorithm?: string;
+  tcp_sampled_at?: number;
   agent_version: string;
   last_seen_at: string | null;
   created_at: string;
@@ -636,6 +639,7 @@ export interface Install {
   hub_url: string;
   node_token: string;
   systemd_cmd: string;
+  docker_managed_cmd?: string;
   docker_run_cmd: string;
   binary_cmd: string;
   docker_compose: string;

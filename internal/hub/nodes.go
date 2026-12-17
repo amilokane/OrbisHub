@@ -208,6 +208,7 @@ func (s *Server) node(w http.ResponseWriter, r *http.Request) {
 		}
 		e := s.store.DeleteNodeWithPendingStop(id, stopToken)
 		if e == nil {
+			s.discardLinkTests(id)
 			var retiredPeer *peer
 			if stopToken != "" {
 				s.WS.mu.Lock()
@@ -354,7 +355,8 @@ volumes:
 		"docker run -d --name orbishub-agent --restart unless-stopped --network host --cap-add NET_RAW --cap-add NET_BIND_SERVICE -e ORBISHUB_HUB_URL=%s -e ORBISHUB_NODE_TOKEN=%s -v orbishub-agent-data:/agent-data ghcr.io/amilokane/orbishub-agent:latest",
 		shellQuote(url), shellQuote(n.Token),
 	)
-	reply(w, 200, model.InstallInfo{HubURL: url, NodeToken: n.Token, BinaryCmd: "orbishub " + args, SystemdCmd: systemdCmd, DockerRunCmd: dockerRunCmd, DockerCompose: compose})
+	dockerManagedCmd := "curl -fsSLg " + shellQuote(url+"/install/agent-docker.sh") + " | sudo bash -s -- " + shellQuote(url) + " " + shellQuote(n.Token)
+	reply(w, 200, model.InstallInfo{DockerManagedCmd: dockerManagedCmd, HubURL: url, NodeToken: n.Token, BinaryCmd: "orbishub " + args, SystemdCmd: systemdCmd, DockerRunCmd: dockerRunCmd, DockerCompose: compose})
 }
 
 var publicURLPattern = regexp.MustCompile(`^https?://[a-zA-Z0-9.\[\]:-]+(/[a-zA-Z0-9._~%/-]*)?$`)

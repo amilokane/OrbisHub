@@ -31,6 +31,12 @@ func (s *Server) tuningRoutes(a chi.Router) {
 	a.Get(base, s.tuningStatus)
 	a.Get(base+"/history", s.tuningHistory)
 	a.Post(base, s.tuningStart)
+	a.Post(base+"/preview", s.tuningPreview)
+	a.Get(base+"/test", s.linkStatus)
+	a.Post(base+"/test", s.linkStart)
+	a.Post(base+"/test/cancel", s.linkCancel)
+	a.Post(base+"/archives", s.tuningArchive)
+	a.Post(base+"/apply-plan", s.tuningStart)
 	a.Post(base+"/rollback", s.tuningStart)
 	a.Post(base+"/cancel", s.tuningCancel)
 	a.Post(base+"/sync-port-hopping", s.tuningSyncPortHopping)
@@ -125,19 +131,12 @@ func (s *Server) applyPortHops(ctx context.Context, nodeID int64, q *peer, attem
 		}
 	}
 	discover = false
-	cmdCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
-	defer cancel()
-	env, err := s.WS.sendToPeer(cmdCtx, q, p.HostTuning, p.TuningRequest{
+	response, err = s.sendTuning(ctx, q, p.TuningRequest{
 		Action:   "sync_port_hopping",
 		PortHops: rules,
 	})
 	if err != nil {
 		return response, err
-	}
-	response = p.TuningReply{}
-	if env.Type != p.HostTuningAck || json.Unmarshal(env.Payload, &response) != nil {
-		failure = "ack"
-		return response, errors.New("invalid tuning acknowledgment")
 	}
 	if !response.OK {
 		failure = "rejected"
@@ -252,14 +251,16 @@ func (s *Server) tuningPeer(n model.Node) (*peer, string) {
 	if q == nil {
 		return nil, "node_offline"
 	}
+	if q.stopping || n.PendingAction != "" {
+		return nil, "agent_unavailable"
+	}
 	if !q.hello || !q.supportsTuning {
 		return nil, "agent_upgrade_required"
 	}
 	return q, ""
 }
 
-// The browser may submit only a zero-input operation. No command line, path,
-// destination, or sysctl field is forwarded from an HTTP request.
+// Legacy endpoints accept only zero-input operations.
 func emptyTuningInput(w http.ResponseWriter, r *http.Request) bool {
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1024))
 	var params map[string]json.RawMessage
@@ -307,7 +308,18 @@ func (s *Server) tuningStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) tuningStart(w http.ResponseWriter, r *http.Request) {
-	if !emptyTuningInput(w, r) {
+	var in struct {
+		PlanID string `json:"plan_id"`
+	}
+	if strings.HasSuffix(r.URL.Path, "/apply-plan") {
+		if !tuningBody(w, r, &in) {
+			return
+		}
+		if uuid.Validate(in.PlanID) != nil {
+			fail(w, 400, "invalid plan ID")
+			return
+		}
+	} else if !emptyTuningInput(w, r) {
 		return
 	}
 	// A restore may reuse a node ID. Bind both the audit entry and the
@@ -326,6 +338,9 @@ func (s *Server) tuningStart(w http.ResponseWriter, r *http.Request) {
 		action = "rollback"
 	}
 	id := r.Header.Get("Idempotency-Key")
+	if id == "" && in.PlanID != "" {
+		id = in.PlanID
+	}
 	if id == "" {
 		id = uuid.NewString()
 	} else {
@@ -340,10 +355,11 @@ func (s *Server) tuningStart(w http.ResponseWriter, r *http.Request) {
 	// over a WebSocket round trip.
 	s.tuningMu.Lock()
 	defer s.tuningMu.Unlock()
-	if r.Header.Get("Idempotency-Key") != "" {
+	actor := r.Context().Value(adminKey{}).(model.Admin)
+	if r.Header.Get("Idempotency-Key") != "" || in.PlanID != "" {
 		previous, err := s.store.TuningByID(n.ID, id)
 		if err == nil {
-			if previous.Action != action {
+			if previous.Action != action || previous.PlanID != in.PlanID || (in.PlanID != "" && previous.Admin != actor.Username) {
 				fail(w, 409, db.ErrTuningIDConflict.Error())
 				return
 			}
@@ -355,13 +371,39 @@ func (s *Server) tuningStart(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if in.PlanID != "" {
+		previous, err := s.store.TuningByPlan(n.ID, in.PlanID)
+		if err == nil && previous.Admin == actor.Username {
+			replyTuningJob(w, previous)
+			return
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			fail(w, 409, "plan unavailable")
+			return
+		}
+	}
 	q, reason := s.tuningPeer(n)
 	if q == nil {
 		fail(w, 409, reason)
 		return
 	}
-	actor := r.Context().Value(adminKey{}).(model.Admin)
-	op, created, err := s.store.CreateTuning(n.ID, p.TuningOperation{ID: id, Action: action, State: "queued", StartedAt: time.Now().Unix()}, actor.Username)
+	if test := s.linkJobs[n.ID]; test != nil {
+		if action == "apply" {
+			fail(w, 409, "link test in progress")
+			return
+		}
+		test.cancel()
+	}
+	var mode string
+	if in.PlanID != "" {
+		entry, exists := q.plans[in.PlanID]
+		if !exists || entry.actor != actor.ID || !time.Now().Before(entry.expires) || q.epoch != s.restoreEpoch.Load() {
+			fail(w, 409, "preview expired")
+			return
+		}
+		mode = entry.mode
+	}
+	op, created, err := s.store.CreateTuning(n.ID, p.TuningOperation{ID: id, PlanID: in.PlanID, Mode: mode, Action: action, State: "queued", StartedAt: time.Now().Unix()}, actor.Username)
 	if errors.Is(err, db.ErrTuningIDConflict) || errors.Is(err, db.ErrTuningBusy) {
 		fail(w, 409, err.Error())
 		return
@@ -371,6 +413,7 @@ func (s *Server) tuningStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if created {
+		delete(q.plans, in.PlanID)
 		job := &tuningJob{id: op.ID}
 		s.tuningJobs[n.ID] = job
 		epoch := s.restoreEpoch.Load()
@@ -423,9 +466,13 @@ func (s *Server) tuningCancel(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) tuningCommand(ctx context.Context, q *peer, action, id string) (p.TuningReply, error) {
+	return s.sendTuning(ctx, q, p.TuningRequest{Action: action, OperationID: id})
+}
+
+func (s *Server) sendTuning(ctx context.Context, q *peer, req p.TuningRequest) (p.TuningReply, error) {
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	env, err := s.WS.sendToPeer(ctx, q, p.HostTuning, p.TuningRequest{Action: action, OperationID: id})
+	env, err := s.WS.sendToPeer(ctx, q, p.HostTuning, req)
 	var response p.TuningReply
 	if err != nil {
 		return response, err
@@ -433,9 +480,17 @@ func (s *Server) tuningCommand(ctx context.Context, q *peer, action, id string) 
 	if env.Type != p.HostTuningAck || json.Unmarshal(env.Payload, &response) != nil {
 		return response, errors.New("invalid tuning acknowledgment")
 	}
+	s.WS.mu.Lock()
+	if !q.supportsTuningPlans {
+		response.Status.Plans = false
+	}
+	if snapshot := response.Status.Snapshot; snapshot != nil && snapshot.Congestion != "" {
+		q.tcpAlgorithm = snapshot.Congestion
+		q.tcpSampledAt = time.Now().Unix()
+	}
+	s.WS.mu.Unlock()
 	return response, nil
 }
-
 func tuningPending(state string) bool {
 	return state == "queued" || state == "running" || state == "awaiting_confirm"
 }
@@ -454,10 +509,11 @@ func (s *Server) recordTuning(epoch uint64, node int64, original, update p.Tunin
 	if s.restoreEpoch.Load() != epoch {
 		return
 	}
-	if original.ID != update.ID || original.Action != update.Action {
+	if original.ID != update.ID || original.Action != update.Action || original.PlanID != update.PlanID {
 		return
 	}
 	update.StartedAt = original.StartedAt
+	update.Mode, update.PlanID = original.Mode, original.PlanID
 	if !tuningPending(update.State) {
 		update.FinishedAt = time.Now().Unix()
 	}
@@ -473,7 +529,7 @@ func (s *Server) runTuning(epoch uint64, node int64, q *peer, op p.TuningOperati
 			delete(s.tuningJobs, node)
 		}
 		s.tuningMu.Unlock()
-		if replacement := s.WS.currentPeer(node); replacement != nil && (replacement != q || op.State == "unconfirmed") {
+		if replacement := s.WS.currentPeer(node); replacement != nil {
 			s.reconcileTuning(node, replacement)
 		}
 	}()
@@ -486,13 +542,21 @@ func (s *Server) runTuning(epoch uint64, node int64, q *peer, op p.TuningOperati
 		return
 	}
 	state("running", "")
-	response, err := s.tuningCommand(context.Background(), q, op.Action, op.ID)
+	request := p.TuningRequest{Action: op.Action, OperationID: op.ID, PlanID: op.PlanID}
+	if op.PlanID != "" {
+		request.Action = "apply_plan"
+	}
+	response, err := s.sendTuning(context.Background(), q, request)
 	if err != nil {
 		state("unconfirmed", err.Error())
 		return
 	}
 	if !response.OK {
-		if current := response.Status.Current; current != nil && current.ID == op.ID && current.Action == op.Action {
+		if current := response.Status.Current; current != nil && current.ID == op.ID {
+			if current.Action != op.Action || current.PlanID != op.PlanID {
+				state("unconfirmed", "operation identity mismatch")
+				return
+			}
 			if tuningFinished(current.State) {
 				s.recordTuning(epoch, node, op, *current)
 			} else {
@@ -505,7 +569,7 @@ func (s *Server) runTuning(epoch uint64, node int64, q *peer, op p.TuningOperati
 		return
 	}
 	report := response.Status.Current
-	if report == nil || report.ID != op.ID || report.Action != op.Action {
+	if report == nil || report.ID != op.ID || report.Action != op.Action || report.PlanID != op.PlanID {
 		state("unconfirmed", "operation ID or action mismatch")
 		return
 	}
@@ -528,7 +592,7 @@ func (s *Server) runTuning(epoch uint64, node int64, q *peer, op p.TuningOperati
 		return
 	}
 	report = response.Status.Current
-	if report == nil || report.ID != op.ID || report.Action != op.Action {
+	if report == nil || report.ID != op.ID || report.Action != op.Action || report.PlanID != op.PlanID {
 		state("unconfirmed", "verification returned a different operation")
 		return
 	}
@@ -549,7 +613,7 @@ func (s *Server) runTuning(epoch uint64, node int64, q *peer, op p.TuningOperati
 	s.tuningMu.Unlock()
 	response, err = s.tuningCommand(context.Background(), q, action, op.ID)
 	if err != nil || !response.OK {
-		if err == nil && response.Status.Current != nil && response.Status.Current.ID == op.ID && response.Status.Current.Action == op.Action && tuningFinished(response.Status.Current.State) {
+		if err == nil && response.Status.Current != nil && response.Status.Current.ID == op.ID && response.Status.Current.Action == op.Action && response.Status.Current.PlanID == op.PlanID && tuningFinished(response.Status.Current.State) {
 			s.recordTuning(epoch, node, op, *response.Status.Current)
 			return
 		}
@@ -557,7 +621,7 @@ func (s *Server) runTuning(epoch uint64, node int64, q *peer, op p.TuningOperati
 		return
 	}
 	report = response.Status.Current
-	if report == nil || report.ID != op.ID || report.Action != op.Action || !tuningFinished(report.State) {
+	if report == nil || report.ID != op.ID || report.Action != op.Action || report.PlanID != op.PlanID || !tuningFinished(report.State) {
 		state("unconfirmed", "unexpected final host status")
 		return
 	}
@@ -572,7 +636,7 @@ func (s *Server) reconcileTuning(node int64, q *peer) {
 	last, err := s.store.LatestTuning(node)
 	running := s.tuningJobs[node] != nil
 	s.tuningMu.Unlock()
-	if running || err != nil || (!tuningPending(last.State) && last.State != "unconfirmed") {
+	if running || err != nil || (!tuningPending(last.State) && last.State != "unconfirmed" && !last.RecoveryPending) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -583,15 +647,17 @@ func (s *Server) reconcileTuning(node int64, q *peer) {
 			return
 		}
 		report := res.Status.Current
-		matches := err == nil && res.OK && report != nil && report.ID == last.ID && report.Action == last.Action
+		matches := err == nil && res.OK && report != nil && report.ID == last.ID && report.Action == last.Action && report.PlanID == last.PlanID
 		if matches && tuningFinished(report.State) {
 			s.recordTuning(epoch, node, last.TuningOperation, *report)
-			return
+			if !report.RecoveryPending {
+				return
+			}
 		}
 		last.State = "unconfirmed"
 		last.Message = "waiting for a verified local result after reconnection"
 		s.recordTuning(epoch, node, last.TuningOperation, last.TuningOperation)
-		if !matches || !tuningPending(report.State) {
+		if !matches || (!tuningPending(report.State) && !report.RecoveryPending) {
 			return
 		}
 		// A reconnected node can still be waiting for its watchdog. Observe

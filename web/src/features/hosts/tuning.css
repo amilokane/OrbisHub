@@ -29,8 +29,61 @@
 .tuningPanel .sectionCardHead {
   column-gap: 8px;
 }
+.tuningMain,
 .tuningRecords {
   grid-column: 1 / -1;
+}
+.linkTable {
+  min-width: 0;
+  overflow-x: auto;
+}
+.linkTable .tuningDiff {
+  min-width: 420px;
+}
+.tuningPlan {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 9px);
+  overflow-wrap: anywhere;
+}
+.tuningExtra summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+}
+.tuningExtra[open] > * + * {
+  margin-top: 10px;
+}
+.tuningActions label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.tuningActions input {
+  max-width: 170px;
+  min-width: 0;
+}
+.tuningActions input[type="number"] {
+  width: 95px;
+}
+.tuningActions select {
+  max-width: 100%;
+  width: auto;
+}
+.tuningStatusLine {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.tuningSpecs summary {
+  font-size: 13px;
+  margin-block: 4px;
+  cursor: pointer;
 }
 .hostTuning :is(h3, p),
 .tuningJob p {
@@ -41,7 +94,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2, 8px);
-  flex: none;
+  min-width: 0;
 }
 .tuningApplyBar {
   display: flex;
@@ -315,6 +368,14 @@
   max-width: 100%;
   padding: 2px 6px;
   border-radius: 4px;
+}
+.tuningReason {
+  display: block;
+  margin-top: 3px;
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--muted-foreground);
+  white-space: normal;
 }
 .tuningDiff del {
   background: var(--muted);

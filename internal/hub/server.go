@@ -57,6 +57,8 @@ type Server struct {
 	classifier            *routeClassifier
 	tuningMu              sync.Mutex
 	tuningJobs            map[int64]*tuningJob
+	linkJobs              map[int64]*linkJob
+	linkResults           map[int64]*linkJob
 	notificationClient    *http.Client
 	externalSubClient     *http.Client
 	warpClient            *http.Client
@@ -97,6 +99,7 @@ func (s *Server) goBackground(fn func()) {
 // Close stops background timers and WebSocket sessions, then waits briefly for
 // handler-spawned background goroutines before the database closes.
 func (s *Server) Close() {
+	s.discardLinkTests(0)
 	s.resetOfflineAlerts()
 	s.WS.Close()
 	done := make(chan struct{})
@@ -367,6 +370,7 @@ func NewServer(cfg config.HubConfig, store *db.Store, webFS fs.FS) *Server {
 	}
 	r.Get("/install/agent.sh", serveScript(deploy.AgentInstallScript))
 	r.Get("/install/tuning.sh", serveScript(deploy.TuningInstallScript))
+	r.Get("/install/agent-docker.sh", serveScript(deploy.DockerInstallScript))
 	issuer := acme.NewLegoIssuer(cfg.DataDir)
 	s.issuer = issuer
 	r.Get("/.well-known/acme-challenge/{token}", issuer.ServeHTTP)

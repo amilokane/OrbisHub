@@ -3,7 +3,8 @@ set -euo pipefail
 umask 077
 
 hub_url="${1:-}"
-token="${ORBISHUB_NODE_TOKEN:-}"
+token="${2:-${ORBISHUB_NODE_TOKEN:-}}"
+version="${3:-latest}"
 image="${ORBISHUB_AGENT_IMAGE:-ghcr.io/amilokane/orbishub-agent:latest}"
 
 die() {
@@ -25,7 +26,7 @@ fi
 if [[ ! $token =~ ^[A-Za-z0-9_.-]+$ ]]; then
   die 'A node token from the Hub console is required. Pass ORBISHUB_NODE_TOKEN or run from an interactive terminal.'
 fi
-for tool in docker sha256sum; do
+for tool in docker sha256sum curl; do
   command -v "$tool" >/dev/null || die "Install $tool before running this installer"
 done
 docker compose version >/dev/null 2>&1 || die 'Install Docker Compose v2'
@@ -34,7 +35,19 @@ docker info >/dev/null 2>&1 || die 'Start the Docker daemon before running this 
 install_id=$(printf '%s' "$token" | sha256sum | cut -c1-12)
 install_dir="/opt/orbishub-agent-$install_id"
 project_name="orbishub-agent-$install_id"
-[[ ! -e $install_dir ]] || die "$install_dir already exists. Remove the old installation or choose another node token."
+[[ ! -e $install_dir || -f $install_dir/.env ]] || die 'Unexpected existing installation directory'
+[[ $version == latest || $version =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]] || die 'Invalid version'
+if [[ $version != latest && -z ${ORBISHUB_AGENT_IMAGE:-} ]]; then image="ghcr.io/amilokane/orbishub-agent:$version"; fi
+access_gid=
+if [[ -d /run/systemd/system ]]; then
+  installer=$(mktemp)
+  trap 'rm -f -- "$installer"' EXIT
+  if curl -fsSLg "${hub_url%/}/install/agent.sh" -o "$installer" && bash "$installer" --tuning-only --version "$version"; then
+    access_gid=$(stat -c %g /run/orbishub-tuning/control.sock)
+  else
+    echo 'Host tuning unavailable, starting Agent in read-only mode.' >&2
+  fi
+fi
 
 install -d -m 0750 "$install_dir/deploy"
 cat > "$install_dir/.env" <<EOF
@@ -42,6 +55,7 @@ ORBISHUB_PROJECT_NAME=$project_name
 ORBISHUB_HUB_URL=$hub_url
 ORBISHUB_NODE_TOKEN=$token
 ORBISHUB_AGENT_IMAGE=$image
+ORBISHUB_TUNING_GID=$access_gid
 EOF
 chmod 0600 "$install_dir/.env"
 
@@ -59,6 +73,7 @@ services:
       ORBISHUB_HUB_URL: ${ORBISHUB_HUB_URL:?set public Hub URL}
       ORBISHUB_NODE_TOKEN: ${ORBISHUB_NODE_TOKEN:?set node token}
       ORBISHUB_DATA_DIR: /agent-data
+      ORBISHUB_TUNING_GID: ${ORBISHUB_TUNING_GID:-}
     volumes:
       - agent-data:/agent-data
 volumes:
@@ -66,9 +81,19 @@ volumes:
 EOF
 
 printf 'Pulling prebuilt Agent image (%s)...\n' "$image"
+if [[ -n $access_gid ]]; then
+  sed -i '/^      - agent-data:/a\      - /run/orbishub-tuning:/run/orbishub-tuning:ro' "$install_dir/deploy/docker-compose.agent.yml"
+fi
+
 docker compose --project-name "$project_name" --env-file "$install_dir/.env" \
   -f "$install_dir/deploy/docker-compose.agent.yml" pull
 docker compose --project-name "$project_name" --env-file "$install_dir/.env" \
   -f "$install_dir/deploy/docker-compose.agent.yml" up -d
 
+if [[ -n $access_gid ]]; then
+  docker compose --project-name "$project_name" --env-file "$install_dir/.env" \
+    -f "$install_dir/deploy/docker-compose.agent.yml" exec -T agent \
+    setpriv --reuid=orbishub --regid=orbishub --init-groups -- sh -c 'test -S /run/orbishub-tuning/control.sock && test -w /run/orbishub-tuning/control.sock' ||
+    echo 'Agent cannot access the host tuning socket. Check its group and mount.' >&2
+fi
 printf 'Agent started in %s. Confirm that the node is online in the Hub.\n' "$install_dir"

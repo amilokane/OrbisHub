@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 )
@@ -132,13 +133,24 @@ func (c *Client) session(parent context.Context, conn *websocket.Conn, start tim
 		status = func() map[string]p.KernelRuntimeInfo { return map[string]p.KernelRuntimeInfo{} }
 	}
 	canUpgrade, _ := updater.CanSelfUpgrade()
-	hello, _ := p.NewEnvelope(p.Hello, "", p.HelloPayload{MaxConfigMessageBytes: p.MaxConfigMessageBytes, SupportsTrace: true, SupportsStop: c.Supervisor != nil, SupportsTuning: c.Supervisor != nil, SupportsUpgrade: canUpgrade, SupportsRealityProbe: true, SupportsUnlockProbe: true, SupportsIPDetect: true, SupportsAccessLog: c.Supervisor != nil, AgentVersion: version.Version, OS: runtime.GOOS, Arch: runtime.GOARCH, Hostname: host, Kernels: status()})
+	managed := managedUpgrade()
+	canUpgrade = canUpgrade || managed
+	linuxNode := c.Supervisor != nil && runtime.GOOS == "linux"
+	hello, _ := p.NewEnvelope(p.Hello, "", p.HelloPayload{
+		MaxConfigMessageBytes: p.MaxConfigMessageBytes, SupportsTrace: true,
+		SupportsStop: c.Supervisor != nil, SupportsTuning: c.Supervisor != nil,
+		SupportsLinkTest: linuxNode, SupportsTuningPlans: linuxNode, SupportsUpgrade: canUpgrade,
+		SupportsRealityProbe: true, SupportsUnlockProbe: true, SupportsIPDetect: true,
+		SupportsAccessLog: c.Supervisor != nil, AgentVersion: version.Version,
+		OS: runtime.GOOS, Arch: runtime.GOARCH, Hostname: host, Kernels: status(),
+	})
 	if err := send(hello); err != nil {
 		log.Printf("agent hello failed: %v", err)
 		return
 	}
 	// Buffered command queue keeps the WS reader free to handle Ping control
 	// frames and fast commands (ping/trace/probe) even during a long kernel install.
+	var links linkService
 	commands := make(chan p.Envelope, 16)
 	committed := make(chan string, 1)
 	probes := make(chan p.Envelope, 1)
@@ -146,6 +158,7 @@ func (c *Client) session(parent context.Context, conn *websocket.Conn, start tim
 	go func() {
 		defer wg.Done()
 		defer cancel()
+		awaitingHello := managed
 		for {
 			_ = conn.SetReadDeadline(time.Now().Add(wsReadTimeout))
 			var m p.Envelope
@@ -155,7 +168,31 @@ func (c *Client) session(parent context.Context, conn *websocket.Conn, start tim
 				}
 				return
 			}
+			if awaitingHello {
+				if os.WriteFile("/run/orbishub-agent/connected", []byte(strings.TrimPrefix(version.Version, "v")), 0600) == nil {
+					awaitingHello = false
+				}
+			}
 			switch m.Type {
+			case p.LinkTest:
+				if !linuxNode {
+					continue
+				}
+				var req p.LinkRound
+				if json.Unmarshal(m.Payload, &req) != nil {
+					return
+				}
+				// Register the round before dispatch so a subsequent stop cannot overtake it.
+				run := links.prepare(ctx, req)
+				wg.Add(1)
+				go func(id string) {
+					defer wg.Done()
+					res := run()
+					ack, err := p.NewEnvelope(p.LinkTestAck, id, res)
+					if err != nil || send(ack) != nil {
+						cancel()
+					}
+				}(m.RequestID)
 			case p.TrafficCommitted:
 				select {
 				case committed <- m.RequestID:
@@ -317,7 +354,7 @@ func (c *Client) session(parent context.Context, conn *websocket.Conn, start tim
 				}
 				env.RequestID = m.RequestID
 				sendErr := send(env)
-				if m.Type == p.UpgradeAgent && e == nil {
+				if m.Type == p.UpgradeAgent && e == nil && !managed {
 					updater.RequestRestart()
 					if c.OnRestart != nil {
 						time.AfterFunc(400*time.Millisecond, c.OnRestart)
@@ -402,10 +439,33 @@ func (c *Client) session(parent context.Context, conn *websocket.Conn, start tim
 	}
 }
 
+func managedUpgrade() bool {
+	exe, err := os.Executable()
+	return err == nil && exe == "/usr/local/libexec/orbishub-agent-managed"
+}
+
 func (c *Client) handleUpgradeAgent(ctx context.Context, m p.Envelope) (p.Envelope, error) {
 	var req p.UpgradeAgentPayload
 	if err := json.Unmarshal(m.Payload, &req); err != nil {
 		return p.Envelope{}, errors.New("invalid upgrade payload")
+	}
+	if managedUpgrade() {
+		ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+		defer cancel()
+		release := strings.TrimSpace(req.Version)
+		if release == "" || release == "latest" {
+			rel, err := updater.FetchLatestRelease(ctx, nil, req.GitHubProxy, true)
+			if err != nil {
+				return p.Envelope{}, err
+			}
+			release = rel.TagName
+		}
+		raw, _ := json.Marshal(p.TuningRequest{Action: "upgrade", Release: "v" + strings.TrimPrefix(release, "v")})
+		result := handleHostTuning(ctx, raw, tuningSocket)
+		if !result.OK {
+			return p.Envelope{}, errors.New(result.Error)
+		}
+		return p.NewEnvelope(p.CommandAck, m.RequestID, p.CommandAckPayload{OK: true})
 	}
 	can, mode := updater.CanSelfUpgrade()
 	if !can {

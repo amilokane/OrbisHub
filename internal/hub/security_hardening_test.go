@@ -80,6 +80,13 @@ func TestEmbeddedInstallScriptsServed(t *testing.T) {
 	if !strings.Contains(agentSh, "CAP_NET_BIND_SERVICE") || !strings.Contains(agentSh, "orbishub-agent.service") {
 		t.Fatalf("unexpected /install/agent.sh response: %q", agentSh[:min(len(agentSh), 120)])
 	}
+	if strings.Contains(agentSh, "# INSERT_") || !strings.Contains(agentSh, "orbishub-update.path") || !strings.Contains(agentSh, "--restore-on-uninstall") {
+		t.Fatal("incomplete agent installer")
+	}
+	dockerSh := f.request("GET", "/install/agent-docker.sh", "", 200, nil)
+	if !strings.Contains(dockerSh, "--tuning-only") || !strings.Contains(dockerSh, "ORBISHUB_TUNING_GID") {
+		t.Fatal("incomplete docker installer")
+	}
 	tuningSh := f.request("GET", "/install/tuning.sh", "", 200, nil)
 	if !strings.Contains(tuningSh, "orbishub-tuning.service") {
 		t.Fatalf("unexpected /install/tuning.sh response")

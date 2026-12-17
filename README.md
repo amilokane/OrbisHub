@@ -109,7 +109,13 @@ curl -fsSL https://hub.example.com/install/agent.sh \
 ```
 
 ```bash
-# 方式 B：Docker 一行启动（拉取预构建镜像）
+# 方式 B · Docker + 宿主机调优（需要 systemd 和 Docker Compose v2）
+curl -fsSL https://hub.example.com/install/agent-docker.sh \
+  | sudo bash -s -- https://hub.example.com '<NODE_TOKEN>'
+```
+
+```bash
+# 方式 C · 单独启动 Docker Agent
 docker run -d --name orbishub-agent --restart unless-stopped \
   --network host --cap-add NET_RAW --cap-add NET_BIND_SERVICE \
   -e ORBISHUB_HUB_URL=https://hub.example.com \
@@ -118,18 +124,21 @@ docker run -d --name orbishub-agent --restart unless-stopped \
   ghcr.io/amilokane/orbishub-agent:latest
 ```
 
-<details>
-<summary>可选：安装 Linux 调优守护服务（BBR 队列调优 & Hysteria2 端口跳跃）</summary>
+### 3. 系统调优与存量节点迁移
 
-如需在控制台安全管理 BBR/队列调度或自动维护 Hysteria2 UDP 端口跳跃（`nftables` / `iptables`），在宿主机安装 `iproute2` 后运行：
+在 **主机 → 主机详情 → 系统** 查看 BBR 版本依据、实际拥塞算法、队列和缓冲区。点「开启 BBR」仅切换新建 TCP 连接的默认算法。选择场景后先预览参数差异，再决定是否应用。调优服务逐项回读，90 秒内未收到原会话确认会触发本地回滚。
+
+systemd 一键安装会准备 Agent 和本机调优服务。Agent 以普通用户运行，调优服务通过 Unix Socket 接收受限操作，能力上限为 `CAP_NET_ADMIN` 和 `CAP_NET_RAW`。安装会按需尝试获取 `ip`、`tc` 和 `ss`。Hysteria2 端口跳跃还需要 `nftables` 或 `iptables`。
+
+使用已有 `/etc/orbishub-agent.env` 的 systemd 节点可运行下列命令，复用现有令牌、Hub 地址及数据目录。
 
 ```bash
-curl -fsSL https://hub.example.com/install/tuning.sh | sudo bash
+curl -fsSL https://hub.example.com/install/agent.sh | sudo bash
 ```
 
-调优服务仅持有 `CAP_NET_ADMIN`；网络变更未收到 Hub 确认时 90 秒内自动回滚。Docker 版 Agent 需挂载 `/run/orbishub-tuning` 套接字目录。
+已有 Docker 部署可在宿主机运行 `curl -fsSL https://hub.example.com/install/agent.sh | sudo bash -s -- --tuning-only`。为原容器增加只读挂载 `/run/orbishub-tuning:/run/orbishub-tuning:ro`，将 `ORBISHUB_TUNING_GID` 设为宿主机 `stat -c %g /run/orbishub-tuning/control.sock` 输出的数字，使用新版镜像和原数据卷重建容器。
 
-</details>
+节点间测速需要两台已接入的 Linux 节点及可达的接收端临时 TCP 端口。按所选预算发送真实流量。策略阈值、API、存档、恢复和验证进度见[系统调优开发文档](docs/SYSTEM-TUNING.md)。
 
 ## 协议支持
 

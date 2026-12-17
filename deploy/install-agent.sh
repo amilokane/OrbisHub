@@ -3,17 +3,45 @@ set -euo pipefail
 umask 077
 
 die() { echo "$*" >&2; exit 1; }
-usage() { echo 'install-agent.sh [--bin FILE | --version VER] [--github-proxy URL] [--hub-url URL --node-token TOKEN [--data-dir DIR]] | --uninstall'; }
+usage() { echo 'install-agent.sh [--bin FILE | --version VER] [--tuning-only] [--github-proxy URL] [--hub-url URL --node-token TOKEN [--data-dir DIR]] | --uninstall'; }
 repo="amilokane/OrbisHub"
 unit=/etc/systemd/system/orbishub-agent.service
 conf=/etc/orbishub-agent.env
 target=/var/lib/orbishub-agent/bin/orbishub-agent
 symlink=/usr/local/bin/orbishub-agent
+tuning_only=false
+managed=/usr/local/libexec/orbishub-agent-managed
+state=/var/lib/orbishub-tuning
+bundled=false # INSTALLER_MODE
+script_dir=
+if ! $bundled && [[ -n ${BASH_SOURCE[0]:-} && -f ${BASH_SOURCE[0]} ]]; then
+  script_dir=$(dirname -- "${BASH_SOURCE[0]}")
+fi
+install_tuning() {
+  if [[ -n $script_dir ]]; then
+    bash "$script_dir/install-tuning.sh" "$@"
+  else
+    bash -s -- "$@" <<'TUNING_INSTALLER'
+# INSERT_TUNING_INSTALLER
+exit 1
+TUNING_INSTALLER
+  fi
+}
+write_updater() {
+  if [[ -n $script_dir ]]; then
+    cat "$script_dir/update-node.sh"
+  else
+    cat <<'NODE_UPDATER'
+# INSERT_NODE_UPDATER
+NODE_UPDATER
+  fi
+}
 bin= version=latest gh_proxy= url= token= data= uninstall=false
 while (($#)); do
   case "$1" in
     --help|-h) usage; exit 0 ;;
     --uninstall) uninstall=true; shift ;;
+    --tuning-only) tuning_only=true; shift ;;
     --bin|--version|--github-proxy|--hub-url|--node-token|--data-dir)
       [[ $# -ge 2 && -n $2 && $2 != --* ]] || die "Missing value for $1"
       case "$1" in
@@ -25,14 +53,23 @@ while (($#)); do
   esac
 done
 [[ $(uname -s) == Linux && $EUID == 0 ]] || die 'Run as root on Linux with systemd'
+if [[ -f $state/update.request ]]; then die 'A managed update is in progress'; fi
 if $uninstall; then
+  if [[ -f $state/managed-agent ]]; then
+    if [[ -f /etc/systemd/system/orbishub-update.path ]]; then systemctl disable --now orbishub-update.path; fi
+    if [[ ! -f $state/preexisting-helper && -f /etc/systemd/system/orbishub-tuning.service ]] && ! install_tuning --uninstall; then
+      systemctl enable --now orbishub-update.path
+      die 'Restore failed. Agent and journal retained.'
+    fi
+    rm -f "$state/managed-agent" "$state/preexisting-helper" "$managed" /usr/local/libexec/orbishub-update /etc/systemd/system/orbishub-update.{path,service}
+  fi
   if [[ -f $unit ]]; then systemctl disable --now orbishub-agent.service; fi
   rm -f -- "$unit" "$conf" "$target" "$symlink"
   systemctl daemon-reload
   echo 'Agent removed. Service account and data directory retained.'; exit 0
 fi
 case "$(uname -m)" in x86_64) arch=amd64 ;; aarch64|arm64) arch=arm64 ;; *) die 'Unsupported architecture' ;; esac
-if [[ -n $url || -n $token || -n $data || ! -f $conf ]]; then
+if ! $tuning_only && [[ -n $url || -n $token || -n $data || ! -f $conf ]]; then
   data=${data:-/var/lib/orbishub-agent}
   url_pattern='^(https?|wss?)://[][a-zA-Z0-9.:-]+(/[-a-zA-Z0-9_.~%/]*)?$'
   [[ $url =~ $url_pattern ]] || die 'Expected Hub base URL without credentials or query'
@@ -55,8 +92,8 @@ cleanup() {
 trap cleanup EXIT
 if [[ -z $bin ]]; then
   local_bin=""
-  if [[ -f $0 ]]; then
-    local_bin="$(dirname "$0")/orbishub-linux-$arch"
+  if [[ -n $script_dir && $version == latest ]]; then
+    local_bin="$script_dir/orbishub-linux-$arch"
   fi
   if [[ -n $local_bin && -f $local_bin ]]; then
     bin=$local_bin
@@ -75,14 +112,9 @@ if [[ -z $bin ]]; then
     fi
     dl_dir=$(mktemp -d /tmp/orbishub-agent-dl.XXXXXX)
     echo "Downloading $asset ($version)..."
-    # Prefer official GitHub for SHA256SUMS.txt before falling back to mirror proxy.
+    # Only the official manifest can authorize a privileged helper.
     if ! curl -fsSLg --connect-timeout 6 --max-time 15 --retry 2 "${base}/SHA256SUMS.txt" -o "$dl_dir/SHA256SUMS.txt"; then
-      if [[ -n $gh_proxy ]]; then
-        curl -fsSLg --retry 3 "${gh_proxy}${base}/SHA256SUMS.txt" -o "$dl_dir/SHA256SUMS.txt" ||
-          die "Failed to download SHA256SUMS.txt."
-      else
-        die "Failed to download SHA256SUMS.txt."
-      fi
+      die 'Failed to verify the official release manifest.'
     fi
     if [[ -n $gh_proxy ]]; then
       curl -fsSLg --retry 3 "${gh_proxy}${base}/${asset}" -o "$dl_dir/$asset" ||
@@ -103,6 +135,10 @@ fi
 if ! id orbishub-agent >/dev/null 2>&1; then
   useradd --system --user-group --no-create-home --shell /usr/sbin/nologin orbishub-agent
 fi
+if $tuning_only; then
+  install_tuning --bin "$bin"
+  exit 0
+fi
 if [[ -n $data ]]; then
   if [[ -e $data ]]; then
     [[ -d $data && $(stat -c %U "$data") == orbishub-agent ]] || die 'Existing directory must belong to orbishub-agent'
@@ -113,18 +149,66 @@ fi
 if [[ ! -e /var/lib/orbishub-agent ]]; then
   install -d -m 0750 -o orbishub-agent -g orbishub-agent /var/lib/orbishub-agent
 fi
-install -d -m 0750 -o orbishub-agent -g orbishub-agent /var/lib/orbishub-agent/bin
 install -d /usr/local/bin
-stage=$(mktemp "${target}.XXXXXX")
+runtime=
+service_target=$target
+# Keep pre-existing helpers installed when removing this Agent.
+if [[ ! -f $state/managed-agent && -f /etc/systemd/system/orbishub-tuning.service ]]; then
+  install -d -o root -g root -m 0700 "$state"
+  touch "$state/preexisting-helper"
+fi
+if [[ -d /run/systemd/system ]]; then
+  install -d -o root -g root -m 0700 "$state"
+  touch "$state/managed-agent"
+  if [[ -n $script_dir && ! -r $script_dir/update-node.sh ]]; then die 'Missing deploy/update-node.sh'; fi
+  if install_tuning --bin "$bin"; then
+    write_updater > /usr/local/libexec/orbishub-update
+    chmod 0700 /usr/local/libexec/orbishub-update
+    printf '%s\n' "$gh_proxy" > "$state/download-proxy"
+    cat > /etc/systemd/system/orbishub-update.path <<'PATH_UNIT'
+[Unit]
+Description=Watch for an authorized OrbisHub release request
+[Path]
+PathExists=/var/lib/orbishub-tuning/update.request
+[Install]
+WantedBy=multi-user.target
+PATH_UNIT
+    cat > /etc/systemd/system/orbishub-update.service <<'UPDATE_UNIT'
+[Unit]
+Description=Install a verified OrbisHub release
+After=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/orbishub-update
+TimeoutStartSec=8min
+PrivateTmp=true
+UPDATE_UNIT
+    chmod 0644 /etc/systemd/system/orbishub-update.{path,service}
+    systemctl daemon-reload
+    systemctl enable --now orbishub-update.path
+    service_target=$managed
+    runtime=RuntimeDirectory=orbishub-agent
+  else
+    echo 'Tuning unavailable. Check the helper service and rerun the installer.' >&2
+  fi
+fi
+if [[ $service_target == "$target" ]]; then
+  install -d -m 0750 -o orbishub-agent -g orbishub-agent /var/lib/orbishub-agent/bin
+fi
+stage=$(mktemp "${service_target}.XXXXXX")
 envtmp=$(mktemp "${conf}.XXXXXX")
-install -m 0755 -o orbishub-agent -g orbishub-agent -- "$bin" "$stage"
-mv -f -- "$stage" "$target"
-ln -sfn "$target" "$symlink"
+if [[ $service_target == "$managed" ]]; then
+  install -m 0755 -o root -g root -- "$bin" "$stage"
+else
+  install -m 0755 -o orbishub-agent -g orbishub-agent -- "$bin" "$stage"
+fi
+mv -f -- "$stage" "$service_target"
+ln -sfn "$service_target" "$symlink"
 if [[ -n $data ]]; then
   printf 'ORBISHUB_HUB_URL=%s\nORBISHUB_NODE_TOKEN=%s\nORBISHUB_DATA_DIR=%s\n' "$url" "$token" "$data" > "$envtmp"
   mv -f -- "$envtmp" "$conf"
 fi
-cat > "$unit" <<'UNIT'
+cat > "$unit" <<UNIT
 [Unit]
 Description=OrbisHub node agent
 After=network-online.target
@@ -136,7 +220,8 @@ Group=orbishub-agent
 AmbientCapabilities=CAP_NET_RAW CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_RAW CAP_NET_BIND_SERVICE
 EnvironmentFile=/etc/orbishub-agent.env
-ExecStart=/var/lib/orbishub-agent/bin/orbishub-agent agent
+$runtime
+ExecStart=$service_target agent
 Restart=on-failure
 RestartSec=2s
 UMask=0077

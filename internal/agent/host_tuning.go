@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
+	"os"
 	"runtime"
+	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -30,7 +33,20 @@ func handleHostTuning(parent context.Context, raw json.RawMessage, socket string
 	}
 	switch req.Action {
 	case "status", "sync_port_hopping":
-	case "apply", "rollback", "confirm", "cancel":
+	case "preview":
+		if req.Options == nil || !req.Options.Valid() {
+			return p.TuningReply{Error: "invalid tuning options"}
+		}
+	case "upgrade":
+		if req.Release == "" {
+			return p.TuningReply{Error: "missing release"}
+		}
+	case "apply_plan":
+		if _, err := uuid.Parse(req.PlanID); err != nil {
+			return p.TuningReply{Error: "invalid plan ID"}
+		}
+		fallthrough
+	case "archive", "apply", "rollback", "confirm", "cancel":
 		if _, err := uuid.Parse(req.OperationID); err != nil {
 			return p.TuningReply{Error: "invalid tuning operation ID"}
 		}
@@ -40,16 +56,28 @@ func handleHostTuning(parent context.Context, raw json.RawMessage, socket string
 	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
 	var conn net.Conn
+	var dialErr error
 	if runtime.GOOS == "linux" {
-		conn, _ = (&net.Dialer{}).DialContext(ctx, "unix", socket)
-		if conn == nil && socket == tuningSocket {
-			conn, _ = (&net.Dialer{}).DialContext(ctx, "unix", legacyTuningSocket)
+		conn, dialErr = (&net.Dialer{}).DialContext(ctx, "unix", socket)
+		if conn == nil && socket == tuningSocket && errors.Is(dialErr, os.ErrNotExist) {
+			conn, dialErr = (&net.Dialer{}).DialContext(ctx, "unix", legacyTuningSocket)
 		}
 	}
 	if conn == nil {
 		if req.Action == "status" {
 			status := tuning.Inspect(ctx)
 			status.Writable = false
+			status.Docker = inContainer()
+			switch {
+			case errors.Is(dialErr, os.ErrPermission):
+				status.Diagnostic = "socket_denied"
+			case errors.Is(dialErr, syscall.ECONNREFUSED):
+				status.Diagnostic = "socket_refused"
+			case errors.Is(dialErr, os.ErrNotExist):
+				status.Diagnostic = "socket_missing"
+			case dialErr != nil:
+				status.Diagnostic = "socket_unavailable"
+			}
 			return p.TuningReply{OK: true, Status: status}
 		}
 		return p.TuningReply{Error: "Linux host tuning helper unavailable"}
@@ -68,5 +96,11 @@ func handleHostTuning(parent context.Context, raw json.RawMessage, socket string
 	if err := json.NewDecoder(io.LimitReader(conn, 64<<10)).Decode(&reply); err != nil {
 		return p.TuningReply{Error: "invalid or incomplete tuning helper response"}
 	}
+	reply.Status.Docker = inContainer()
 	return reply
+}
+
+func inContainer() bool {
+	_, err := os.Stat("/.dockerenv")
+	return err == nil || os.Getenv("ORBISHUB_CONTAINER") == "1"
 }

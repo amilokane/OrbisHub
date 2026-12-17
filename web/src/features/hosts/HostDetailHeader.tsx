@@ -1,5 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
-import { CalendarClock, Check, Copy, Pencil, RotateCcw, Terminal, Trash2 } from "lucide-react";
+import {
+  CalendarClock,
+  Check,
+  Copy,
+  Pencil,
+  RotateCcw,
+  Terminal,
+  Trash2,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, type To } from "react-router-dom";
@@ -11,7 +19,11 @@ import { ActionMenu } from "../../components/common/ManagementTools";
 import { Badge, Button } from "../../components/ui";
 import type { KernelCapabilities } from "../kernels/types";
 import type { HostAction } from "./HostActions";
-import { HostLastSeen, expirySummary, hostNetworkSummary } from "./HostDetailTelemetry";
+import {
+  HostLastSeen,
+  expirySummary,
+  hostNetworkSummary,
+} from "./HostDetailTelemetry";
 import { HostRoleBadges } from "./HostRoleBadges";
 import { AgentInfo, HostPendingAction } from "./HostSummary";
 import { hostTuningStatusOptions } from "./HostTuningCard";
@@ -75,22 +87,36 @@ interface RuntimeProps {
 function RuntimePills({ node, caps, tabTarget }: RuntimeProps) {
   const { t } = useTranslation();
   const status = useQuery(hostTuningStatusOptions(node));
-  const congestion = status.isEnabled && !status.error
-    ? status.data?.snapshot?.congestion?.trim().toUpperCase()
-    : undefined;
+  const congestion =
+    status.isEnabled && !status.error
+      ? status.data?.snapshot?.congestion?.trim().toUpperCase()
+      : undefined;
   const network = hostNetworkSummary(node, t);
   const kernels = (node.kernels ?? []).filter(
-    (kernel) => kernel.last_error?.trim() || (node.online && (kernel.running || kernel.installed)),
+    (kernel) =>
+      kernel.last_error?.trim() ||
+      (node.online && (kernel.running || kernel.installed)),
   );
-  if (!kernels.length && !network.unlock && !network.ddns && !congestion) return null;
+  if (!kernels.length && !network.unlock && !network.ddns && !congestion)
+    return null;
 
   return (
-    <nav className="detailRuntime" aria-label={t("hostDetail.overview.moduleStatus")}>
+    <nav
+      className="detailRuntime"
+      aria-label={t("hostDetail.overview.moduleStatus")}
+    >
       {kernels.map((kernel) => {
         const error = kernel.last_error?.trim();
-        const name = caps?.find((cap) => cap.type === kernel.kernel_type)?.name ?? kernel.kernel_type;
-        const state = t(error ? "hostDetail.overview.kernelError" : kernel.running
-          ? "hostDetail.overview.kernelRunning" : "hostDetail.overview.kernelStopped");
+        const name =
+          caps?.find((cap) => cap.type === kernel.kernel_type)?.name ??
+          kernel.kernel_type;
+        const state = t(
+          error
+            ? "hostDetail.overview.kernelError"
+            : kernel.running
+              ? "hostDetail.overview.kernelRunning"
+              : "hostDetail.overview.kernelStopped",
+        );
         return (
           <Link
             key={kernel.kernel_type}
@@ -99,13 +125,17 @@ function RuntimePills({ node, caps, tabTarget }: RuntimeProps) {
             className={`badge ${error ? "danger" : kernel.running ? "success" : "warning"}`}
             title={error || t("hostDetail.tabs.kernels")}
           >
-            <b aria-hidden="true" />
+            <b />
             {t("hostsUI.kernelState", { name, state })}
           </Link>
         );
       })}
       {network.unlock && (
-        <Link to={tabTarget("network")} preventScrollReset className="badge info">
+        <Link
+          to={tabTarget("network")}
+          preventScrollReset
+          className="badge info"
+        >
           {network.unlock}
         </Link>
       )}
@@ -154,7 +184,10 @@ export function HostDetailHeader({
           <HostRoleBadges node={node} />
           <HostPendingAction node={node} />
           {expiry?.tone && (
-            <Badge className={expiry.tone} title={expiry.date.toLocaleString(i18n.language)}>
+            <Badge
+              className={expiry.tone}
+              title={expiry.date.toLocaleString(i18n.language)}
+            >
               <CalendarClock size={12} aria-hidden="true" />
               {expiry.tone === "danger"
                 ? t("hostDetail.overview.expiredShort")

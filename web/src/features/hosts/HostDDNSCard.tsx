@@ -141,7 +141,11 @@ export function HostDDNSCard({
       id="ddns"
       headingId={`${id}-ddns-title`}
       icon={<Waypoints size={16} />}
-      title={<label htmlFor={`${id}-ddns-enabled`} title={t("ddns.desc")}>{t("ddns.title")}</label>}
+      title={
+        <label htmlFor={`${id}-ddns-enabled`} title={t("ddns.desc")}>
+          {t("ddns.title")}
+        </label>
+      }
       description={values.enabled && t("ddns.desc")}
       actions={
         <>
@@ -194,219 +198,207 @@ export function HostDDNSCard({
           )}
 
           <div className="routingFields3">
-                <div className="routingField">
-                  <Label>{t("ddns.mode")}</Label>
-                  <Select
-                    value={values.mode}
-                    onChange={(e) =>
-                      onChange({
-                        mode: e.target.value as DDNSFormState["mode"],
-                      })
-                    }
-                  >
-                    <option value="host_only">{t("ddns.modeHostOnly")}</option>
-                    <option value="dns_record">
-                      {t("ddns.modeDnsRecord")}
-                    </option>
-                    <option value="both">{t("ddns.modeBoth")}</option>
-                  </Select>
-                </div>
-                <div className="routingField">
-                  <Label>{t("ddns.ipFamily")}</Label>
-                  <Select
-                    value={values.ip_family}
-                    onChange={(e) =>
-                      onChange({
-                        ip_family: e.target.value as DDNSFormState["ip_family"],
-                      })
-                    }
-                  >
-                    <option value="ipv4">IPv4</option>
-                    <option value="ipv6">IPv6</option>
-                    <option value="dual">{t("ddns.dualStack")}</option>
-                  </Select>
-                </div>
-                <div className="routingField">
-                  <Label>{t("ddns.interval")}</Label>
-                  <Input
-                    type="number"
-                    min={1}
-                    max={1440}
-                    value={values.interval_minutes}
-                    onChange={(e) =>
-                      onChange({ interval_minutes: e.target.value })
-                    }
-                  />
-                </div>
-              </div>
+            <div className="routingField">
+              <Label>{t("ddns.mode")}</Label>
+              <Select
+                value={values.mode}
+                onChange={(e) =>
+                  onChange({
+                    mode: e.target.value as DDNSFormState["mode"],
+                  })
+                }
+              >
+                <option value="host_only">{t("ddns.modeHostOnly")}</option>
+                <option value="dns_record">{t("ddns.modeDnsRecord")}</option>
+                <option value="both">{t("ddns.modeBoth")}</option>
+              </Select>
+            </div>
+            <div className="routingField">
+              <Label>{t("ddns.ipFamily")}</Label>
+              <Select
+                value={values.ip_family}
+                onChange={(e) =>
+                  onChange({
+                    ip_family: e.target.value as DDNSFormState["ip_family"],
+                  })
+                }
+              >
+                <option value="ipv4">IPv4</option>
+                <option value="ipv6">IPv6</option>
+                <option value="dual">{t("ddns.dualStack")}</option>
+              </Select>
+            </div>
+            <div className="routingField">
+              <Label>{t("ddns.interval")}</Label>
+              <Input
+                type="number"
+                min={1}
+                max={1440}
+                value={values.interval_minutes}
+                onChange={(e) => onChange({ interval_minutes: e.target.value })}
+              />
+            </div>
+          </div>
 
-              {needsDNS && (
-                <div className="routingFields">
+          {needsDNS && (
+            <div className="routingFields">
+              <div className="routingField">
+                <Label>{t("ddns.recordDomain")}</Label>
+                <Input
+                  value={values.record_domain}
+                  placeholder="home.example.com"
+                  onChange={(e) => onChange({ record_domain: e.target.value })}
+                />
+              </div>
+              <div className="routingField">
+                <Label>{t("ddns.reuseCert")}</Label>
+                <Select
+                  value={values.cert_id}
+                  onChange={(e) => onChange({ cert_id: e.target.value })}
+                >
+                  <option value="">{t("ddns.manualCredentials")}</option>
+                  {dnsCerts.map((c) => (
+                    <option key={c.id} value={String(c.id)}>
+                      {c.name} ({c.dns_provider || "DNS-01"})
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              {!values.cert_id && (
+                <>
                   <div className="routingField">
-                    <Label>{t("ddns.recordDomain")}</Label>
-                    <Input
-                      value={values.record_domain}
-                      placeholder="home.example.com"
-                      onChange={(e) =>
-                        onChange({ record_domain: e.target.value })
-                      }
-                    />
-                  </div>
-                  <div className="routingField">
-                    <Label>{t("ddns.reuseCert")}</Label>
+                    <Label>{t("ddns.provider")}</Label>
                     <Select
-                      value={values.cert_id}
-                      onChange={(e) => onChange({ cert_id: e.target.value })}
+                      value={values.dns_provider}
+                      onChange={(e) =>
+                        onChange({
+                          dns_provider: e.target
+                            .value as DDNSFormState["dns_provider"],
+                        })
+                      }
                     >
-                      <option value="">{t("ddns.manualCredentials")}</option>
-                      {dnsCerts.map((c) => (
-                        <option key={c.id} value={String(c.id)}>
-                          {c.name} ({c.dns_provider || "DNS-01"})
-                        </option>
-                      ))}
+                      <option value="cloudflare">Cloudflare</option>
+                      <option value="alidns">AliDNS</option>
+                      <option value="dnspod">DNSPod</option>
+                      <option value="porkbun">Porkbun</option>
+                      <option value="desec">deSEC</option>
                     </Select>
                   </div>
-                  {!values.cert_id && (
+                  {values.dns_provider === "cloudflare" && (
+                    <div className="routingField">
+                      <Label>Cloudflare API Token</Label>
+                      <Input
+                        type="password"
+                        value={values.cf_token}
+                        placeholder={
+                          status?.dns_configured
+                            ? t("ddns.secretKeepHint")
+                            : "CF_DNS_API_TOKEN"
+                        }
+                        onChange={(e) => onChange({ cf_token: e.target.value })}
+                      />
+                    </div>
+                  )}
+                  {values.dns_provider === "alidns" && (
                     <>
                       <div className="routingField">
-                        <Label>{t("ddns.provider")}</Label>
-                        <Select
-                          value={values.dns_provider}
-                          onChange={(e) =>
-                            onChange({
-                              dns_provider: e.target
-                                .value as DDNSFormState["dns_provider"],
-                            })
+                        <Label>AliDNS AccessKey ID</Label>
+                        <Input
+                          value={values.ali_id}
+                          placeholder={
+                            status?.dns_configured
+                              ? t("ddns.secretKeepHint")
+                              : ""
                           }
-                        >
-                          <option value="cloudflare">Cloudflare</option>
-                          <option value="alidns">AliDNS</option>
-                          <option value="dnspod">DNSPod</option>
-                          <option value="porkbun">Porkbun</option>
-                          <option value="desec">deSEC</option>
-                        </Select>
+                          onChange={(e) => onChange({ ali_id: e.target.value })}
+                        />
                       </div>
-                      {values.dns_provider === "cloudflare" && (
-                        <div className="routingField">
-                          <Label>Cloudflare API Token</Label>
-                          <Input
-                            type="password"
-                            value={values.cf_token}
-                            placeholder={
-                              status?.dns_configured
-                                ? t("ddns.secretKeepHint")
-                                : "CF_DNS_API_TOKEN"
-                            }
-                            onChange={(e) =>
-                              onChange({ cf_token: e.target.value })
-                            }
-                          />
-                        </div>
-                      )}
-                      {values.dns_provider === "alidns" && (
-                        <>
-                          <div className="routingField">
-                            <Label>AliDNS AccessKey ID</Label>
-                            <Input
-                              value={values.ali_id}
-                              placeholder={
-                                status?.dns_configured
-                                  ? t("ddns.secretKeepHint")
-                                  : ""
-                              }
-                              onChange={(e) =>
-                                onChange({ ali_id: e.target.value })
-                              }
-                            />
-                          </div>
-                          <div className="routingField">
-                            <Label>AliDNS AccessKey Secret</Label>
-                            <Input
-                              type="password"
-                              value={values.ali_secret}
-                              placeholder={
-                                status?.dns_configured
-                                  ? t("ddns.secretKeepHint")
-                                  : ""
-                              }
-                              onChange={(e) =>
-                                onChange({ ali_secret: e.target.value })
-                              }
-                            />
-                          </div>
-                        </>
-                      )}
-                      {values.dns_provider === "dnspod" && (
-                        <div className="routingField">
-                          <Label>DNSPod Login Token</Label>
-                          <Input
-                            type="password"
-                            value={values.pod_token}
-                            placeholder={
-                              status?.dns_configured
-                                ? t("ddns.secretKeepHint")
-                                : "id,token"
-                            }
-                            onChange={(e) =>
-                              onChange({ pod_token: e.target.value })
-                            }
-                          />
-                        </div>
-                      )}
-                      {values.dns_provider === "porkbun" && (
-                        <>
-                          <div className="routingField">
-                            <Label>Porkbun API Key</Label>
-                            <Input
-                              value={values.pb_key}
-                              placeholder={
-                                status?.dns_configured
-                                  ? t("ddns.secretKeepHint")
-                                  : "pk1_..."
-                              }
-                              onChange={(e) =>
-                                onChange({ pb_key: e.target.value })
-                              }
-                            />
-                          </div>
-                          <div className="routingField">
-                            <Label>Porkbun Secret API Key</Label>
-                            <Input
-                              type="password"
-                              value={values.pb_secret}
-                              placeholder={
-                                status?.dns_configured
-                                  ? t("ddns.secretKeepHint")
-                                  : "sk1_..."
-                              }
-                              onChange={(e) =>
-                                onChange({ pb_secret: e.target.value })
-                              }
-                            />
-                          </div>
-                        </>
-                      )}
-                      {values.dns_provider === "desec" && (
-                        <div className="routingField">
-                          <Label>deSEC API Token</Label>
-                          <Input
-                            type="password"
-                            value={values.desec_token}
-                            placeholder={
-                              status?.dns_configured
-                                ? t("ddns.secretKeepHint")
-                                : "DESEC_TOKEN"
-                            }
-                            onChange={(e) =>
-                              onChange({ desec_token: e.target.value })
-                            }
-                          />
-                        </div>
-                      )}
+                      <div className="routingField">
+                        <Label>AliDNS AccessKey Secret</Label>
+                        <Input
+                          type="password"
+                          value={values.ali_secret}
+                          placeholder={
+                            status?.dns_configured
+                              ? t("ddns.secretKeepHint")
+                              : ""
+                          }
+                          onChange={(e) =>
+                            onChange({ ali_secret: e.target.value })
+                          }
+                        />
+                      </div>
                     </>
                   )}
-                </div>
+                  {values.dns_provider === "dnspod" && (
+                    <div className="routingField">
+                      <Label>DNSPod Login Token</Label>
+                      <Input
+                        type="password"
+                        value={values.pod_token}
+                        placeholder={
+                          status?.dns_configured
+                            ? t("ddns.secretKeepHint")
+                            : "id,token"
+                        }
+                        onChange={(e) =>
+                          onChange({ pod_token: e.target.value })
+                        }
+                      />
+                    </div>
+                  )}
+                  {values.dns_provider === "porkbun" && (
+                    <>
+                      <div className="routingField">
+                        <Label>Porkbun API Key</Label>
+                        <Input
+                          value={values.pb_key}
+                          placeholder={
+                            status?.dns_configured
+                              ? t("ddns.secretKeepHint")
+                              : "pk1_..."
+                          }
+                          onChange={(e) => onChange({ pb_key: e.target.value })}
+                        />
+                      </div>
+                      <div className="routingField">
+                        <Label>Porkbun Secret API Key</Label>
+                        <Input
+                          type="password"
+                          value={values.pb_secret}
+                          placeholder={
+                            status?.dns_configured
+                              ? t("ddns.secretKeepHint")
+                              : "sk1_..."
+                          }
+                          onChange={(e) =>
+                            onChange({ pb_secret: e.target.value })
+                          }
+                        />
+                      </div>
+                    </>
+                  )}
+                  {values.dns_provider === "desec" && (
+                    <div className="routingField">
+                      <Label>deSEC API Token</Label>
+                      <Input
+                        type="password"
+                        value={values.desec_token}
+                        placeholder={
+                          status?.dns_configured
+                            ? t("ddns.secretKeepHint")
+                            : "DESEC_TOKEN"
+                        }
+                        onChange={(e) =>
+                          onChange({ desec_token: e.target.value })
+                        }
+                      />
+                    </div>
+                  )}
+                </>
               )}
+            </div>
+          )}
         </fieldset>
       )}
     </SectionCard>

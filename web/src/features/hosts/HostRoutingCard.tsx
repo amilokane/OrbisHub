@@ -221,12 +221,16 @@ function RoutingDisclosure({
         aria-expanded={open}
         aria-controls={`${id}-body`}
         aria-disabled={invalid}
-        onClick={() => { if (!invalid) setExpanded(!open); }}
+        onClick={() => {
+          if (!invalid) setExpanded(!open);
+        }}
       >
         <ChevronRight size={15} aria-hidden="true" />
         {label}
       </button>
-      <div id={`${id}-body`} hidden={!open}>{children}</div>
+      <div id={`${id}-body`} hidden={!open}>
+        {children}
+      </div>
     </div>
   );
 }
@@ -330,7 +334,9 @@ export function HostRoutingCard({
     const disclosure = name === "custom_dns" || name === "block_domains";
     const control = (
       <div className="routingField">
-        <Label htmlFor={inputId} className={disclosure ? "sr-only" : undefined}>{label}</Label>
+        <Label htmlFor={inputId} className={disclosure ? "sr-only" : undefined}>
+          {label}
+        </Label>
         {multiline ? (
           <textarea
             {...props}
@@ -488,7 +494,9 @@ export function HostRoutingCard({
               "relay_whitelist_only",
               t("routingCard.whitelistHint"),
             )}
-            {(values.relay_whitelist_only || values.allowed_source_cidrs.trim() || errors.allowed_source_cidrs) &&
+            {(values.relay_whitelist_only ||
+              values.allowed_source_cidrs.trim() ||
+              errors.allowed_source_cidrs) &&
               field("allowed_source_cidrs", {
                 multiline: true,
                 placeholder: t("routingCard.sourcesPlaceholder"),
@@ -502,7 +510,12 @@ export function HostRoutingCard({
         headingId={`${id}-unlock`}
         icon={<Route size={16} />}
         title={
-          <label htmlFor={`${id}-enabled`} title={t("hostDetail.routing.unlockHint")}>{t("routingCard.enabled")}</label>
+          <label
+            htmlFor={`${id}-enabled`}
+            title={t("hostDetail.routing.unlockHint")}
+          >
+            {t("routingCard.enabled")}
+          </label>
         }
         description={values.enabled && t("hostDetail.routing.unlockHint")}
         actions={
@@ -603,8 +616,14 @@ export function HostRoutingCard({
         compact
         headingId={`${id}-extra-unlocks`}
         icon={<Layers size={16} />}
-        title={<span title={t("routingCard.extraUnlocksHint")}>{t("routingCard.extraUnlocksTitle")}</span>}
-        description={values.extra_unlocks.length > 0 && t("routingCard.extraUnlocksHint")}
+        title={
+          <span title={t("routingCard.extraUnlocksHint")}>
+            {t("routingCard.extraUnlocksTitle")}
+          </span>
+        }
+        description={
+          values.extra_unlocks.length > 0 && t("routingCard.extraUnlocksHint")
+        }
         actions={
           <Button
             className="sm subtle"

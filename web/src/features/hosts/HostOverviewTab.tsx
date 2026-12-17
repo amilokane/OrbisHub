@@ -14,12 +14,17 @@ function SyncWarnings({ node }: { node: Node }) {
       if (!result.error) return [];
       return (
         <span key={kind}>
-          <strong>{kind === "port_hopping" ? t("hostDetail.hopSync") : kind}</strong>
+          <strong>
+            {kind === "port_hopping" ? t("hostDetail.hopSync") : kind}
+          </strong>
           {" · "}
           {t(`hostDetail.syncFailure.${result.error}`)}
-          {!!result.retry_at && ` · ${t("hostDetail.syncRetry", {
-            time: new Date(result.retry_at * 1000).toLocaleString(i18n.language),
-          })}`}
+          {!!result.retry_at &&
+            ` · ${t("hostDetail.syncRetry", {
+              time: new Date(result.retry_at * 1000).toLocaleString(
+                i18n.language,
+              ),
+            })}`}
         </span>
       );
     },

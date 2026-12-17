@@ -71,20 +71,23 @@ export function HostLatencyCard({
         compact
         icon={<Gauge size={16} />}
         title={t("hostDetail.latency")}
-        description={lastProbe && results.size > 0 && (
-          <time
-            dateTime={lastProbe.toISOString()}
-            title={lastProbe.toLocaleString(i18n.language)}
-          >
-            {t("latencyUI.lastProbe", {
-              time: lastProbe.toLocaleTimeString(i18n.language, {
-                hour: "2-digit",
-                minute: "2-digit",
-                hour12: false,
-              }),
-            })}
-          </time>
-        )}
+        description={
+          lastProbe &&
+          results.size > 0 && (
+            <time
+              dateTime={lastProbe.toISOString()}
+              title={lastProbe.toLocaleString(i18n.language)}
+            >
+              {t("latencyUI.lastProbe", {
+                time: lastProbe.toLocaleTimeString(i18n.language, {
+                  hour: "2-digit",
+                  minute: "2-digit",
+                  hour12: false,
+                }),
+              })}
+            </time>
+          )
+        }
         className="overviewLatencyCard"
         actions={
           <>
@@ -184,7 +187,15 @@ export function HostLatencyCard({
                       </strong>
                       <span className="overviewLatencyLoss">
                         {point && (
-                          <Badge className={!point.ok ? "issue" : point.loss_pct > 0 ? "warning" : ""}>
+                          <Badge
+                            className={
+                              !point.ok
+                                ? "issue"
+                                : point.loss_pct > 0
+                                  ? "warning"
+                                  : ""
+                            }
+                          >
                             {loss}
                           </Badge>
                         )}

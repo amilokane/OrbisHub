@@ -276,7 +276,9 @@ function TuningSpecs({
         ))}
       </dl>
       {!!snapshot.available?.length && (
-        <small>{t("tuning.available")}: {snapshot.available.join(" · ")}</small>
+        <small>
+          {t("tuning.available")}: {snapshot.available.join(" · ")}
+        </small>
       )}
     </div>
   );
@@ -556,7 +558,11 @@ export function HostTuningCard({ node }: { node: Node }) {
           >
             {t("hostDetail.tuning.records")}
             {history.error ? (
-              <AlertCircle size={14} className="danger" aria-label={history.error.message} />
+              <AlertCircle
+                size={14}
+                className="danger"
+                aria-label={history.error.message}
+              />
             ) : (
               <Badge>{records.length}</Badge>
             )}
@@ -565,40 +571,41 @@ export function HostTuningCard({ node }: { node: Node }) {
         }
         className="tuningPanel tuningRecords"
       >
-        {historyOpen && (history.error && records.length === 0 ? (
-          <div className="tuningHistoryError">
-            <p role="alert">{history.error.message}</p>
-            <Button className="sm" onClick={() => history.refetch()}>
-              {t("retry")}
-            </Button>
-          </div>
-        ) : history.isPending && records.length === 0 ? (
-          <Skeleton />
-        ) : visibleRecords.length > 0 ? (
-          <>
-            <ol className="tuningHistory" aria-live="polite">
-              {visibleRecords.map((job) => (
-                <li key={job.id}>
-                  <JobSummary job={job} />
-                </li>
-              ))}
-            </ol>
-            {hiddenCount > 0 && (
-              <div className="tuningHistoryMore">
-                <Button
-                  className="sm ghost"
-                  onClick={() => setShowAllRecords((open) => !open)}
-                >
-                  {showAllRecords
-                    ? t("hostDetail.tuning.showLess")
-                    : t("hostDetail.tuning.showMore", { count: hiddenCount })}
-                </Button>
-              </div>
-            )}
-          </>
-        ) : (
-          <p className="tuningHopEmpty">{t("tuning.noHistory")}</p>
-        ))}
+        {historyOpen &&
+          (history.error && records.length === 0 ? (
+            <div className="tuningHistoryError">
+              <p role="alert">{history.error.message}</p>
+              <Button className="sm" onClick={() => history.refetch()}>
+                {t("retry")}
+              </Button>
+            </div>
+          ) : history.isPending && records.length === 0 ? (
+            <Skeleton />
+          ) : visibleRecords.length > 0 ? (
+            <>
+              <ol className="tuningHistory" aria-live="polite">
+                {visibleRecords.map((job) => (
+                  <li key={job.id}>
+                    <JobSummary job={job} />
+                  </li>
+                ))}
+              </ol>
+              {hiddenCount > 0 && (
+                <div className="tuningHistoryMore">
+                  <Button
+                    className="sm ghost"
+                    onClick={() => setShowAllRecords((open) => !open)}
+                  >
+                    {showAllRecords
+                      ? t("hostDetail.tuning.showLess")
+                      : t("hostDetail.tuning.showMore", { count: hiddenCount })}
+                  </Button>
+                </div>
+              )}
+            </>
+          ) : (
+            <p className="tuningHopEmpty">{t("tuning.noHistory")}</p>
+          ))}
       </SectionCard>
     </div>
   );

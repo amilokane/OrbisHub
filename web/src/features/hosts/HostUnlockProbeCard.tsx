@@ -89,7 +89,9 @@ function CompactIPRow({
       ) : (
         <span className="muted">—</span>
       )}
-      {missingFamily && <small className="unlockMissingIp">{missingFamily} —</small>}
+      {missingFamily && (
+        <small className="unlockMissingIp">{missingFamily} —</small>
+      )}
     </div>
   );
 }
@@ -131,7 +133,11 @@ export function HostUnlockProbeCard({ node }: { node: Node }) {
           {data && (
             <Badge className={data.via === "unlock" ? "info" : ""}>
               <Globe size={11} aria-hidden="true" />
-              {t(data.via === "unlock" ? "unlockProbe.viaUnlock" : "unlockProbe.viaDirect")}
+              {t(
+                data.via === "unlock"
+                  ? "unlockProbe.viaUnlock"
+                  : "unlockProbe.viaDirect",
+              )}
             </Badge>
           )}
         </>
@@ -142,7 +148,11 @@ export function HostUnlockProbeCard({ node }: { node: Node }) {
           <Button
             className="sm subtle"
             disabled={!node.online || probe.isPending}
-            title={t(repeatUnlock ? "unlockProbe.probeUnlockShort" : "unlockProbe.probeDirectShort")}
+            title={t(
+              repeatUnlock
+                ? "unlockProbe.probeUnlockShort"
+                : "unlockProbe.probeDirectShort",
+            )}
             onClick={() => probe.mutate(repeatUnlock ? "unlock" : "direct")}
           >
             <RefreshCw
@@ -159,10 +169,19 @@ export function HostUnlockProbeCard({ node }: { node: Node }) {
                 [
                   {
                     id: repeatUnlock ? "probe-direct" : "probe-unlock",
-                    label: t(repeatUnlock ? "unlockProbe.probeDirectShort" : "unlockProbe.probeUnlockShort"),
-                    icon: repeatUnlock ? <Globe size={14} /> : <ShieldCheck size={14} />,
+                    label: t(
+                      repeatUnlock
+                        ? "unlockProbe.probeDirectShort"
+                        : "unlockProbe.probeUnlockShort",
+                    ),
+                    icon: repeatUnlock ? (
+                      <Globe size={14} />
+                    ) : (
+                      <ShieldCheck size={14} />
+                    ),
                     disabled: !node.online || probe.isPending,
-                    onSelect: () => probe.mutate(repeatUnlock ? "direct" : "unlock"),
+                    onSelect: () =>
+                      probe.mutate(repeatUnlock ? "direct" : "unlock"),
                   },
                 ],
               ]}
@@ -177,10 +196,18 @@ export function HostUnlockProbeCard({ node }: { node: Node }) {
         <>
           <div className="unlockCompactIpList">
             {(hasV4 || !hasV6) && (
-              <CompactIPRow label="IPv4" info={data.ipv4} missingFamily={!hasV6 ? "IPv6" : undefined} />
+              <CompactIPRow
+                label="IPv4"
+                info={data.ipv4}
+                missingFamily={!hasV6 ? "IPv6" : undefined}
+              />
             )}
             {hasV6 && (
-              <CompactIPRow label="IPv6" info={data.ipv6} missingFamily={!hasV4 ? "IPv4" : undefined} />
+              <CompactIPRow
+                label="IPv6"
+                info={data.ipv6}
+                missingFamily={!hasV4 ? "IPv4" : undefined}
+              />
             )}
           </div>
 
@@ -217,17 +244,17 @@ export function HostUnlockProbeCard({ node }: { node: Node }) {
             </div>
           )}
 
-            <time
-              className="overviewCardFootNote"
-              dateTime={new Date(data.checked_at * 1000).toISOString()}
-              title={new Date(data.checked_at * 1000).toLocaleString(
-                i18n.language,
-              )}
-            >
-              {t("unlockProbe.checkedAt", {
-                time: relativeTime(data.checked_at * 1000, i18n.language),
-              })}
-            </time>
+          <time
+            className="overviewCardFootNote"
+            dateTime={new Date(data.checked_at * 1000).toISOString()}
+            title={new Date(data.checked_at * 1000).toLocaleString(
+              i18n.language,
+            )}
+          >
+            {t("unlockProbe.checkedAt", {
+              time: relativeTime(data.checked_at * 1000, i18n.language),
+            })}
+          </time>
         </>
       )}
     </SectionCard>

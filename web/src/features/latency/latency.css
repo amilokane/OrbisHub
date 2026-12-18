@@ -348,21 +348,32 @@ dialog:has(.latencyTrend) {
 .routeTag,
 .routeNet,
 .routeFamily {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
   max-width: 100%;
   border: 1px solid var(--border);
-  border-radius: 4px;
-  padding: 0 4px;
+  border-radius: 5px;
+  padding: 1px 6px;
   color: var(--muted-foreground);
-  font: 500 10px / 1.5 var(--font-sans);
+  background: color-mix(in oklch, var(--muted) 55%, var(--card));
+  font: 550 10.5px / 1.45 var(--font-sans);
   overflow-wrap: anywhere;
+  white-space: nowrap;
 }
+.routeTag[data-tier="premium"],
+.routeNet[data-tier="premium"],
 .routeTag[data-premium],
 .routeNet[data-premium] {
-  border-color: color-mix(in oklch, var(--foreground) 60%, var(--border));
-  background: var(--muted);
-  color: var(--foreground);
-  font-weight: 700;
+  border-color: color-mix(in oklch, var(--success) 38%, transparent);
+  background: color-mix(in oklch, var(--success) 13%, var(--card));
+  color: color-mix(in oklch, var(--success) 78%, var(--foreground));
+  font-weight: 650;
+}
+.routeTag[data-tier="cn2"] {
+  border-color: color-mix(in oklch, var(--info) 38%, transparent);
+  background: color-mix(in oklch, var(--info) 12%, var(--card));
+  color: color-mix(in oklch, var(--info) 78%, var(--foreground));
+  font-weight: 620;
 }
 .v6RouteTag {
   display: inline-flex;
@@ -372,71 +383,229 @@ dialog:has(.latencyTrend) {
   color: var(--muted-foreground);
   font-size: 10px;
 }
-dialog:has(.routeDialog) {
-  width: min(620px, 94vw);
-}
+
 .routeDialog {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 14px;
+  gap: 12px;
   overflow-wrap: anywhere;
+}
+.routeDialogHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.routeDirection {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.routeDirectionIcon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: color-mix(in oklch, var(--muted) 65%, var(--card));
+  color: var(--muted-foreground);
 }
 .routeSubtitle {
   margin: 0;
-}
-.routeEmpty {
-  padding-block: 22px;
-  color: var(--muted-foreground);
-  text-align: center;
+  color: var(--foreground);
   font-size: 13px;
+  font-weight: 550;
 }
-.routePoints {
-  max-height: 50dvh;
-  overflow-y: auto;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-}
-.routePoint + .routePoint,
-.routeLeg + .routeLeg {
-  border-top: 1px solid var(--border);
-}
-.routeSummary {
+.routeOverviewStats {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px 7px;
-  padding: 9px 12px;
-  border: 0;
-  border-radius: 0;
+  gap: 6px;
+}
+.routeStatChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+.routeStatChip.isReached {
+  border-color: color-mix(in oklch, var(--success) 34%, transparent);
+  background: color-mix(in oklch, var(--success) 10%, var(--card));
+  color: color-mix(in oklch, var(--success) 76%, var(--foreground));
+}
+.routeStatChip.isPartial {
+  border-color: color-mix(in oklch, var(--warning) 36%, transparent);
+  background: color-mix(in oklch, var(--warning) 10%, var(--card));
+  color: color-mix(in oklch, var(--warning) 78%, var(--foreground));
+}
+.routeStatChip.isError {
+  border-color: color-mix(in oklch, var(--destructive) 36%, transparent);
+  background: color-mix(in oklch, var(--destructive) 10%, var(--card));
+  color: color-mix(in oklch, var(--destructive) 78%, var(--foreground));
+}
+.routeToolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.routeExpandAll {
+  margin-inline-start: auto;
+  color: var(--muted-foreground);
+}
+.routeExpandAll:hover {
+  color: var(--foreground);
+}
+.routeEmptyState {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 32px 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: color-mix(in oklch, var(--muted) 28%, var(--card));
+  color: var(--muted-foreground);
+  text-align: center;
+}
+.routeEmptyState p {
+  margin: 0;
   font-size: 13px;
 }
-.routeLeg summary::-webkit-details-marker {
-  display: none;
+.routeList {
+  display: grid;
+  gap: 8px;
 }
-.routeLeg summary:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: -2px;
+.routeLegCard {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  overflow: hidden;
+  transition: border-color 140ms ease;
+}
+.routeLegCard[data-open] {
+  border-color: color-mix(in oklch, var(--foreground) 18%, var(--border));
+}
+.routeLegCard[data-tone="error"] {
+  border-color: color-mix(in oklch, var(--destructive) 36%, transparent);
+}
+.routeLegHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  width: 100%;
+  padding: 10px 13px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--foreground);
+  text-align: start;
+  font-size: 13px;
+  transition: background-color 140ms ease;
+}
+button.routeLegHeader:hover {
+  background: color-mix(in oklch, var(--muted) 52%, var(--card));
+}
+.routeLegHeader.isStatic {
+  cursor: default;
+}
+.routeLegMain,
+.routeLegMeta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.routeLegMeta {
+  margin-inline-start: auto;
+  gap: 8px;
+}
+.routeStatusDot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted-foreground);
+}
+.routeStatusDot.is-reached {
+  background: var(--success);
+}
+.routeStatusDot.is-partial {
+  background: var(--warning);
+}
+.routeStatusDot.is-error {
+  background: var(--destructive);
+}
+.routeTargetName {
+  font-size: 13.5px;
+  font-weight: 600;
 }
 .routeFamily {
   background: var(--muted);
-  font-family: var(--font-mono);
+  font: 550 10.5px / 1.45 var(--font-mono);
+}
+.routeMutedPill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+.routeErrorPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 1px 7px;
+  border: 1px solid color-mix(in oklch, var(--destructive) 28%, transparent);
+  border-radius: 5px;
+  background: color-mix(in oklch, var(--destructive) 10%, var(--card));
+  color: color-mix(in oklch, var(--destructive) 80%, var(--foreground));
+  font: 520 11px / 1.45 var(--font-mono);
+}
+.routeTerminalRtt {
+  font: 620 12px / 1.3 var(--font-mono);
+  white-space: nowrap;
 }
 .routeHopCount {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  margin-inline-start: auto;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: 11.5px;
   white-space: nowrap;
 }
 .routeReached {
-  color: color-mix(in oklch, var(--success) 72%, var(--foreground));
+  color: color-mix(in oklch, var(--success) 76%, var(--foreground));
+  font-weight: 550;
 }
 .routePartial {
-  color: color-mix(in oklch, var(--warning) 72%, var(--foreground));
+  color: color-mix(in oklch, var(--warning) 78%, var(--foreground));
+  font-weight: 550;
 }
-.routeLeg[open] .routeHopCount svg {
+.routeRepliesRatio {
+  color: var(--muted-foreground);
+}
+.routeChevron {
+  flex: none;
+  color: var(--muted-foreground);
+  transition: transform 160ms ease;
+}
+.routeLegCard[data-open] .routeChevron {
   transform: rotate(180deg);
 }
 .routeError {
@@ -445,39 +614,308 @@ dialog:has(.routeDialog) {
 }
 .routeHopDetails {
   display: grid;
-  gap: 7px;
-  padding: 8px 12px;
-  background: color-mix(in oklch, var(--muted) 42%, var(--card));
+  gap: 10px;
+  padding: 10px 13px 12px;
+  border-top: 1px solid var(--border);
+  background: color-mix(in oklch, var(--muted) 32%, var(--card));
+}
+.routeHopSubhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+.routeHopMetaChips,
+.routeBackbonePath {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+}
+.routeCopyBtn {
+  margin-inline-start: auto;
+  min-height: 26px;
+  padding: 2px 8px;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+.routeCopyBtn:hover {
+  color: var(--foreground);
+}
+.routeHopTableWrap {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  overflow-x: auto;
 }
 .routeHops {
   width: 100%;
   border-collapse: collapse;
-  table-layout: fixed;
   font: 12px / 1.5 var(--font-mono);
   font-variant-numeric: tabular-nums;
   text-align: start;
 }
+.routeHops thead {
+  background: color-mix(in oklch, var(--muted) 50%, var(--card));
+}
 .routeHops th {
+  padding: 6px 10px;
   color: var(--muted-foreground);
-  font-size: 10px;
-  font-weight: 600;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 560;
   text-align: start;
 }
-.routeHops :is(td, th) {
-  padding-block: 3px;
-  vertical-align: top;
-}
-.routeHops :first-child:is(td, th) {
-  width: 5ch;
-  color: var(--muted-foreground);
-}
-.routeHops :last-child:is(td, th) {
-  width: 10ch;
+.routeHops th:last-child {
   text-align: end;
 }
-.routeHops tbody tr {
-  border-top: 1px solid var(--border);
+.routeHops td {
+  padding: 6px 10px;
+  vertical-align: middle;
 }
-.routeNet {
-  margin-inline-start: 5px;
+.routeHopRow {
+  border-top: 1px solid color-mix(in oklch, var(--border) 78%, transparent);
+}
+.routeHopRow[data-premium] {
+  background: color-mix(in oklch, var(--success) 4.5%, var(--card));
+}
+.routeHopRow[data-silent] {
+  color: var(--muted-foreground);
+}
+.routeTtlCell {
+  width: 48px;
+  padding-block: 0;
+}
+.routeTtlTrack {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 28px;
+}
+.routeTtlTrack::before,
+.routeTtlTrack::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  width: 1px;
+  transform: translateX(-50%);
+  background: var(--border);
+}
+.routeTtlTrack::before {
+  top: -10px;
+  height: 15px;
+}
+.routeTtlTrack::after {
+  bottom: -10px;
+  height: 15px;
+}
+.routeHopRow:first-child .routeTtlTrack::before,
+.routeHopRow[data-last] .routeTtlTrack::after {
+  display: none;
+}
+.routeTtlNode {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  padding-inline: 4px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--muted-foreground);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.routeTtlNode[data-tier="premium"] {
+  border-color: color-mix(in oklch, var(--success) 46%, transparent);
+  background: color-mix(in oklch, var(--success) 14%, var(--card));
+  color: color-mix(in oklch, var(--success) 82%, var(--foreground));
+}
+.routeTtlNode[data-tier="standard"] {
+  border-color: color-mix(in oklch, var(--info) 38%, transparent);
+  background: color-mix(in oklch, var(--info) 10%, var(--card));
+  color: color-mix(in oklch, var(--info) 80%, var(--foreground));
+}
+.routeTtlNode[data-silent] {
+  border-style: dashed;
+  opacity: 0.72;
+}
+.routeIpCell {
+  min-width: 160px;
+}
+.routeIpLine {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.routeIpCopy {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 4px;
+  margin-inline-start: -4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  transition: background-color 140ms ease;
+}
+.routeIpCopy svg {
+  opacity: 0;
+  color: var(--muted-foreground);
+  transition: opacity 140ms ease;
+}
+.routeIpCopy:hover,
+.routeIpCopy:focus-visible {
+  background: var(--muted);
+}
+.routeIpCopy:hover svg,
+.routeIpCopy:focus-visible svg {
+  opacity: 1;
+}
+.routeSilentHop {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted-foreground);
+}
+.routeSilentHop small {
+  font-family: var(--font-sans);
+  font-size: 11px;
+  opacity: 0.85;
+}
+.routeRttCell {
+  width: 148px;
+  text-align: end;
+  white-space: nowrap;
+}
+.routeRttWrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  width: 100%;
+}
+.routeRttBarTrack {
+  display: inline-block;
+  flex: 1;
+  min-width: 36px;
+  max-width: 68px;
+  height: 4px;
+  border-radius: 99px;
+  background: var(--muted);
+  overflow: hidden;
+}
+.routeRttBarFill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--info);
+}
+.routeRttBarFill[data-latency="0"] {
+  background: var(--success);
+}
+.routeRttBarFill[data-latency="1"] {
+  background: var(--warning);
+}
+.routeRttBarFill[data-latency="2"] {
+  background: var(--destructive);
+}
+.routeRttValue {
+  min-width: 54px;
+  text-align: end;
+  font-weight: 560;
+}
+.routeRttDash {
+  color: var(--muted-foreground);
+}
+.routeNotice {
+  margin: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.routeNotice svg {
+  flex: none;
+  margin-top: 2px;
+}
+.routeNotice.isWarning {
+  border: 1px solid color-mix(in oklch, var(--warning) 26%, transparent);
+  background: color-mix(in oklch, var(--warning) 9%, var(--card));
+  color: color-mix(in oklch, var(--warning) 80%, var(--foreground));
+}
+.routeNotice.isInfo {
+  border: 1px solid color-mix(in oklch, var(--info) 24%, transparent);
+  background: color-mix(in oklch, var(--info) 8%, var(--card));
+  color: color-mix(in oklch, var(--info) 78%, var(--foreground));
+}
+.routeRuleBox {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: color-mix(in oklch, var(--muted) 32%, var(--card));
+  color: var(--muted-foreground);
+}
+.routeRuleBox svg {
+  flex: none;
+  margin-top: 2px;
+}
+.routeRuleBox .routeRule {
+  margin: 0;
+  line-height: 1.5;
+}
+.routeDialogFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  width: 100%;
+}
+.routeFooterStatus {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+.routeCheckedTime {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.routeFooterActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+@media (max-width: 560px) {
+  .routeRttCell {
+    width: auto;
+  }
+  .routeRttBarTrack {
+    display: none;
+  }
+  .routeRttValue {
+    min-width: 0;
+  }
 }

@@ -35,6 +35,15 @@ export function routeLabel(route?: string, leg?: RoutePoint) {
   return cn2.size > 0 && mixed ? label : "电信 CN2";
 }
 
+export function isDowngradedCN2(leg?: RoutePoint) {
+  if (!leg || leg.error) return false;
+  const raw = leg.route?.trim();
+  return (
+    (raw === "电信 CN2 GIA" || raw === "电信 CN2 GT") &&
+    routeLabel(raw, leg) === "电信 CN2"
+  );
+}
+
 export function routeLabels(point?: RoutePoint, fallback?: LatencyPointResult) {
   if (!point)
     return {

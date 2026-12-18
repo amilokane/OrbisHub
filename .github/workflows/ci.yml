@@ -52,6 +52,7 @@ jobs:
   release:
     needs: verify
     if: startsWith(github.ref, 'refs/tags/v')
+    concurrency: orbishub-release
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -162,3 +163,38 @@ jobs:
             org.opencontainers.image.version=${{ env.VERSION }}
           cache-from: type=gha,scope=agent
           cache-to: type=gha,mode=max,scope=agent
+
+      - name: Keep only the latest stable GitHub Release
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const repo = context.repo
+            const tag = process.env.GITHUB_REF_NAME
+            const stable = /^v[0-9]+[.][0-9]+[.][0-9]+$/
+            if (!stable.test(tag)) return
+
+            const { data: latest } = await github.rest.repos.getLatestRelease(repo)
+            if (latest.tag_name !== tag) {
+              core.warning('This run is not the latest release. Skipping cleanup.')
+              return
+            }
+            const required = [
+              'orbishub-linux-amd64', 'orbishub-linux-arm64',
+              'nodahub-linux-amd64', 'nodahub-linux-arm64', 'SHA256SUMS.txt',
+            ]
+            for (const name of required) {
+              const asset = latest.assets.find(file => file.name === name)
+              if (!asset || asset.state !== 'uploaded' || !asset.size) {
+                throw new Error('Missing or incomplete release asset: ' + name)
+              }
+            }
+
+            // Collect all pages before removing entries. Keep the source tags.
+            const releases = await github.paginate(github.rest.repos.listReleases, { ...repo, per_page: 100 })
+            for (const release of releases) {
+              if (release.draft || release.prerelease || release.id === latest.id) continue
+              if (release.author?.login !== 'github-actions[bot]' || !stable.test(release.tag_name)) continue
+              if (release.tag_name.localeCompare(tag, 'en', { numeric: true }) >= 0) continue
+              await github.rest.repos.deleteRelease({ ...repo, release_id: release.id })
+              core.info('Removed old release ' + release.tag_name)
+            }

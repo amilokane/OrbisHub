@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -32,8 +34,9 @@ const (
 )
 
 var (
-	errBackupJSONSize = errors.New("configuration exceeds the 64 MiB JSON backup limit; use a consistent SQLite backup")
-	errBackupFileSize = errors.New("encrypted backup exceeds 86 MiB")
+	backupSnapshotName = regexp.MustCompile(`^(orbishub|nodahub)-backup-[0-9]{8}-[0-9]{6}(-[0-9a-f]{12})?([.]enc)?[.]json$`)
+	errBackupJSONSize  = errors.New("configuration exceeds the 64 MiB JSON backup limit; use a consistent SQLite backup")
+	errBackupFileSize  = errors.New("encrypted backup exceeds 86 MiB")
 )
 
 func backupPassphrase(r *http.Request) (string, error) {
@@ -130,7 +133,7 @@ func (s *Server) listBackupSnapshots(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]model.BackupSnapshot, 0, len(entries))
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+		if !entry.Type().IsRegular() || !backupSnapshotName.MatchString(entry.Name()) {
 			continue
 		}
 		info, err := entry.Info()
@@ -153,7 +156,7 @@ func (s *Server) listBackupSnapshots(w http.ResponseWriter, r *http.Request) {
 func (s *Server) downloadBackupSnapshot(w http.ResponseWriter, r *http.Request) {
 	rawName := chi.URLParam(r, "name")
 	name := filepath.Base(rawName)
-	if rawName == "" || rawName != name || strings.ContainsAny(rawName, `/\`) || name == "." || strings.Contains(name, "..") || !strings.HasSuffix(name, ".json") {
+	if rawName != name || !backupSnapshotName.MatchString(name) {
 		fail(w, http.StatusBadRequest, "invalid snapshot name")
 		return
 	}
@@ -187,6 +190,37 @@ func (s *Server) runBackupNow(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusOK, res)
 }
 
+// A new cycle includes every destination, even if one failed throughout the previous cycle.
+func backupTargets(cfg model.BackupScheduleConfig, manual bool, now int64) ([]string, bool) {
+	if !manual && !cfg.Enabled {
+		return nil, false
+	}
+	interval := int64(24 * time.Hour / time.Second)
+	if cfg.Interval == "weekly" {
+		interval *= 7
+	}
+	// Old schedules only recorded the last attempt and its outcome.
+	last := cfg.LastFullAttemptAt
+	if last == 0 && cfg.LastStatus == "ok" {
+		last = cfg.LastRunAt
+	}
+	retry := !manual && last > 0 && now-last < interval
+	if retry && (cfg.NextRetryAt == 0 || now < cfg.NextRetryAt) {
+		return nil, false
+	}
+	pending := strings.Split(cfg.RetryTargets, ",")
+	var targets []string
+	for _, target := range []struct {
+		name    string
+		enabled bool
+	}{{"local", cfg.TargetLocal}, {"telegram", cfg.TargetTelegram}, {"webdav", cfg.TargetWebDAV}} {
+		if target.enabled && (!retry || slices.Contains(pending, target.name)) {
+			targets = append(targets, target.name)
+		}
+	}
+	return targets, retry
+}
+
 func (s *Server) executeScheduledBackup(ctx context.Context, manual bool, admin *telegramAdmin) (map[string]any, error) {
 	s.backupMu.Lock()
 	defer s.backupMu.Unlock()
@@ -196,33 +230,17 @@ func (s *Server) executeScheduledBackup(ctx context.Context, manual bool, admin 
 		return nil, err
 	}
 	cfg := settings.BackupSchedule
+	targets, retry := backupTargets(cfg, manual, time.Now().Unix())
 	if admin != nil {
 		// Recheck after waiting for another backup. Only record destination
 		// names from the exact configuration used for this delivery.
 		if admin.epoch != epoch || !admin.authorized(settings.Telegram) {
 			return nil, errors.New("Telegram administrator authorization changed")
 		}
-		if cfg.TargetLocal {
-			admin.backupTargets = append(admin.backupTargets, "local")
-		}
-		if cfg.TargetTelegram {
-			admin.backupTargets = append(admin.backupTargets, "telegram")
-		}
-		if cfg.TargetWebDAV {
-			admin.backupTargets = append(admin.backupTargets, "webdav")
-		}
+		admin.backupTargets = slices.Clone(targets)
 	}
-	if !manual {
-		if !cfg.Enabled {
-			return nil, nil
-		}
-		interval := 24 * time.Hour
-		if cfg.Interval == "weekly" {
-			interval = 7 * 24 * time.Hour
-		}
-		if cfg.LastRunAt > 0 && time.Since(time.Unix(cfg.LastRunAt, 0)) < interval {
-			return nil, nil
-		}
+	if !manual && len(targets) == 0 {
+		return nil, nil
 	}
 	data, filename, encrypted, err := s.buildBackupPayload(ctx, cfg.Passphrase)
 	// Restore updates the epoch after committing the entire database. Wait for
@@ -234,12 +252,13 @@ func (s *Server) executeScheduledBackup(ctx context.Context, manual bool, admin 
 		return nil, errors.New("database restored during backup")
 	}
 	if err != nil {
-		s.recordBackupRunStatus(epoch, "failed", err.Error())
+		s.recordBackupRunStatus(epoch, cfg, retry, targets, err.Error())
 		return nil, err
 	}
+	filename = strings.Replace(filename, ".", "-"+crypto.RandomHex(6)+".", 1)
 	var delivered []string
 	var errs []string
-	if cfg.TargetLocal {
+	if slices.Contains(targets, "local") {
 		dir := s.backupsDir()
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			errs = append(errs, "local mkdir: "+err.Error())
@@ -250,7 +269,7 @@ func (s *Server) executeScheduledBackup(ctx context.Context, manual bool, admin 
 			s.pruneLocalBackups(dir, max(cfg.Retention, 1))
 		}
 	}
-	if cfg.TargetTelegram {
+	if slices.Contains(targets, "telegram") {
 		if !encrypted {
 			errs = append(errs, "telegram: encrypted backup required")
 		} else if !settings.Telegram.Enabled || settings.Telegram.BotToken == "" || settings.Telegram.ChatID == "" {
@@ -264,7 +283,7 @@ func (s *Server) executeScheduledBackup(ctx context.Context, manual bool, admin 
 			}
 		}
 	}
-	if cfg.TargetWebDAV {
+	if slices.Contains(targets, "webdav") {
 		if strings.TrimSpace(cfg.WebDAVURL) == "" {
 			errs = append(errs, "webdav: URL not configured")
 		} else if s.notificationClient == nil && notify.ValidatePublicURL(cfg.WebDAVURL, "WebDAV") != nil {
@@ -283,10 +302,11 @@ func (s *Server) executeScheduledBackup(ctx context.Context, manual bool, admin 
 		if len(delivered) > 0 {
 			msg = "delivered to " + strings.Join(delivered, ", ") + "; " + msg
 		}
-		s.recordBackupRunStatus(epoch, "failed", msg)
+		pending := slices.DeleteFunc(targets, func(t string) bool { return slices.Contains(delivered, t) })
+		s.recordBackupRunStatus(epoch, cfg, retry, pending, msg)
 		return nil, errors.New(msg)
 	}
-	s.recordBackupRunStatus(epoch, "ok", "")
+	s.recordBackupRunStatus(epoch, cfg, retry, nil, "")
 	return map[string]any{
 		"status":    "ok",
 		"filename":  filename,
@@ -341,7 +361,7 @@ func (s *Server) pruneLocalBackups(dir string, keep int) {
 	}
 	var files []item
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+		if !e.Type().IsRegular() || !backupSnapshotName.MatchString(e.Name()) {
 			continue
 		}
 		if info, err := e.Info(); err == nil {
@@ -357,7 +377,7 @@ func (s *Server) pruneLocalBackups(dir string, keep int) {
 	}
 }
 
-func (s *Server) recordBackupRunStatus(epoch uint64, status, errMsg string) {
+func (s *Server) recordBackupRunStatus(epoch uint64, cfg model.BackupScheduleConfig, retry bool, pending []string, errMsg string) {
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
 	if s.restoreEpoch.Load() != epoch {
@@ -367,9 +387,24 @@ func (s *Server) recordBackupRunStatus(epoch uint64, status, errMsg string) {
 	if err != nil {
 		return
 	}
-	m.BackupSchedule.LastRunAt = time.Now().Unix()
-	m.BackupSchedule.LastStatus = status
-	m.BackupSchedule.LastError = errMsg
+	if m.BackupSchedule != cfg {
+		return
+	}
+	run := &m.BackupSchedule.BackupRunState
+	run.LastRunAt = time.Now().Unix()
+	if !retry {
+		run.LastFullAttemptAt = run.LastRunAt
+	}
+	run.LastError = errMsg
+	run.RetryTargets = strings.Join(pending, ",")
+	if errMsg != "" {
+		run.LastStatus = "failed"
+		run.NextRetryAt = run.LastRunAt + int64(15*time.Minute/time.Second)
+	} else {
+		run.LastStatus = "ok"
+		run.LastSuccessAt = run.LastRunAt
+		run.NextRetryAt = 0
+	}
 	if err := s.store.SetManyWithProbeChanges(m, nil); err != nil {
 		log.Printf("update backup run status: %v", err)
 		return

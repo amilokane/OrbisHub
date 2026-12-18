@@ -1,9 +1,13 @@
 package hub
 
 import (
+	"context"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/orbishub/orbishub/internal/updater"
 )
 
 func TestSystemUpdateGuard(t *testing.T) {
@@ -56,5 +60,23 @@ func TestUpdateOptionalBody(t *testing.T) {
 		if optionalBody(w, r, new(struct{})) != tc.valid || (!tc.valid && w.Code != 400) {
 			t.Errorf("body length %d, status %d", len(tc.raw), w.Code)
 		}
+	}
+}
+
+func TestFleetResolvesLatestBeforeVersionComparison(t *testing.T) {
+	calls := 0
+	fetch := func(context.Context, *http.Client, string, bool) (updater.ReleaseInfo, error) {
+		calls++
+		return updater.ReleaseInfo{TagName: "v1.5.1"}, nil
+	}
+	for _, version := range []string{"", "latest", " latest "} {
+		target, err := resolveAgentRelease(t.Context(), version, "", fetch)
+		if err != nil || target != "v1.5.1" || updater.CompareVersions("1.4.9", target) >= 0 || updater.CompareVersions("1.5.1", target) != 0 || updater.CompareVersions("1.6.0", target) <= 0 {
+			t.Fatalf("target for %q: %q %v", version, target, err)
+		}
+	}
+	target, err := resolveAgentRelease(t.Context(), "v1.5.0", "", fetch)
+	if err != nil || target != "v1.5.0" || calls != 3 {
+		t.Fatalf("fixed version: %s, %v, calls=%d", target, err, calls)
 	}
 }

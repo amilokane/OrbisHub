@@ -80,6 +80,13 @@ const viewKey = "orbishub.users.view";
 const PAGE_SIZE = 25;
 type Sort = (typeof sorts)[number];
 
+type BatchResult = {
+  succeeded: number[];
+  failed: number[];
+  skipped?: number[];
+  skip_reasons?: Record<number, "permanent" | "unlimited_traffic">;
+};
+
 function compareUsers(a: User, b: User, sort: Sort) {
   let difference = 0;
   if (sort === "usage") difference = b.traffic_used - a.traffic_used;
@@ -194,6 +201,18 @@ export default function UsersPage() {
     },
     onError: (error) => toast.error(error.message),
   });
+  function skipMessage({ skipped = [], skip_reasons }: BatchResult) {
+    // A batch applies one action, so skipped accounts share the same reason.
+    const reason = skip_reasons?.[skipped[0]];
+    return t(
+      reason === "permanent"
+        ? "usersUI.batch.skippedPermanent"
+        : reason === "unlimited_traffic"
+          ? "usersUI.batch.skippedUnlimited"
+          : "usersUI.batch.skipped",
+      { count: skipped.length },
+    );
+  }
   const quick = useMutation({
     mutationFn: async ({
       user,
@@ -203,11 +222,11 @@ export default function UsersPage() {
         change === "capacity"
           ? { action: "add_traffic", delta_bytes: 100 * 1024 ** 3 }
           : { action: "renew", term: change };
-      const result = await api<{ succeeded: number[]; failed: number[] }>(
-        "users/batch",
-        "POST",
-        { ids: [user.id], ...operation },
-      );
+      const result = await api<BatchResult>("users/batch", "POST", {
+        ids: [user.id],
+        ...operation,
+      });
+      if (result.skipped?.length) throw new Error(skipMessage(result));
       if (!result.succeeded.includes(user.id)) throw new Error(t("failed"));
     },
     onSuccess: async (_, { user, change }) => {
@@ -237,21 +256,19 @@ export default function UsersPage() {
         }),
         ...(change.type === "policy" && { policy: change.policy }),
       };
-      return api<{ succeeded: number[]; failed: number[] }>(
-        "users/batch",
-        "POST",
-        payload,
-      );
+      return api<BatchResult>("users/batch", "POST", payload);
     },
-    onSuccess: async ({ succeeded, failed }) => {
+    onSuccess: async (result) => {
+      const { succeeded, failed, skipped = [] } = result;
       setSelected(new Set(failed));
       await invalidateUserData();
       const message = t("usersUI.batch.summary", {
         success: succeeded.length,
         failed: failed.length,
       });
+      if (skipped.length) toast.info(skipMessage(result));
       if (failed.length) toast.error(message);
-      else toast.success(message);
+      else if (succeeded.length) toast.success(message);
     },
     onError: (error) => toast.error(error.message),
   });

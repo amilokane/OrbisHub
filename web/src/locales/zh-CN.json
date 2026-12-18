@@ -138,6 +138,9 @@
       "policy": "批量修改策略",
       "policyHint": "此策略将替换所选 {{count}} 名用户的现有访问规则。",
       "confirmReset": "将所选 {{count}} 名用户的当前流量用量归零？",
+      "skipped": "已跳过 {{count}} 位用户。",
+      "skippedUnlimited": "已跳过 {{count}} 位不限流量的用户。",
+      "skippedPermanent": "已跳过 {{count}} 位永久有效的用户。",
       "summary": "操作完成，成功 {{success}} 人，失败 {{failed}} 人。",
       "hidden": "其中 {{count}} 人不在当前筛选视图中",
       "delete": "批量删除",
@@ -167,7 +170,7 @@
       "categories": {
         "all": "全部类型",
         "admin": "管理变更",
-        "sub": "订阅拉取",
+        "sub": "订阅活动",
         "system": "系统事件"
       },
       "ranges": {
@@ -189,6 +192,7 @@
         "reset_credentials": "重置连接凭据",
         "policy": "修改访问策略",
         "delete": "删除用户",
+        "self_reset_token": "自助重置订阅令牌",
         "pull": "拉取订阅",
         "monthly_reset": "月度自动重置",
         "quota_warn": "流量配额预警",
@@ -637,6 +641,8 @@
       "enable": "启用定时备份",
       "runNow": "立即备份",
       "runSuccess": "备份完成：{{file}}（已投递：{{targets}}）",
+      "lastSuccess": "上次成功 {{time}}",
+      "nextRetry": "{{time}} 起重试失败的目标",
       "lastRun": "上次备份：{{time}}",
       "statusOk": "成功",
       "statusFailed": "失败",
@@ -840,6 +846,7 @@
   "network": "实时吞吐",
   "expiry": "即将到期证书",
   "fleet": {
+    "incomplete": "{{failed}} 台失败，{{partial}} 台仅部分完成",
     "button": "机群运维",
     "title": "机群批量运维",
     "desc": "对多台主机并发执行 Agent 滚动升级、内核升级、配置同步、内核重启或入站套装一键部署。",
@@ -878,7 +885,8 @@
     "syncPending": "同步中",
     "syncOK": "同步成功",
     "syncRetry": "将在 {{time}} 重试",
-    "logStats": "待发 {{queued}} · 丢弃 {{dropped}}",
+    "logStats": "待发 {{queued}} · 队列溢出 {{dropped}}",
+    "deliveryErrors": " · 投递错误 {{count}}",
     "logsUnavailable": "访问日志队列数据不可用",
     "syncOffline": "节点离线，等待重连",
 
@@ -935,6 +943,7 @@
       "partialSaveError": "部分配置已保存，以下保存失败：{{detail}}"
     },
     "kernel": {
+      "logsTruncated": "日志超出消息大小限制，仅显示最近 {{count}} 行",
       "install": "安装",
       "sync": "同步",
       "restart": "重启",
@@ -1550,6 +1559,7 @@
     }
   },
   "dashboard": {
+    "probeSummary": "测速成功 {{count}} 台，失败 {{failed}} 台，跳过 {{skipped}} 台",
     "range": "流量时间窗",
     "rate": "实时吞吐",
     "activeUsers": "活跃用户",
@@ -2098,6 +2108,7 @@
     "sessionsRevoked": "已注销所有其他设备会话"
   },
   "auditLogs": {
+    "exportCount": "已导出 {{count}} 条记录",
     "title": "管理操作审计日志",
     "desc": "记录近期管理员登录、安全事件与关键配置变更（默认保留 90 天）。",
     "metricLoaded": "已加载记录",
@@ -2207,6 +2218,7 @@
     "secretKeepHint": "留空则保留已保存的凭据"
   },
   "blueprints": {
+    "partial": "已创建 {{count}} 个入站。已跳过 {{reasons}}",
     "button": "入站套装",
     "title": "一键部署入站套装",
     "desc": "自动避让已占端口、生成 Reality/SS2022 密钥并可选自动优选 SNI，一键完成新主机标准化入站初始化。",

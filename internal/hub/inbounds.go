@@ -298,6 +298,7 @@ func (s *Server) inbounds(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var pendingPorts []int
 	if v.Enabled && old.ID != 0 && !old.Enabled {
 		pending, err := s.store.EntryPortForwards(v.ID)
 		if err != nil {
@@ -311,6 +312,7 @@ func (s *Server) inbounds(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			reserved[relay.ListenPort] = true
+			pendingPorts = append(pendingPorts, relay.ListenPort)
 			if _, err := s.validateRelay(relay); err != nil {
 				fail(w, 409, err.Error())
 				return
@@ -325,6 +327,14 @@ func (s *Server) inbounds(w http.ResponseWriter, r *http.Request) {
 		}
 		if ports[v.Port] {
 			fail(w, 409, "listen port conflicts with an enabled port_forward relay")
+			return
+		}
+		for _, port := range pendingPorts {
+			ports[port] = true
+		}
+		proposed := slices.DeleteFunc(slices.Clone(rows), func(in model.Inbound) bool { return in.ID == v.ID })
+		if _, err := checkedPortHops(append(proposed, v), ports); err != nil {
+			fail(w, http.StatusConflict, err.Error())
 			return
 		}
 	}
@@ -512,10 +522,14 @@ func (s *Server) renderDesired(id int64, t string, inputs *nodeRenderInputs) (v 
 	return v, nil
 }
 func (s *Server) SyncNodeKernelConfig(ctx context.Context, id int64, t string) (string, error) {
+	return s.syncPeerKernel(ctx, id, t, s.WS.currentPeer(id))
+}
+
+func (s *Server) syncPeerKernel(ctx context.Context, id int64, t string, session *peer) (string, error) {
 	lock := &s.syncLocks[uint64(id)%32]
 	lock.Lock()
 	defer lock.Unlock()
-	return s.syncKernelLocked(ctx, id, t, s.WS.currentPeer(id), false, &nodeRenderInputs{})
+	return s.syncKernelLocked(ctx, id, t, session, false, &nodeRenderInputs{})
 }
 
 // Callers hold the node's sync lock across all renders sharing inputs.
@@ -704,7 +718,7 @@ func (s *Server) kernelAction(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	case "sync":
-		hash, e := s.SyncNodeKernelConfig(ctx, id, t)
+		hash, e := s.syncPeerKernel(ctx, id, t, session)
 		if e != nil {
 			fail(w, 502, e.Error())
 			return
@@ -754,8 +768,8 @@ func (s *Server) kernelAction(w http.ResponseWriter, r *http.Request) {
 	if cmd == p.InstallKernel && env.Type == p.CommandAck {
 		s.gate.Lock()
 		defer s.gate.Unlock()
-		if s.restoreEpoch.Load() != epoch {
-			fail(w, http.StatusConflict, "database restored during kernel install")
+		if s.restoreEpoch.Load() != epoch || s.WS.currentPeer(id) != session {
+			fail(w, http.StatusConflict, "node session changed during kernel install")
 			return
 		}
 		var ack p.InstallAckPayload
@@ -767,7 +781,7 @@ func (s *Server) kernelAction(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if ack.OK {
-				s.goBackground(func() { s.backgroundSync(id, t) })
+				s.goBackground(func() { s.syncNodeKinds(id, session, map[string]bool{t: true}, false) })
 			}
 		}
 	}
@@ -781,7 +795,7 @@ func (s *Server) kernelAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if cmd == p.FetchLogs {
-		reply(w, 200, map[string]any{"lines": ack.Lines})
+		reply(w, 200, map[string]any{"lines": ack.Lines, "truncated": ack.Truncated})
 		return
 	}
 	reply(w, 200, ok)

@@ -15,6 +15,7 @@ import (
 	"github.com/orbishub/orbishub/internal/config"
 	"github.com/orbishub/orbishub/internal/db"
 	"github.com/orbishub/orbishub/internal/model"
+	"github.com/orbishub/orbishub/internal/notify"
 	p "github.com/orbishub/orbishub/internal/protocol"
 )
 
@@ -261,4 +262,22 @@ func TestScheduledAndLatencyAlerts(t *testing.T) {
 	if err != nil || len(logs) != 0 {
 		t.Fatal(logs, err)
 	}
+}
+
+func (s *Server) notifyEvent(eventType, targetKey, title, message string, cooldown time.Duration) <-chan bool {
+	return s.notifyRendered(eventType, targetKey, func(settings model.SystemSettings, now time.Time) notify.Message {
+		return notify.BuildGeneric(eventType, title, message, settings.HubPublicURL, now)
+	}, cooldown)
+}
+
+func (s *Server) SetNotificationClient(c *http.Client) {
+	s.notificationClient = c
+}
+
+func (s *Server) SetExternalSubClient(c *http.Client) {
+	s.externalSubClient = c
+}
+
+func (s *Server) SetDDNSClient(c *http.Client) {
+	s.ddnsClient = c
 }

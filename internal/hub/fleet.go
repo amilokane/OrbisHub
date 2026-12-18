@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -16,7 +17,6 @@ import (
 	"github.com/orbishub/orbishub/internal/model"
 	p "github.com/orbishub/orbishub/internal/protocol"
 	"github.com/orbishub/orbishub/internal/updater"
-	"github.com/orbishub/orbishub/internal/version"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -66,6 +66,25 @@ func (s *Server) selectFleetNodes(ids []int64) ([]model.Node, error) {
 	return out, nil
 }
 
+var agentReleaseTag = regexp.MustCompile("^v?[0-9]+[.][0-9]+[.][0-9]+([-+][0-9A-Za-z.+-]+)?$")
+
+func resolveAgentRelease(ctx context.Context, version, proxy string, fetch func(context.Context, *http.Client, string, bool) (updater.ReleaseInfo, error)) (string, error) {
+	target := strings.TrimSpace(version)
+	if target != "" && !strings.EqualFold(target, "latest") {
+		return target, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	release, err := fetch(ctx, nil, proxy, false)
+	if err != nil {
+		return "", err
+	}
+	if !agentReleaseTag.MatchString(release.TagName) {
+		return "", fmt.Errorf("invalid release tag %q", release.TagName)
+	}
+	return release.TagName, nil
+}
+
 func (s *Server) fleetUpgradeAgents(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		NodeIDs []int64 `json:"node_ids"`
@@ -85,17 +104,17 @@ func (s *Server) fleetUpgradeAgents(w http.ResponseWriter, r *http.Request) {
 		result(w, nil, err)
 		return
 	}
-	target := strings.TrimSpace(in.Version)
-	compareTarget := strings.TrimPrefix(target, "v")
-	if target == "" {
-		target = "latest"
-		compareTarget = version.Version
-		if rel, err := updater.FetchLatestRelease(r.Context(), nil, settings.GitHubProxy, false); err == nil {
-			if latest := strings.TrimPrefix(rel.TagName, "v"); latest != "" && updater.CompareVersions(compareTarget, latest) < 0 {
-				compareTarget = latest
-			}
-		}
+	epoch := r.Context().Value(restoreEpochKey{}).(uint64)
+	target, err := resolveAgentRelease(r.Context(), in.Version, settings.GitHubProxy, updater.FetchLatestRelease)
+	if err != nil {
+		fail(w, http.StatusBadGateway, "resolve latest Agent release: "+err.Error())
+		return
 	}
+	if !agentReleaseTag.MatchString(target) {
+		fail(w, http.StatusBadRequest, "expected an Agent release version")
+		return
+	}
+	compareTarget := strings.TrimPrefix(target, "v")
 
 	results := make([]fleetOpResult, len(nodes))
 	var wg errgroup.Group
@@ -104,8 +123,9 @@ func (s *Server) fleetUpgradeAgents(w http.ResponseWriter, r *http.Request) {
 		idx, node := i, n
 		wg.Go(func() error {
 			res := fleetOpResult{NodeID: node.ID, NodeName: node.Name}
+			session := s.WS.currentPeer(node.ID)
 			online, sup := s.WS.agentUpgradeCapabilities(node.ID)
-			if !online {
+			if !online || session == nil || session.epoch != epoch {
 				res.Status = "skipped"
 				res.Message = "node is offline"
 				results[idx] = res
@@ -117,7 +137,7 @@ func (s *Server) fleetUpgradeAgents(w http.ResponseWriter, r *http.Request) {
 				results[idx] = res
 				return nil
 			}
-			if !in.Force && node.AgentVersion != "" && compareTarget != "" && updater.CompareVersions(node.AgentVersion, compareTarget) >= 0 {
+			if !in.Force && node.AgentVersion != "" && updater.CompareVersions(node.AgentVersion, compareTarget) >= 0 {
 				res.Status = "skipped"
 				res.Message = "already up to date (" + node.AgentVersion + ")"
 				results[idx] = res
@@ -125,7 +145,7 @@ func (s *Server) fleetUpgradeAgents(w http.ResponseWriter, r *http.Request) {
 			}
 			cmdCtx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 			defer cancel()
-			ack, err := s.WS.SendCommand(cmdCtx, node.ID, p.UpgradeAgent, p.UpgradeAgentPayload{
+			ack, err := s.WS.sendToPeer(cmdCtx, session, p.UpgradeAgent, p.UpgradeAgentPayload{
 				Version:     target,
 				GitHubProxy: settings.GitHubProxy,
 			})
@@ -136,7 +156,7 @@ func (s *Server) fleetUpgradeAgents(w http.ResponseWriter, r *http.Request) {
 				return nil
 			}
 			var ackPayload p.CommandAckPayload
-			if json.Unmarshal(ack.Payload, &ackPayload) != nil || !ackPayload.OK {
+			if ack.Type != p.CommandAck || json.Unmarshal(ack.Payload, &ackPayload) != nil || !ackPayload.OK {
 				res.Status = "failed"
 				res.Message = ackPayload.Error
 				if res.Message == "" {
@@ -197,7 +217,7 @@ func (s *Server) fleetUpgradeKernels(w http.ResponseWriter, r *http.Request) {
 		wg.Go(func() error {
 			res := fleetOpResult{NodeID: node.ID, NodeName: node.Name, Kernel: in.KernelType}
 			session := s.WS.currentPeer(node.ID)
-			if session == nil {
+			if session == nil || session.epoch != epoch {
 				res.Status = "skipped"
 				res.Message = "node is offline"
 				results[idx] = res
@@ -226,19 +246,28 @@ func (s *Server) fleetUpgradeKernels(w http.ResponseWriter, r *http.Request) {
 				return nil
 			}
 			s.gate.Lock()
-			if s.restoreEpoch.Load() == epoch {
-				k := ack.Runtime
-				_ = s.store.UpsertKernel(node.ID, model.NodeKernel{
-					KernelType: in.KernelType,
-					Installed:  k.Installed,
-					Version:    k.Version,
-					Running:    k.Running,
-					ConfigHash: k.ConfigHash,
-					Status:     k.Status,
-					LastError:  ack.Error,
-				})
+			if s.restoreEpoch.Load() != epoch || s.WS.currentPeer(node.ID) != session {
+				s.gate.Unlock()
+				res.Status, res.Message = "skipped", "node session changed during installation"
+				results[idx] = res
+				return nil
 			}
+			k := ack.Runtime
+			err = s.store.UpsertKernel(node.ID, model.NodeKernel{
+				KernelType: in.KernelType,
+				Installed:  k.Installed,
+				Version:    k.Version,
+				Running:    k.Running,
+				ConfigHash: k.ConfigHash,
+				Status:     k.Status,
+				LastError:  ack.Error,
+			})
 			s.gate.Unlock()
+			if err != nil {
+				res.Status, res.Message = "failed", err.Error()
+				results[idx] = res
+				return nil
+			}
 			if !ack.OK {
 				res.Status = "failed"
 				res.Message = ack.Error
@@ -246,7 +275,7 @@ func (s *Server) fleetUpgradeKernels(w http.ResponseWriter, r *http.Request) {
 				return nil
 			}
 			nodeID, kt := node.ID, in.KernelType
-			s.goBackground(func() { s.backgroundSync(nodeID, kt) })
+			s.goBackground(func() { s.syncNodeKinds(nodeID, session, map[string]bool{kt: true}, false) })
 			res.Status = "ok"
 			res.Version = ack.Runtime.Version
 			res.Message = "installed"
@@ -306,13 +335,17 @@ func (s *Server) fleetKernelBatchOp(w http.ResponseWriter, r *http.Request, op s
 		result(w, nil, err)
 		return
 	}
+	epoch := r.Context().Value(restoreEpochKey{}).(uint64)
 	var inboundsByNode map[int64][]model.Inbound
 	if in.KernelType == "" {
-		if allIns, err := s.store.ListAllInbounds(); err == nil {
-			inboundsByNode = make(map[int64][]model.Inbound, len(nodes))
-			for _, ins := range allIns {
-				inboundsByNode[ins.NodeID] = append(inboundsByNode[ins.NodeID], ins)
-			}
+		allIns, err := s.store.ListAllInbounds()
+		if err != nil {
+			result(w, nil, err)
+			return
+		}
+		inboundsByNode = make(map[int64][]model.Inbound, len(nodes))
+		for _, ins := range allIns {
+			inboundsByNode[ins.NodeID] = append(inboundsByNode[ins.NodeID], ins)
 		}
 	}
 	var mu sync.Mutex
@@ -325,14 +358,15 @@ func (s *Server) fleetKernelBatchOp(w http.ResponseWriter, r *http.Request, op s
 			kt := kind
 			wg.Go(func() error {
 				res := fleetOpResult{NodeID: node.ID, NodeName: node.Name, Kernel: kt}
-				if !s.WS.online(node.ID) {
+				session := s.WS.currentPeer(node.ID)
+				if session == nil || session.epoch != epoch || !s.WS.online(node.ID) {
 					res.Status = "skipped"
 					res.Message = "node is offline"
 				} else {
 					cmdCtx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 					defer cancel()
 					if op == "sync" {
-						if hash, err := s.SyncNodeKernelConfig(cmdCtx, node.ID, kt); err != nil {
+						if hash, err := s.syncPeerKernel(cmdCtx, node.ID, kt, session); err != nil {
 							res.Status = "failed"
 							res.Message = err.Error()
 						} else {
@@ -340,7 +374,7 @@ func (s *Server) fleetKernelBatchOp(w http.ResponseWriter, r *http.Request, op s
 							res.Message = hash
 						}
 					} else {
-						env, err := s.WS.SendCommand(cmdCtx, node.ID, p.RestartKernel, p.RestartKernelPayload{KernelType: kt})
+						env, err := s.WS.sendToPeer(cmdCtx, session, p.RestartKernel, p.RestartKernelPayload{KernelType: kt})
 						var ack p.CommandAckPayload
 						if err != nil {
 							res.Status = "failed"

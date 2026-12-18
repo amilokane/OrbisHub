@@ -41,6 +41,35 @@ func (r *ring) tail(n int) []string {
 	return a
 }
 
+// Count JSON escaping as well as the wire envelope and WriteJSON newline.
+func logReply(id string, lines []string) (p.Envelope, error) {
+	reply := p.LogsAckPayload{CommandAckPayload: p.CommandAckPayload{OK: true}, Truncated: true, Lines: []string{}}
+	empty, err := p.NewEnvelope(p.LogsAck, id, reply)
+	if err != nil {
+		return p.Envelope{}, err
+	}
+	header, err := json.Marshal(empty)
+	if err != nil {
+		return p.Envelope{}, err
+	}
+	remaining := p.MaxAgentMessageBytes - len(header) - 1
+	first := len(lines)
+	for first > 0 {
+		encoded, err := json.Marshal(lines[first-1])
+		if err != nil {
+			return p.Envelope{}, err
+		}
+		if len(encoded)+1 > remaining {
+			break
+		}
+		remaining -= len(encoded) + 1
+		first--
+	}
+	reply.Truncated = first > 0
+	reply.Lines = lines[first:]
+	return p.NewEnvelope(p.LogsAck, id, reply)
+}
+
 type lineWriter struct {
 	r       *ring
 	onLine  func(string)
@@ -86,8 +115,9 @@ type managed struct {
 	state     p.KernelRuntimeInfo
 }
 type MultiKernelSupervisor struct {
-	kernels map[string]*managed
-	Observe time.Duration
+	clearPortHops func(context.Context) error
+	kernels       map[string]*managed
+	Observe       time.Duration
 }
 
 func NewMultiKernelSupervisor(root string, custom ...map[string]KernelDriver) *MultiKernelSupervisor {
@@ -95,7 +125,7 @@ func NewMultiKernelSupervisor(root string, custom ...map[string]KernelDriver) *M
 	if len(custom) > 0 {
 		set = custom[0]
 	}
-	s := &MultiKernelSupervisor{map[string]*managed{}, 800 * time.Millisecond}
+	s := &MultiKernelSupervisor{kernels: map[string]*managed{}, Observe: 800 * time.Millisecond, clearPortHops: clearHostPortHops}
 	for t, d := range set {
 		dir, _ := filepath.Abs(filepath.Join(root, "kernels", t))
 		k := &managed{kind: t, driver: d, dir: dir, bin: filepath.Join(dir, "bin", d.BinaryName())}
@@ -223,6 +253,7 @@ func (k *managed) stop() {
 	}
 	k.failures = 0
 	if k.proc != nil {
+		k.collector.sampleBeforeStop()
 		stopProcess(k.proc.cmd.Process, k.proc.done)
 		k.proc = nil
 	}
@@ -254,7 +285,6 @@ func (c *TrafficCollector) sampleBeforeStop() {
 func (s *MultiKernelSupervisor) Close() {
 	for _, k := range s.kernels {
 		k.mu.Lock()
-		k.collector.sampleBeforeStop()
 		k.stop()
 		k.mu.Unlock()
 	}
@@ -467,6 +497,9 @@ func (s *MultiKernelSupervisor) Handle(ctx context.Context, env p.Envelope) (p.E
 			k.mu.Unlock()
 			k.opMu.Unlock()
 		}
+		if s.clearPortHops != nil {
+			err = errors.Join(err, s.clearPortHops(ctx))
+		}
 		if err != nil {
 			return p.Envelope{}, err
 		}
@@ -512,8 +545,7 @@ func (s *MultiKernelSupervisor) Handle(ctx context.Context, env p.Envelope) (p.E
 		if err = json.Unmarshal(env.Payload, &v); err != nil {
 			return p.Envelope{}, err
 		}
-		ack.OK = true
-		return p.NewEnvelope(p.LogsAck, env.RequestID, p.LogsAckPayload{CommandAckPayload: ack, Lines: k.logs.tail(v.Lines)})
+		return logReply(env.RequestID, k.logs.tail(v.Lines))
 	case p.RestartKernel:
 		k.opMu.Lock()
 		k.mu.Lock()

@@ -21,9 +21,17 @@ type BackupScheduleConfig struct {
 	WebDAVUsername           string `json:"webdav_username,omitempty"`
 	WebDAVPassword           string `json:"webdav_password,omitempty"`
 	WebDAVPasswordConfigured bool   `json:"webdav_password_configured,omitempty"`
-	LastRunAt                int64  `json:"last_run_at,omitempty"`
-	LastStatus               string `json:"last_status,omitempty"`
-	LastError                string `json:"last_error,omitempty"`
+	BackupRunState
+}
+
+type BackupRunState struct {
+	LastSuccessAt     int64  `json:"last_success_at,omitempty"`
+	LastFullAttemptAt int64  `json:"last_full_attempt_at,omitempty"`
+	NextRetryAt       int64  `json:"next_retry_at,omitempty"`
+	RetryTargets      string `json:"retry_targets,omitempty"`
+	LastRunAt         int64  `json:"last_run_at,omitempty"`
+	LastStatus        string `json:"last_status,omitempty"`
+	LastError         string `json:"last_error,omitempty"`
 }
 
 func DefaultBackupScheduleConfig() BackupScheduleConfig {

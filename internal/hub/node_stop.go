@@ -104,6 +104,9 @@ func (s *Server) stopDataPlane(ctx context.Context, q *peer, modern bool, instal
 		}
 		var ack p.CommandAckPayload
 		if env.Type != p.CommandAck || json.Unmarshal(env.Payload, &ack) != nil || !ack.OK {
+			if ack.Error != "" {
+				return errors.New(ack.Error)
+			}
 			return errors.New("Agent did not confirm stopping kernels")
 		}
 		return nil

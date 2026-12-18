@@ -1,7 +1,7 @@
 package model
 
 // UserActivityLog represents an entry in a user's unified activity timeline:
-// admin mutations ("admin"), subscription pulls ("sub"), or system events ("system").
+// admin mutations ("admin"), subscription activity ("sub"), or system events ("system").
 type UserActivityLog struct {
 	UID           string `json:"uid"`
 	ID            int64  `json:"id"`

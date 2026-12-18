@@ -50,7 +50,7 @@ function localDate(seconds: number) {
     .toISOString()
     .slice(0, 10);
 }
-export function Choices<T extends string | number>({
+function Choices<T extends string | number>({
   title,
   options,
   values,

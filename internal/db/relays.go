@@ -404,6 +404,7 @@ func (s *Store) CertificateSourceDependents(certID int64) ([]model.Inbound, erro
 	rows.Close()
 
 	destNodes := map[int64]bool{}
+	entries := map[int64]bool{}
 	for _, r := range relays {
 		em, ok := meta[r.EntryInboundID]
 		if !ok || !em.enabled {
@@ -414,25 +415,26 @@ func (s *Store) CertificateSourceDependents(certID int64) ([]model.Inbound, erro
 			if !dok || !dm.enabled {
 				continue
 			}
+			if dm.certID == certID && (r.Mode == "server_detour" || r.Mode == "port_forward") {
+				entries[r.EntryInboundID] = true
+			}
 			if em.certID == certID || dm.certID == certID {
 				destNodes[dm.nodeID] = true
 			}
 		}
 	}
-	if len(destNodes) == 0 {
-		return []model.Inbound{}, nil
+	if len(destNodes) > 0 {
+		filtered, err := s.SourceFilteredInbounds()
+		if err != nil {
+			return nil, err
+		}
+		for _, in := range filtered {
+			if destNodes[in.NodeID] {
+				entries[in.ID] = true
+			}
+		}
 	}
-	nodeList := make([]int64, 0, len(destNodes))
-	for nid := range destNodes {
-		nodeList = append(nodeList, nid)
-	}
-	slices.Sort(nodeList)
-	args := make([]any, len(nodeList))
-	for i, nid := range nodeList {
-		args[i] = nid
-	}
-	marks := strings.TrimSuffix(strings.Repeat("?,", len(nodeList)), ",")
-	return s.listInbounds(`WHERE enabled AND node_id IN (`+sourceFilteredNodes+`) AND node_id IN (`+marks+`)`, args...)
+	return s.inboundsByIDSet(entries)
 }
 
 func (s *Store) DetoursUsingNodeExits(nodeID int64, kernelType string) ([]model.Relay, error) {

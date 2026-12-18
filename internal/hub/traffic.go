@@ -99,13 +99,15 @@ func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
 	}
 	where := ` WHERE 1=1`
 	var args []any
+	var windowStart, windowEnd int64
 	var prevWhere string
 	var prevArgs []any
 	if span != "all" {
 		now := time.Now().UTC().Truncate(time.Hour)
 		start := now.Add(-time.Duration(hours-1) * time.Hour)
 		where = ` WHERE t.bucket_hour BETWEEN ? AND ?`
-		args = append(args, start.Unix(), now.Unix())
+		windowStart, windowEnd = start.Unix(), now.Unix()
+		args = append(args, windowStart, windowEnd)
 		prevEnd := start.Add(-time.Hour)
 		prevStart := prevEnd.Add(-time.Duration(hours-1) * time.Hour)
 		prevWhere = ` WHERE t.bucket_hour BETWEEN ? AND ?`
@@ -127,6 +129,9 @@ func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	summary, e := s.trafficSummary(r.Context(), span, where, args, prevWhere, prevArgs)
+	if e == nil && span != "all" {
+		summary["window_start"], summary["window_end"] = windowStart, windowEnd
+	}
 	result(w, summary, e)
 }
 

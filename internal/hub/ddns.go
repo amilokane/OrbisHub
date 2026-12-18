@@ -18,10 +18,6 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
-func (s *Server) SetDDNSClient(c *http.Client) {
-	s.ddnsClient = c
-}
-
 func (s *Server) ddnsEndpoints() ddnsEndpoints {
 	if s.ddnsEndpointOverride != nil {
 		return *s.ddnsEndpointOverride
@@ -172,13 +168,6 @@ func (s *Server) nodeDDNS(w http.ResponseWriter, r *http.Request) {
 	if cfg.CertID != nil && *cfg.CertID <= 0 {
 		cfg.CertID = nil
 	}
-	if n.DDNS != nil {
-		cfg.LastIPv4 = n.DDNS.LastIPv4
-		cfg.LastIPv6 = n.DDNS.LastIPv6
-		cfg.LastCheckedAt = n.DDNS.LastCheckedAt
-		cfg.LastUpdatedAt = n.DDNS.LastUpdatedAt
-		cfg.LastError = n.DDNS.LastError
-	}
 
 	var secretPtr *string
 	var resolvedCreds map[string]string
@@ -196,6 +185,20 @@ func (s *Server) nodeDDNS(w http.ResponseWriter, r *http.Request) {
 		if cfg.CertID == nil {
 			secretPtr = &secretJSON
 		}
+	}
+	if n.DDNS != nil {
+		cfg.Revision = n.DDNS.Revision + 1
+	} else {
+		cfg.Revision = 1
+	}
+	if n.DDNS != nil && !ddnsSettingsChanged(cfg, *n.DDNS) && len(in.DNSConfig) == 0 {
+		cfg.VerifiedIPv4 = n.DDNS.VerifiedIPv4
+		cfg.VerifiedIPv6 = n.DDNS.VerifiedIPv6
+		cfg.LastIPv4 = n.DDNS.LastIPv4
+		cfg.LastIPv6 = n.DDNS.LastIPv6
+		cfg.LastCheckedAt = n.DDNS.LastCheckedAt
+		cfg.LastUpdatedAt = n.DDNS.LastUpdatedAt
+		cfg.LastError = n.DDNS.LastError
 	}
 	if err := validateDDNSConfig(cfg, resolvedCreds); err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
@@ -254,7 +257,7 @@ func ddnsSettingsChanged(cur, orig model.NodeDDNSConfig) bool {
 	if cur.Mode != orig.Mode || cur.IPFamily != orig.IPFamily || cur.RecordDomain != orig.RecordDomain || cur.DNSProvider != orig.DNSProvider {
 		return true
 	}
-	if orig.Enabled && !cur.Enabled {
+	if orig.Enabled != cur.Enabled {
 		return true
 	}
 	if (cur.CertID == nil) != (orig.CertID == nil) || (cur.CertID != nil && orig.CertID != nil && *cur.CertID != *orig.CertID) {
@@ -263,7 +266,7 @@ func ddnsSettingsChanged(cur, orig model.NodeDDNSConfig) bool {
 	return false
 }
 
-func (s *Server) persistDDNSOutcome(nodeID int64, epoch uint64, orig model.NodeDDNSConfig, desiredHost, lastV4, lastV6 string, lastCheckedAt, lastUpdatedAt int64, lastError string) (updated model.Node, hostUpdated bool, deps []model.Inbound, applied bool, err error) {
+func (s *Server) persistDDNSOutcome(nodeID int64, epoch uint64, orig model.NodeDDNSConfig, desiredHost string, outcome model.NodeDDNSConfig) (updated model.Node, hostUpdated bool, deps []model.Inbound, applied bool, err error) {
 	s.gate.Lock()
 	defer s.gate.Unlock()
 	if s.restoreEpoch.Load() != epoch {
@@ -273,22 +276,18 @@ func (s *Server) persistDDNSOutcome(nodeID int64, epoch uint64, orig model.NodeD
 	if err != nil {
 		return model.Node{}, false, nil, false, err
 	}
-	if cur.DDNS == nil || ddnsSettingsChanged(*cur.DDNS, orig) {
+	if cur.DDNS == nil || ddnsSettingsChanged(*cur.DDNS, orig) || cur.DDNS.Revision != orig.Revision || cur.DDNS.LastCheckedAt != orig.LastCheckedAt {
 		return cur, false, nil, false, nil
 	}
 	next := *cur.DDNS
-	next.LastIPv4 = lastV4
-	next.LastIPv6 = lastV6
-	next.LastCheckedAt = lastCheckedAt
-	next.LastUpdatedAt = lastUpdatedAt
-	next.LastError = lastError
-	if desiredHost != "" && desiredHost != cur.Host {
-		if err := s.store.UpdateNodeHost(nodeID, desiredHost); err != nil {
-			next.LastError = err.Error()
-			_ = s.store.SetNodeDDNS(nodeID, &next, nil)
-			return cur, false, nil, false, err
-		}
-		hostUpdated = true
+	next.LastIPv4, next.LastIPv6 = outcome.LastIPv4, outcome.LastIPv6
+	next.VerifiedIPv4, next.VerifiedIPv6 = outcome.VerifiedIPv4, outcome.VerifiedIPv6
+	next.LastCheckedAt, next.LastUpdatedAt, next.LastError = outcome.LastCheckedAt, outcome.LastUpdatedAt, outcome.LastError
+	hostUpdated = desiredHost != "" && desiredHost != cur.Host
+	if err := s.store.SaveDDNSOutcome(nodeID, &next, desiredHost); err != nil {
+		return cur, false, nil, false, err
+	}
+	if hostUpdated {
 		deps, _ = s.store.SourceDependents(nodeID, 0)
 		if detourEntries, derr := s.store.DetourEntriesForNode(nodeID); derr == nil {
 			deps = append(deps, detourEntries...)
@@ -298,9 +297,6 @@ func (s *Server) persistDDNSOutcome(nodeID int64, epoch uint64, orig model.NodeD
 				deps = append(deps, filtered...)
 			}
 		}
-	}
-	if err := s.store.SetNodeDDNS(nodeID, &next, nil); err != nil {
-		return cur, hostUpdated, deps, false, err
 	}
 	updated, err = s.store.GetNode(nodeID)
 	return updated, hostUpdated, deps, true, err
@@ -348,7 +344,7 @@ func (s *Server) syncNodeDDNS(parent context.Context, nodeID int64, force bool) 
 	cfg.LastCheckedAt = nowUnix
 	if err != nil {
 		cfg.LastError = err.Error()
-		_, _, _, applied, _ := s.persistDDNSOutcome(nodeID, epoch, orig, "", cfg.LastIPv4, cfg.LastIPv6, cfg.LastCheckedAt, cfg.LastUpdatedAt, cfg.LastError)
+		_, _, _, applied, _ := s.persistDDNSOutcome(nodeID, epoch, orig, "", cfg)
 		if applied && !force {
 			s.notifyDDNSError(n, cfg.LastError)
 		}
@@ -357,7 +353,7 @@ func (s *Server) syncNodeDDNS(parent context.Context, nodeID int64, force bool) 
 	var resp p.DetectPublicIPAckPayload
 	if err := json.Unmarshal(ack.Payload, &resp); err != nil {
 		cfg.LastError = "invalid IP detect response"
-		_, _, _, applied, _ := s.persistDDNSOutcome(nodeID, epoch, orig, "", cfg.LastIPv4, cfg.LastIPv6, cfg.LastCheckedAt, cfg.LastUpdatedAt, cfg.LastError)
+		_, _, _, applied, _ := s.persistDDNSOutcome(nodeID, epoch, orig, "", cfg)
 		if applied && !force {
 			s.notifyDDNSError(n, cfg.LastError)
 		}
@@ -365,7 +361,7 @@ func (s *Server) syncNodeDDNS(parent context.Context, nodeID int64, force bool) 
 	}
 	if !resp.OK {
 		cfg.LastError = resp.Error
-		_, _, _, applied, _ := s.persistDDNSOutcome(nodeID, epoch, orig, "", cfg.LastIPv4, cfg.LastIPv6, cfg.LastCheckedAt, cfg.LastUpdatedAt, cfg.LastError)
+		_, _, _, applied, _ := s.persistDDNSOutcome(nodeID, epoch, orig, "", cfg)
 		if applied && !force {
 			s.notifyDDNSError(n, cfg.LastError)
 		}
@@ -382,11 +378,15 @@ func (s *Server) syncNodeDDNS(parent context.Context, nodeID int64, force bool) 
 	// 1) Update DNS records if configured; handle IPv4 and IPv6 independently so
 	// a partial dual-stack failure still preserves whichever family succeeded.
 	if cfg.Mode == "dns_record" || cfg.Mode == "both" {
-		if force || ipChanged {
+		// Older configurations have no verified address. Write each family once
+		// before trusting cached IPs, then retry only changed or failed records.
+		writeV4 := (cfg.IPFamily == "ipv4" || cfg.IPFamily == "dual") && resp.IPv4 != "" && (force || !cfg.VerifiedIPv4 || oldV4 != resp.IPv4)
+		writeV6 := (cfg.IPFamily == "ipv6" || cfg.IPFamily == "dual") && resp.IPv6 != "" && (force || !cfg.VerifiedIPv6 || oldV6 != resp.IPv6)
+		if writeV4 || writeV6 {
 			prov, creds, _, err := s.resolveDDNSCredentials(nodeID, &cfg, nil)
 			if err != nil {
 				cfg.LastError = err.Error()
-				_, _, _, applied, _ := s.persistDDNSOutcome(nodeID, epoch, orig, "", cfg.LastIPv4, cfg.LastIPv6, cfg.LastCheckedAt, cfg.LastUpdatedAt, cfg.LastError)
+				_, _, _, applied, _ := s.persistDDNSOutcome(nodeID, epoch, orig, "", cfg)
 				if applied && !force {
 					s.notifyDDNSError(n, err.Error())
 				}
@@ -396,19 +396,23 @@ func (s *Server) syncNodeDDNS(parent context.Context, nodeID int64, force bool) 
 				prov = cfg.DNSProvider
 			}
 			ep := s.ddnsEndpoints()
-			if (cfg.IPFamily == "ipv4" || cfg.IPFamily == "dual") && resp.IPv4 != "" {
+			if writeV4 {
 				if err := upsertDNSRecord(parent, s.ddnsClient, ep, prov, creds, cfg.RecordDomain, "A", resp.IPv4); err != nil {
 					v4Failed = true
+					cfg.VerifiedIPv4 = false
 					dnsErrs = append(dnsErrs, "A: "+err.Error())
 				} else {
+					cfg.VerifiedIPv4 = true
 					dnsUpdated = true
 				}
 			}
-			if (cfg.IPFamily == "ipv6" || cfg.IPFamily == "dual") && resp.IPv6 != "" {
+			if writeV6 {
 				if err := upsertDNSRecord(parent, s.ddnsClient, ep, prov, creds, cfg.RecordDomain, "AAAA", resp.IPv6); err != nil {
 					v6Failed = true
+					cfg.VerifiedIPv6 = false
 					dnsErrs = append(dnsErrs, "AAAA: "+err.Error())
 				} else {
+					cfg.VerifiedIPv6 = true
 					dnsUpdated = true
 				}
 			}
@@ -423,7 +427,7 @@ func (s *Server) syncNodeDDNS(parent context.Context, nodeID int64, force bool) 
 			desiredHost = resp.IPv6
 		}
 		if cfg.Mode == "both" {
-			if !dnsUpdated && len(dnsErrs) > 0 {
+			if !dnsUpdated && (len(dnsErrs) > 0 || (!cfg.VerifiedIPv4 && !cfg.VerifiedIPv6)) {
 				// Do not switch node.Host to a DNS record whose update completely failed.
 				desiredHost = ""
 			} else if cfg.RecordDomain != "" {
@@ -443,7 +447,7 @@ func (s *Server) syncNodeDDNS(parent context.Context, nodeID int64, force bool) 
 		if dnsUpdated || (desiredHost != "" && desiredHost != n.Host) {
 			cfg.LastUpdatedAt = nowUnix
 		}
-		updated, hostUpdated, deps, applied, persistErr := s.persistDDNSOutcome(nodeID, epoch, orig, desiredHost, cfg.LastIPv4, cfg.LastIPv6, cfg.LastCheckedAt, cfg.LastUpdatedAt, cfg.LastError)
+		updated, hostUpdated, deps, applied, persistErr := s.persistDDNSOutcome(nodeID, epoch, orig, desiredHost, cfg)
 		if len(deps) > 0 {
 			s.syncEntries(deps)
 		}
@@ -460,7 +464,7 @@ func (s *Server) syncNodeDDNS(parent context.Context, nodeID int64, force bool) 
 	if ipChanged || (desiredHost != "" && desiredHost != n.Host) || dnsUpdated {
 		cfg.LastUpdatedAt = nowUnix
 	}
-	updated, hostUpdated, deps, applied, err := s.persistDDNSOutcome(nodeID, epoch, orig, desiredHost, cfg.LastIPv4, cfg.LastIPv6, cfg.LastCheckedAt, cfg.LastUpdatedAt, cfg.LastError)
+	updated, hostUpdated, deps, applied, err := s.persistDDNSOutcome(nodeID, epoch, orig, desiredHost, cfg)
 	if len(deps) > 0 {
 		s.syncEntries(deps)
 	}

@@ -7,14 +7,13 @@ import {
   ScrollText,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import {
   type Node,
   type User,
   type UserAccessLogResponse,
-  type UserActivityLog,
   type UserActivityLogResponse,
   api,
   downloadUserLogs,
@@ -75,24 +74,8 @@ function ActivityLogsSection({
     useState<(typeof activityCategories)[number]>("");
   const [range, setRange] = useState<(typeof activityRanges)[number]>("7d");
   const [query, setQuery] = useState("");
-  const [extraState, setExtraState] = useState<{
-    key: string;
-    items: UserActivityLog[];
-    hasMore?: boolean;
-  }>({ key: "", items: [] });
-  const [loadingMore, setLoadingMore] = useState(false);
   const [exporting, setExporting] = useState<"csv" | "json" | null>(null);
   const debouncedQuery = useDebouncedValue(query, 250);
-  const loadSeqRef = useRef(0);
-
-  const filterKey = `${selectedUserId ?? 0}|${category}|${range}|${debouncedQuery}`;
-  const filterKeyRef = useRef(filterKey);
-  useEffect(() => {
-    filterKeyRef.current = filterKey;
-    loadSeqRef.current += 1;
-    setLoadingMore(false);
-  }, [filterKey]);
-
   const buildParams = (
     extra?: Record<string, string>,
     searchQuery = debouncedQuery,
@@ -108,7 +91,7 @@ function ActivityLogsSection({
     return p;
   };
 
-  const logs = useQuery({
+  const logs = useInfiniteQuery({
     queryKey: [
       "user-activity-logs",
       selectedUserId ?? 0,
@@ -116,76 +99,36 @@ function ActivityLogsSection({
       range,
       debouncedQuery,
     ],
-    queryFn: async () => {
-      const q = buildParams({ limit: String(PAGE_SIZE), offset: "0" });
+    initialPageParam: null as { uid: string; created_at: number } | null,
+    queryFn: ({ pageParam }) => {
+      const q = buildParams({ limit: String(PAGE_SIZE) });
+      if (pageParam) {
+        q.set("before_time", String(pageParam.created_at));
+        q.set("before_uid", pageParam.uid);
+      }
       return api<UserActivityLogResponse>(
         `users/logs/activity?${q.toString()}`,
       );
     },
+    getNextPageParam: (page) => (page.has_more ? page.items.at(-1) : undefined),
     staleTime: 10000,
   });
-
-  const extraItems = extraState.key === filterKey ? extraState.items : [];
-  const hasMore =
-    extraState.key === filterKey && extraState.hasMore !== undefined
-      ? extraState.hasMore
-      : (logs.data?.has_more ?? false);
-  const combined = useMemo(() => {
-    const head = logs.data?.items ?? [];
-    if (!extraItems.length) return head;
-    const seen = new Set(head.map((item) => item.uid));
-    return [...head, ...extraItems.filter((item) => !seen.has(item.uid))];
-  }, [logs.data?.items, extraItems]);
-  const total = logs.data?.total ?? combined.length;
-
-  async function loadMore() {
-    if (loadingMore || !hasMore) return;
-    const reqSeq = ++loadSeqRef.current;
-    const reqKey = filterKey;
-    setLoadingMore(true);
-    try {
-      const q = buildParams({
-        limit: String(PAGE_SIZE),
-        offset: String(combined.length),
-      });
-      const res = await api<UserActivityLogResponse>(
-        `users/logs/activity?${q.toString()}`,
-      );
-      if (loadSeqRef.current !== reqSeq || filterKeyRef.current !== reqKey) {
-        return;
-      }
-      setExtraState((prev) => {
-        const base = prev.key === reqKey ? prev.items : [];
-        const seen = new Set([
-          ...(logs.data?.items ?? []).map((item) => item.uid),
-          ...base.map((item) => item.uid),
-        ]);
-        return {
-          key: reqKey,
-          items: [...base, ...res.items.filter((item) => !seen.has(item.uid))],
-          hasMore: res.has_more,
-        };
-      });
-    } catch (error) {
-      if (loadSeqRef.current === reqSeq) {
-        toast.error((error as Error).message);
-      }
-    } finally {
-      if (loadSeqRef.current === reqSeq) {
-        setLoadingMore(false);
-      }
-    }
-  }
+  const combined = logs.data?.pages.flatMap((page) => page.items) ?? [];
+  const total = logs.data?.pages[0]?.total ?? combined.length;
 
   async function handleExport(format: "csv" | "json") {
     if (exporting) return;
     setExporting(format);
     try {
-      await downloadUserLogs(
+      const count = await downloadUserLogs(
         "activity",
-        buildParams({ format, limit: "1000" }, query),
+        buildParams({ format, all: "1" }, query),
       );
-      toast.success(t("usersUI.logs.exported"));
+      toast.success(
+        count === null
+          ? t("usersUI.logs.exported")
+          : t("auditLogs.exportCount", { count }),
+      );
     } catch (error) {
       toast.error((error as Error).message);
     } finally {
@@ -265,9 +208,6 @@ function ActivityLogsSection({
             className="subtle sm"
             disabled={logs.isFetching}
             onClick={() => {
-              loadSeqRef.current += 1;
-              setLoadingMore(false);
-              setExtraState({ key: "", items: [] });
               void logs.refetch();
             }}
           >
@@ -361,7 +301,7 @@ function ActivityLogsSection({
                         </span>
                       </td>
                       <td className="userLogsDetailCell">
-                        {item.category === "sub" ? (
+                        {item.action === "pull" && item.category === "sub" ? (
                           <div className="userLogSubDetail">
                             <Badge>{item.format || "sub"}</Badge>
                             <span>
@@ -400,13 +340,17 @@ function ActivityLogsSection({
                 total: total.toLocaleString(i18n.language),
               })}
             </span>
-            {hasMore && (
+            {logs.hasNextPage && (
               <Button
                 className="subtle sm"
-                disabled={loadingMore}
-                onClick={() => void loadMore()}
+                disabled={logs.isFetching}
+                onClick={() =>
+                  void logs.fetchNextPage({ cancelRefetch: false })
+                }
               >
-                {t(loadingMore ? "loading" : "usersUI.logs.loadMore")}
+                {t(
+                  logs.isFetchingNextPage ? "loading" : "usersUI.logs.loadMore",
+                )}
               </Button>
             )}
           </div>
@@ -489,11 +433,15 @@ function AccessLogsSection({
     if (exporting) return;
     setExporting(format);
     try {
-      await downloadUserLogs(
+      const count = await downloadUserLogs(
         "access",
-        buildParams({ format, limit: "1000" }, query),
+        buildParams({ format, all: "1" }, query),
       );
-      toast.success(t("usersUI.logs.exported"));
+      toast.success(
+        count === null
+          ? t("usersUI.logs.exported")
+          : t("auditLogs.exportCount", { count }),
+      );
     } catch (error) {
       toast.error((error as Error).message);
     } finally {

@@ -53,10 +53,14 @@ func mergeRouteLabels(points []model.LatencyPointResult, route model.NodeRoute) 
 		point := byName[points[i].Name]
 		points[i].Route, points[i].RouteV6 = "", ""
 		if point.Error == "" {
-			points[i].Route = point.Route
-			if point.IPv6 != nil && point.IPv6.Error == "" {
-				points[i].RouteV6 = point.IPv6.Route
+			if point.Family == "IPv6" {
+				points[i].RouteV6 = point.Route
+			} else {
+				points[i].Route = point.Route
 			}
+		}
+		if point.IPv6 != nil && point.IPv6.Error == "" {
+			points[i].RouteV6 = point.IPv6.Route
 		}
 	}
 }

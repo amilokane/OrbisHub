@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
@@ -120,7 +121,10 @@ func (s *Store) DeleteExternalSubscription(id int64) error {
 	return s.deleteAndPruneUserPolicies(`DELETE FROM external_subscriptions WHERE id=?`, id)
 }
 
+var ErrPartialSubscription = errors.New("incomplete subscription would remove existing nodes")
+
 type SubscriptionSyncMeta struct {
+	ParseWarning  string
 	SyncedAt      int64
 	HasUserinfo   bool
 	UploadBytes   int64
@@ -209,6 +213,10 @@ func (s *Store) ReplaceSubscriptionNodes(subID int64, nodes []model.ExternalNode
 		return model.ExternalSubscription{}, nil, err
 	}
 	ids, removed := matchSubscriptionNodes(old, nodes)
+	// Only a complete snapshot is allowed to cascade deletes into relays.
+	if meta.ParseWarning != "" && len(removed) > 0 {
+		return model.ExternalSubscription{}, nil, ErrPartialSubscription
+	}
 	const chunkSize = 400
 	for start := 0; start < len(removed); start += chunkSize {
 		end := min(start+chunkSize, len(removed))
@@ -226,8 +234,8 @@ func (s *Store) ReplaceSubscriptionNodes(subID int64, nodes []model.ExternalNode
 		(id,name,protocol,host,port,config_json,raw_uri,tags,enabled,sort_order,remark,created_at,updated_at,subscription_id)
 		VALUES(NULLIF(?,0),?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
 		 name=excluded.name,protocol=excluded.protocol,host=excluded.host,port=excluded.port,
-		 config_json=excluded.config_json,raw_uri=excluded.raw_uri,tags=excluded.tags,enabled=excluded.enabled,
-		 sort_order=excluded.sort_order,remark=excluded.remark,updated_at=excluded.updated_at
+		 config_json=excluded.config_json,raw_uri=excluded.raw_uri,tags=excluded.tags,
+		 sort_order=excluded.sort_order,updated_at=excluded.updated_at
 		RETURNING ` + externalNodeCols)
 	if err != nil {
 		return model.ExternalSubscription{}, nil, err
@@ -254,14 +262,14 @@ func (s *Store) ReplaceSubscriptionNodes(subID int64, nodes []model.ExternalNode
 	var updated model.ExternalSubscription
 	if meta.HasUserinfo {
 		updated, err = scanExternalSubscription(tx.QueryRow(`UPDATE external_subscriptions
-			SET last_synced_at=?,node_count=?,last_error='',upload_bytes=?,download_bytes=?,total_bytes=?,expire_at=?,updated_at=?
+			SET last_synced_at=?,node_count=?,last_error=?,upload_bytes=?,download_bytes=?,total_bytes=?,expire_at=?,updated_at=?
 			WHERE id=? RETURNING `+externalSubCols,
-			syncedAt, len(inserted), meta.UploadBytes, meta.DownloadBytes, meta.TotalBytes, meta.ExpireAt, now, subID))
+			syncedAt, len(inserted), meta.ParseWarning, meta.UploadBytes, meta.DownloadBytes, meta.TotalBytes, meta.ExpireAt, now, subID))
 	} else {
 		updated, err = scanExternalSubscription(tx.QueryRow(`UPDATE external_subscriptions
-			SET last_synced_at=?,node_count=?,last_error='',updated_at=?
+			SET last_synced_at=?,node_count=?,last_error=?,updated_at=?
 			WHERE id=? RETURNING `+externalSubCols,
-			syncedAt, len(inserted), now, subID))
+			syncedAt, len(inserted), meta.ParseWarning, now, subID))
 	}
 	if err != nil {
 		return model.ExternalSubscription{}, nil, err

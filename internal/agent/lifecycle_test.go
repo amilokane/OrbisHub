@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -41,10 +42,34 @@ func TestSameConfigCrashRecoveryAndDurableStop(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	// The fake kernel has no stats service. Observe the poll normally served by pollStats.
+	polls := make(chan chan struct{}, 1)
+	k.collector.mu.Lock()
+	k.collector.finalPoll = polls
+	k.collector.mu.Unlock()
+	sampled := make(chan struct{})
+	go func() {
+		select {
+		case done := <-polls:
+			close(sampled)
+			close(done)
+		case <-t.Context().Done():
+		}
+	}()
+	cleared := false
+	s.clearPortHops = func(context.Context) error { cleared = true; return nil }
 	ack, err := s.Handle(t.Context(), p.Envelope{Type: p.StopNode, RequestID: "stop"})
-	if err != nil || ack.Type != p.CommandAck || k.proc != nil {
+	if err != nil || ack.Type != p.CommandAck || k.proc != nil || !cleared {
 		t.Fatal("stop not confirmed", err, ack)
 	}
+	select {
+	case <-sampled:
+	default:
+		t.Fatal("stop skipped final traffic sample")
+	}
+	k.collector.mu.Lock()
+	k.collector.finalPoll = nil
+	k.collector.mu.Unlock()
 	if _, err := os.Stat(k.config()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("kernel would resume on Agent restart", err)
 	}

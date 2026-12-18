@@ -2,6 +2,8 @@ package db
 
 import (
 	"database/sql"
+	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 
@@ -127,21 +129,56 @@ func (s *Store) ListCertificatesByIDs(ids []int64) ([]model.Certificate, error) 
 	}
 	return out, nil
 }
+
+// AuthorizedUsers returns read-only credential slices for enabled inbounds.
 func (s *Store) AuthorizedUsers(n model.Node, ins []model.Inbound) (map[int64][]model.User, error) {
-	if len(ins) == 0 {
-		return map[int64][]model.User{}, nil
+	out := make(map[int64][]model.User)
+	if !slices.ContainsFunc(ins, func(in model.Inbound) bool { return in.Enabled }) {
+		return out, nil
 	}
 	now := time.Now().Unix()
-	us, e := s.queryUserRows(`SELECT `+userCols+`,0,0,NULL FROM users WHERE enabled AND suspended_until<=? AND (expire_at=0 OR expire_at>?) AND (traffic_limit=0 OR traffic_used<traffic_limit) ORDER BY id`, false, now, now)
-	if e != nil {
-		return nil, e
+	rows, err := s.Reader().Query(`SELECT id,username,uuid,password,policy_json FROM users WHERE enabled AND suspended_until<=? AND (expire_at=0 OR expire_at>?) AND (traffic_limit=0 OR traffic_used<traffic_limit) ORDER BY id`, now, now)
+	if err != nil {
+		return nil, err
 	}
-	out := map[int64][]model.User{}
-	for _, u := range us {
-		for _, i := range ins {
-			if model.PolicyAllows(u.Policy, n, i) {
-				out[i.ID] = append(out[i.ID], u)
+	defer rows.Close()
+	var users []model.User
+	for rows.Next() {
+		var u model.User
+		var policy []byte
+		if err := rows.Scan(&u.ID, &u.Username, &u.UUID, &u.Password, &policy); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(policy, &u.Policy); err != nil {
+			return nil, err
+		}
+		u.Enabled = true
+		users = append(users, u)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Share the ordered user list until an inbound needs its own filtered copy.
+	for _, in := range ins {
+		if !in.Enabled {
+			continue
+		}
+		allowed := users
+		filtered := false
+		for j := range users {
+			if !model.PolicyAllows(users[j].Policy, n, in) {
+				if !filtered {
+					allowed = slices.Clone(users[:j])
+					filtered = true
+				}
+				continue
 			}
+			if filtered {
+				allowed = append(allowed, users[j])
+			}
+		}
+		if len(allowed) > 0 {
+			out[in.ID] = slices.Clip(allowed)
 		}
 	}
 	return out, nil

@@ -172,6 +172,8 @@ func (s *Store) AddAuditLog(entry model.AuditLog) error {
 }
 
 type AuditLogFilter struct {
+	All      bool
+	Visit    func(model.AuditLog) error
 	Limit    int
 	BeforeID int64
 	Action   string
@@ -225,6 +227,9 @@ func (s *Store) QueryAuditLogs(filter AuditLogFilter, maxLimit int) ([]model.Aud
 		stmt += ` WHERE ` + strings.Join(where, " AND ")
 	}
 	stmt += ` ORDER BY id DESC LIMIT ?`
+	if filter.Visit != nil && filter.All {
+		limit = -1
+	}
 	args = append(args, limit)
 	rows, err := s.Reader().Query(stmt, args...)
 	if err != nil {
@@ -237,7 +242,13 @@ func (s *Store) QueryAuditLogs(filter AuditLogFilter, maxLimit int) ([]model.Aud
 		if err := rows.Scan(&item.ID, &item.Actor, &item.Action, &item.Target, &item.ClientIP, &item.UserAgent, &item.Status, &item.Detail, &item.CreatedAt); err != nil {
 			return nil, err
 		}
-		out = append(out, item)
+		if filter.Visit != nil {
+			if err := filter.Visit(item); err != nil {
+				return nil, err
+			}
+		} else {
+			out = append(out, item)
+		}
 	}
 	return out, rows.Err()
 }

@@ -172,13 +172,14 @@ func TestRouteDueIntervals(t *testing.T) {
 
 func TestRouteLabelsMatchLatencyNames(t *testing.T) {
 	route := model.NodeRoute{Points: []model.RoutePoint{
+		{Name: "partial", Error: "timeout", IPv6: &model.RoutePoint{Route: "IPv6 only"}},
 		{Name: "b", Route: "联通 9929", IPv6: &model.RoutePoint{Error: "timeout"}},
 		{Name: "a", Route: "电信 CN2 GIA", IPv6: &model.RoutePoint{Route: "电信 CN2 GT"}},
 	}}
-	points := []model.LatencyPointResult{{Name: "a"}, {Name: "b"}, {Name: "gone", Route: "stale", RouteV6: "stale"}}
+	points := []model.LatencyPointResult{{Name: "a"}, {Name: "b"}, {Name: "gone", Route: "stale", RouteV6: "stale"}, {Name: "partial"}}
 	mergeRouteLabels(points, route)
 	if points[0].Route != "电信 CN2 GIA" || points[0].RouteV6 != "电信 CN2 GT" ||
-		points[1].Route != "联通 9929" || points[1].RouteV6 != "" || points[2].Route != "" || points[2].RouteV6 != "" {
+		points[1].Route != "联通 9929" || points[1].RouteV6 != "" || points[2].Route != "" || points[2].RouteV6 != "" || points[3].Route != "" || points[3].RouteV6 != "IPv6 only" {
 		t.Fatalf("unexpected labels: %+v", points)
 	}
 }

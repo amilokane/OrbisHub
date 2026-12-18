@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -218,6 +219,7 @@ func TestDDNSBothModeKeepsHostOnDNSFailure(t *testing.T) {
 		IntervalMinutes: 5,
 		DNSProvider:     "cloudflare",
 		RecordDomain:    "home.example.com",
+		LastIPv4:        "203.0.113.55", // Older releases could cache this without updating the record.
 		DNSConfigured:   true,
 	}, &secret); err != nil {
 		t.Fatal(err)
@@ -264,7 +266,7 @@ func TestDDNSBothModeKeepsHostOnDNSFailure(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 
-	updated, _, syncErr := s.syncNodeDDNS(context.Background(), n.ID, true)
+	updated, _, syncErr := s.syncNodeDDNS(context.Background(), n.ID, false)
 	<-done
 	if syncErr == nil {
 		t.Fatal("expected DNS failure error")
@@ -274,5 +276,77 @@ func TestDDNSBothModeKeepsHostOnDNSFailure(t *testing.T) {
 	}
 	if updated.DDNS == nil || updated.DDNS.LastError == "" {
 		t.Fatalf("expected DDNS LastError to be recorded, got %+v", updated.DDNS)
+	}
+}
+
+func TestDDNSTargetEditResetsCachedAddress(t *testing.T) {
+	f := setupWhitebox(t)
+	n, err := f.store.CreateNode(model.Node{Name: "edge", Host: "old.example.com", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig := model.NodeDDNSConfig{Enabled: true, Mode: "both", IPFamily: "ipv4", DNSProvider: "cloudflare", RecordDomain: n.Host, LastIPv4: "203.0.113.15", VerifiedIPv4: true, LastCheckedAt: 42}
+	secret := `{"api_token":"token"}`
+	if err := f.store.SetNodeDDNS(n.ID, &orig, &secret); err != nil {
+		t.Fatal(err)
+	}
+	var updated model.Node
+	f.do("PUT", fmt.Sprintf("/api/nodes/%d/ddns", n.ID), `{"enabled":true,"mode":"both","ip_family":"ipv4","dns_provider":"cloudflare","record_domain":"new.example.com"}`, nil, 200, &updated)
+	if updated.Host != n.Host || updated.DDNS == nil || updated.DDNS.VerifiedIPv4 || updated.DDNS.LastIPv4 != "" || updated.DDNS.LastCheckedAt != 0 {
+		t.Fatalf("old DNS state leaked into new target: %+v", updated.DDNS)
+	}
+	if _, _, _, applied, err := f.srv.persistDDNSOutcome(n.ID, f.srv.restoreEpoch.Load(), orig, n.Host, orig); err != nil || applied {
+		t.Fatalf("stale result accepted: %v, %v", applied, err)
+	}
+}
+
+func TestPortHoppingValidatesWholeNode(t *testing.T) {
+	hop := model.Inbound{Enabled: true, KernelType: "singbox", Name: "hy2", Protocol: "hysteria2", Port: 443, ConfigJSON: `{"hy2_hop_ports":"23000-23100"}`}
+	for network, want := range map[string]int{"udp": 8443, "tcp": 23001} {
+		port, err := allocateFreePort([]model.Inbound{hop}, nil, 23001, []string{network})
+		if err != nil || port != want {
+			t.Fatalf("%s: allocated %d, want %d: %v", network, port, want, err)
+		}
+	}
+	overlap := hop
+	overlap.Port = 8443
+	overlap.ConfigJSON = `{"hy2_hop_ports":"23100-23200"}`
+	udp := model.Inbound{Enabled: true, KernelType: "singbox", Name: "tuic", Protocol: "tuic", Port: 23001, ConfigJSON: "{}"}
+	for _, other := range []model.Inbound{overlap, udp} {
+		if _, err := checkedPortHops([]model.Inbound{other, hop}, nil); err == nil {
+			t.Fatalf("accepted conflict with %s", other.Protocol)
+		}
+	}
+	udp.Enabled = false
+	if _, err := checkedPortHops([]model.Inbound{udp, hop}, map[int]bool{23055: true}); err == nil {
+		t.Fatal("accepted forward in hop range")
+	}
+	if rules, err := checkedPortHops([]model.Inbound{udp, hop}, nil); err != nil || len(rules) != 1 {
+		t.Fatalf("valid rule rejected: %+v %v", rules, err)
+	}
+}
+
+func TestBlueprintCertificateNames(t *testing.T) {
+	cert := &model.Certificate{Domain: "*.example.com", SANDomains: []string{"edge.example.org"}}
+	for host, want := range map[string]string{"a.example.com": "a.example.com", "edge.example.org": "edge.example.org", "a.b.example.com": "", "example.com": "", "203.0.113.1": ""} {
+		if got := certSNIForNode(cert, host); got != want {
+			t.Errorf("host %q got SNI %q, want %q", host, got, want)
+		}
+	}
+}
+
+func TestIPv6OnlyRoute(t *testing.T) {
+	points := []model.LatencyPointResult{{Name: "v6", Route: "old"}}
+	mergeRouteLabels(points, model.NodeRoute{Points: []model.RoutePoint{{Name: "v6", Family: "IPv6", Route: "test6"}}})
+	if points[0].Route != "" || points[0].RouteV6 != "test6" {
+		t.Fatalf("wrong route family: %+v", points)
+	}
+}
+
+func TestStaleCommandRejectedBeforeWrite(t *testing.T) {
+	ctx := context.WithValue(t.Context(), restoreEpochKey{}, uint64(1))
+	var m WSManager
+	if _, err := m.sendToPeer(ctx, &peer{epoch: 2}, p.RestartKernel, p.RestartKernelPayload{KernelType: "xray"}); err == nil || !strings.Contains(err.Error(), "restored") {
+		t.Fatalf("stale command: %v", err)
 	}
 }

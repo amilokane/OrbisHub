@@ -530,9 +530,7 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if in.BackupSchedule != nil {
-		existingPass := m.BackupSchedule.Passphrase
-		existingDAVPass := m.BackupSchedule.WebDAVPassword
-		lastRun, lastStatus, lastErr := m.BackupSchedule.LastRunAt, m.BackupSchedule.LastStatus, m.BackupSchedule.LastError
+		previousSchedule := m.BackupSchedule
 		var clearFlags struct {
 			ClearPassphrase     bool `json:"clear_passphrase"`
 			ClearWebDAVPassword bool `json:"clear_webdav_password"`
@@ -545,18 +543,22 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 		if clearFlags.ClearPassphrase {
 			m.BackupSchedule.Passphrase = ""
 		} else if trimmed := strings.TrimSpace(m.BackupSchedule.Passphrase); trimmed == "" {
-			m.BackupSchedule.Passphrase = existingPass
+			m.BackupSchedule.Passphrase = previousSchedule.Passphrase
 		} else {
 			m.BackupSchedule.Passphrase = trimmed
 		}
 		if clearFlags.ClearWebDAVPassword {
 			m.BackupSchedule.WebDAVPassword = ""
 		} else if strings.TrimSpace(m.BackupSchedule.WebDAVPassword) == "" {
-			m.BackupSchedule.WebDAVPassword = existingDAVPass
+			m.BackupSchedule.WebDAVPassword = previousSchedule.WebDAVPassword
 		}
 		m.BackupSchedule.PassphraseConfigured = false
 		m.BackupSchedule.WebDAVPasswordConfigured = false
-		m.BackupSchedule.LastRunAt, m.BackupSchedule.LastStatus, m.BackupSchedule.LastError = lastRun, lastStatus, lastErr
+		schedule := &m.BackupSchedule
+		schedule.BackupRunState = previousSchedule.BackupRunState
+		if schedule.TargetLocal != previousSchedule.TargetLocal || schedule.TargetTelegram != previousSchedule.TargetTelegram || schedule.TargetWebDAV != previousSchedule.TargetWebDAV || schedule.WebDAVURL != previousSchedule.WebDAVURL {
+			schedule.BackupRunState = model.BackupRunState{}
+		}
 		if m.BackupSchedule.Interval == "" {
 			m.BackupSchedule.Interval = "daily"
 		}

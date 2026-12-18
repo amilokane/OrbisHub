@@ -80,27 +80,35 @@ export function BlueprintModal({
 
   const apply = useMutation({
     mutationFn: () =>
-      api<{ created: { name: string; port: number }[]; reality_sni?: string }>(
-        `nodes/${nodeId}/blueprints/apply`,
-        "POST",
-        {
-          blueprint_id: blueprintId,
-          cert_id: certId ? Number(certId) : null,
-          auto_sni: autoSni,
-          reality_sni: autoSni ? undefined : realitySni.trim() || undefined,
-          hy2_hop_ports: hy2HopPorts.trim() || undefined,
-          hy2_obfs: hy2Obfs,
-          skip_tls_without_cert: skipTlsWithoutCert,
-        },
-      ),
+      api<{
+        created: { name: string; port: number }[];
+        reality_sni?: string;
+        skipped?: string[];
+      }>(`nodes/${nodeId}/blueprints/apply`, "POST", {
+        blueprint_id: blueprintId,
+        cert_id: certId ? Number(certId) : null,
+        auto_sni: autoSni,
+        reality_sni: autoSni ? undefined : realitySni.trim() || undefined,
+        hy2_hop_ports: hy2HopPorts.trim() || undefined,
+        hy2_obfs: hy2Obfs,
+        skip_tls_without_cert: skipTlsWithoutCert,
+      }),
     onSuccess: (res) => {
       invalidateInbounds(nodeId);
-      toast.success(
-        t("blueprints.applied", {
-          count: res.created.length,
-          sni: res.reality_sni || "—",
-        }),
-      );
+      if (res.skipped?.length)
+        toast.warning(
+          t("blueprints.partial", {
+            count: res.created.length,
+            reasons: res.skipped.join(", "),
+          }),
+        );
+      else
+        toast.success(
+          t("blueprints.applied", {
+            count: res.created.length,
+            sni: res.reality_sni || "—",
+          }),
+        );
       onClose();
     },
     onError: (e) => toast.error(e.message),

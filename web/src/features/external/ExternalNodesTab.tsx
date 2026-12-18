@@ -81,7 +81,9 @@ function SubscriptionCard({
       ),
     onSuccess: async (res) => {
       await invalidateExternalNodes();
-      toast.success(t("externalNodes.subSynced", { n: res.synced }));
+      if (res.subscription.last_error)
+        toast.warning(res.subscription.last_error);
+      else toast.success(t("externalNodes.subSynced", { n: res.synced }));
     },
     onError: async (e) => {
       await invalidateExternalNodes();

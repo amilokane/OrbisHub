@@ -29,6 +29,8 @@ type Client struct {
 	RuntimeStatus   func() map[string]p.KernelRuntimeInfo
 	AllowLocalProbe bool
 	OnRestart       func()
+	accessReceipts  bool
+	accessDelivery  accessDelivery
 }
 
 func (c *Client) Run(ctx context.Context) (runErr error) {
@@ -82,6 +84,7 @@ func (c *Client) Run(ctx context.Context) (runErr error) {
 		if e == nil {
 			log.Printf("agent connected to %s", u.Redacted())
 			connected := time.Now()
+			c.accessReceipts = resp != nil && resp.Header.Get(p.AccessLogReceiptHeader) == "1"
 			c.session(ctx, conn, start, outbox)
 			if time.Since(connected) > time.Minute {
 				delay = time.Second
@@ -150,9 +153,13 @@ func (c *Client) session(parent context.Context, conn *websocket.Conn, start tim
 	}
 	// Buffered command queue keeps the WS reader free to handle Ping control
 	// frames and fast commands (ping/trace/probe) even during a long kernel install.
+	if !c.accessDelivery.sent.IsZero() {
+		c.accessDelivery.failed()
+	}
 	var links linkService
 	commands := make(chan p.Envelope, 16)
 	committed := make(chan string, 1)
+	accessReplies := make(chan p.Envelope, 1)
 	probes := make(chan p.Envelope, 1)
 	wg.Add(1)
 	go func() {
@@ -193,6 +200,12 @@ func (c *Client) session(parent context.Context, conn *websocket.Conn, start tim
 						cancel()
 					}
 				}(m.RequestID)
+			case p.AccessLogCommitted:
+				select {
+				case accessReplies <- m:
+				case <-ctx.Done():
+					return
+				}
 			case p.TrafficCommitted:
 				select {
 				case committed <- m.RequestID:
@@ -395,6 +408,8 @@ func (c *Client) session(parent context.Context, conn *websocket.Conn, start tim
 		select {
 		case <-ctx.Done():
 			return
+		case reply := <-accessReplies:
+			c.accessDelivery.accept(reply)
 		case id := <-committed:
 			if id != inFlight {
 				continue
@@ -413,12 +428,8 @@ func (c *Client) session(parent context.Context, conn *websocket.Conn, start tim
 				return
 			}
 			if c.Supervisor != nil {
-				if entries := c.Supervisor.DrainAccessLogs(maxAccessBatchItems); len(entries) > 0 {
-					if env, err := p.NewEnvelope(p.AccessLogBatch, "", p.AccessLogBatchPayload{Entries: entries}); err == nil {
-						if send(env) != nil {
-							return
-						}
-					}
+				if err := c.accessDelivery.send(c.Supervisor, c.accessReceipts, send); err != nil {
+					return
 				}
 			}
 		case <-tick.C:
@@ -428,6 +439,7 @@ func (c *Client) session(parent context.Context, conn *websocket.Conn, start tim
 			if c.Supervisor != nil {
 				m := c.Supervisor.trafficMetrics()
 				h.AccessLogs = m.AccessLogs
+				c.accessDelivery.report(h.AccessLogs)
 				h.ConnectionsUnavailable = h.Kernels["xray"].Running
 				h.UpRate, h.DownRate, h.ActiveConnections = m.UpRate, m.DownRate, m.ActiveConnections
 			}

@@ -291,3 +291,34 @@ func TestBatchUsersConsolidatedSync(t *testing.T) {
 		t.Fatalf("expected a quiet agent connection, received %q (%v)", extra.Type, err)
 	}
 }
+
+func TestBatchPreservesUnlimitedAndPermanentAccounts(t *testing.T) {
+	f := setup(t)
+	f.login("first-password", 200)
+	free := saveOpsUser(t, f, model.User{Username: "unlimited", Enabled: true})
+	limited := saveOpsUser(t, f, model.User{Username: "limited", Enabled: true, ExpireAt: 1, TrafficLimit: 100})
+	if _, err := f.store.DB.Exec("UPDATE users SET traffic_used=150 WHERE id=?", free.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ action, reason string }{
+		{`"action":"add_traffic","delta_bytes":10`, "unlimited_traffic"},
+		{`"action":"renew","term":"plus30"`, "permanent"},
+	} {
+		var res struct {
+			Succeeded, Skipped, Failed []int64
+			SkipReasons                map[int64]string `json:"skip_reasons"`
+		}
+		f.request("POST", "/api/users/batch", fmt.Sprintf(`{%s,"ids":[%d,%d]}`, tc.action, free.ID, limited.ID), 200, &res)
+		if !slices.Equal(res.Succeeded, []int64{limited.ID}) || !slices.Equal(res.Skipped, []int64{free.ID}) || len(res.Failed) != 0 || res.SkipReasons[free.ID] != tc.reason {
+			t.Fatalf("mixed batch: %+v", res)
+		}
+	}
+	got, err := f.store.GetUser(free.ID)
+	if err != nil || got.ExpireAt != 0 || got.TrafficLimit != 0 || got.Status(time.Now().Unix()) != "active" {
+		t.Fatalf("unexpected account change: %+v %v", got, err)
+	}
+	got, err = f.store.GetUser(limited.ID)
+	if err != nil || got.TrafficLimit != 110 || got.ExpireAt <= time.Now().Unix() {
+		t.Fatalf("limited account: %+v %v", got, err)
+	}
+}

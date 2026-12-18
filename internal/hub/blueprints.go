@@ -281,42 +281,52 @@ func (s *Server) autoMatchCert(node model.Node, reqCertID *int64) (*model.Certif
 	return nil, nil
 }
 
-func allocateFreePort(existing []model.Inbound, reservedPorts map[int]bool, preferred int, nets []string) int {
-	used := func(port int) bool {
-		if reservedPorts[port] {
-			return true
+func allocateFreePort(existing []model.Inbound, reservedPorts map[int]bool, preferred int, nets []string) (int, error) {
+	occupied := make(map[int]bool, len(existing))
+	var hops []spec.PortHopRange
+	udp := slices.Contains(nets, "udp")
+	for _, other := range existing {
+		if !other.Enabled {
+			continue
 		}
-		for _, other := range existing {
-			if !other.Enabled || other.Port != port {
-				continue
+		if udp {
+			ranges, _, err := inboundHopRanges(other)
+			if err != nil {
+				return 0, fmt.Errorf("%s: %w", other.Name, err)
 			}
-			a, ok := kernel.Default.Get(other.KernelType)
-			if !ok {
-				continue
-			}
-			for _, on := range a.PortNetworks(other) {
-				if slices.Contains(nets, on) {
-					return true
+			hops = append(hops, ranges...)
+		}
+		if adapter, ok := kernel.Default.Get(other.KernelType); ok {
+			for _, network := range adapter.PortNetworks(other) {
+				if slices.Contains(nets, network) {
+					occupied[other.Port] = true
+					break
 				}
 			}
 		}
-		return false
 	}
-	if preferred >= 1 && preferred <= 65535 && !used(preferred) {
-		return preferred
+	free := func(port int) bool {
+		if reservedPorts[port] || occupied[port] {
+			return false
+		}
+		for _, r := range hops {
+			if port >= r.Start && port <= r.End {
+				return false
+			}
+		}
+		return true
 	}
-	candidates := []int{8443, 20443, 20843, 24443, 30443}
-	for _, p := range candidates {
-		if !used(p) {
-			return p
+	for _, port := range []int{preferred, 8443, 20443, 20843, 24443, 30443} {
+		if port >= 1 && port <= 65535 && free(port) {
+			return port, nil
 		}
 	}
-	for p := 21000; p <= 60000; p++ {
-		if !used(p) {
-			return p
+	for port := 21000; port <= 60000; port++ {
+		if free(port) {
+			return port, nil
 		}
 	}
-	return 0
+	return 0, nil
 }
 
 func certSNIForNode(cert *model.Certificate, nodeHost string) string {
@@ -324,11 +334,16 @@ func certSNIForNode(cert *model.Certificate, nodeHost string) string {
 		return ""
 	}
 	host := strings.TrimSuffix(strings.TrimSpace(nodeHost), ".")
-	if strings.HasPrefix(cert.Domain, "*.") && host != "" && matchCertHost(cert.Domain, host) {
+	if matchCertHost(cert.Domain, host) {
 		return host
 	}
-	if strings.HasPrefix(cert.Domain, "*.") && host != "" {
-		return host
+	for _, san := range cert.SANDomains {
+		if matchCertHost(san, host) {
+			return host
+		}
+	}
+	if strings.HasPrefix(cert.Domain, "*.") {
+		return ""
 	}
 	return cert.Domain
 }
@@ -411,6 +426,9 @@ func (s *Server) deployBlueprintToNode(ctx context.Context, epoch uint64, nodeID
 			continue
 		}
 
+		if item.RequiresCert && tlsSNI == "" {
+			return blueprintNodeResult{}, fmt.Errorf("certificate does not cover node host %q, choose a matching certificate", node.Host)
+		}
 		cfg := spec.InboundConfig{
 			Transport: item.Transport,
 			Security:  item.Security,
@@ -470,7 +488,10 @@ func (s *Server) deployBlueprintToNode(ctx context.Context, epoch uint64, nodeID
 			ConfigJSON: string(cfgRaw),
 			Enabled:    true,
 		}
-		port := allocateFreePort(simulated, reservedPorts, item.PreferredPort, adapter.PortNetworks(probeInbound))
+		port, err := allocateFreePort(simulated, reservedPorts, item.PreferredPort, adapter.PortNetworks(probeInbound))
+		if err != nil {
+			return blueprintNodeResult{}, err
+		}
 		if port == 0 {
 			res.Skipped = append(res.Skipped, item.Key+": no free port")
 			continue
@@ -484,6 +505,9 @@ func (s *Server) deployBlueprintToNode(ctx context.Context, epoch uint64, nodeID
 		hasHy2 = hasHy2 || probeInbound.Protocol == "hysteria2"
 	}
 
+	if _, err := checkedPortHops(simulated, reservedPorts); err != nil {
+		return blueprintNodeResult{}, err
+	}
 	createdEntries, err := s.store.CreateInbounds(planned)
 	if err != nil {
 		return blueprintNodeResult{}, err

@@ -245,6 +245,9 @@ type Relay struct {
 }
 
 type NodeDDNSConfig struct {
+	Revision        uint64 `json:"revision,omitempty"`
+	VerifiedIPv4    bool   `json:"verified_ipv4,omitempty"`
+	VerifiedIPv6    bool   `json:"verified_ipv6,omitempty"`
 	Enabled         bool   `json:"enabled"`
 	Mode            string `json:"mode"`      // "host_only", "dns_record", "both"
 	IPFamily        string `json:"ip_family"` // "ipv4", "ipv6", "dual"
@@ -261,8 +264,9 @@ type NodeDDNSConfig struct {
 }
 
 type AccessLogStats struct {
-	Queued  int    `json:"queued"`
-	Dropped uint64 `json:"dropped"`
+	DeliveryErrors uint64 `json:"delivery_errors,omitempty"`
+	Queued         int    `json:"queued"`
+	Dropped        uint64 `json:"dropped"`
 }
 
 type SyncResult struct {

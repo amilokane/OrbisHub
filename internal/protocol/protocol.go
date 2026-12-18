@@ -27,6 +27,9 @@ const StopNode = "stop_node"
 const UpgradeAgent = "upgrade_agent"
 const FetchLogs = "fetch_logs"
 const LogsAck = "logs_ack"
+const MaxAgentMessageBytes = 1 << 20
+const AccessLogReceiptHeader = "Orbishub-Access-Log-Receipts"
+const AccessLogCommitted = "access_log_committed"
 const TrafficReport = "traffic_report"
 
 // A distinct message type prevents older Hubs from booking retried reports twice.
@@ -173,6 +176,7 @@ type FetchLogsPayload struct {
 	Lines      int    `json:"lines"`
 }
 type LogsAckPayload struct {
+	Truncated bool `json:"truncated,omitempty"`
 	CommandAckPayload
 	Lines []string `json:"lines"`
 }

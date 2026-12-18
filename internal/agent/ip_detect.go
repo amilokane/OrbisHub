@@ -42,10 +42,6 @@ func handleDetectPublicIP(parent context.Context, raw json.RawMessage) p.DetectP
 	return detectPublicIPWithPolicy(parent, req, defaultIPDetectSources(), false)
 }
 
-func detectPublicIP(parent context.Context, req p.DetectPublicIPPayload, sources ipDetectSources) p.DetectPublicIPAckPayload {
-	return detectPublicIPWithPolicy(parent, req, sources, true)
-}
-
 func detectPublicIPWithPolicy(parent context.Context, req p.DetectPublicIPPayload, sources ipDetectSources, allowLocal bool) p.DetectPublicIPAckPayload {
 	timeout := 5 * time.Second
 	if req.TimeoutMs >= 1000 && req.TimeoutMs <= 15000 {

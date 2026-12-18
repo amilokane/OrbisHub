@@ -160,7 +160,14 @@ func (s *Server) certificate(w http.ResponseWriter, r *http.Request) {
 			e = s.store.DeleteCertificate(c.ID)
 		}
 		if e == nil {
-			s.goBackground(func() { s.pushRefs(refs) })
+			affectedNodes := map[int64]bool{}
+			for _, ref := range refs {
+				dependents = append(dependents, model.Inbound{NodeID: ref.NodeID, KernelType: ref.KernelType})
+				if !affectedNodes[ref.NodeID] {
+					affectedNodes[ref.NodeID] = true
+					s.syncNodePortHoppingAsync(ref.NodeID, true)
+				}
+			}
 			s.syncEntries(dependents)
 		}
 		result(w, ok, e)

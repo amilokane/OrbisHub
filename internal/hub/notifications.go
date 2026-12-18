@@ -354,12 +354,6 @@ func (s *Server) recordUserAlertActivity(eventType, targetKey, summary string) {
 	s.recordUserActivity(nil, uid, uname, "system", action, summary)
 }
 
-func (s *Server) notifyEvent(eventType, targetKey, title, message string, cooldown time.Duration) <-chan bool {
-	return s.notifyRendered(eventType, targetKey, func(settings model.SystemSettings, now time.Time) notify.Message {
-		return notify.BuildGeneric(eventType, title, message, settings.HubPublicURL, now)
-	}, cooldown)
-}
-
 type offlineAlert struct {
 	timer     *time.Timer
 	sent      <-chan bool

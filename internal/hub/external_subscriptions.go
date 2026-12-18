@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/orbishub/orbishub/internal/db"
 	"github.com/orbishub/orbishub/internal/model"
 	"golang.org/x/sync/errgroup"
 )
@@ -268,7 +270,16 @@ func (s *Server) syncExternalSubscription(ctx context.Context, subCfg model.Exte
 	if err != nil {
 		return externalSubscriptionSyncResult{}, err
 	}
+	if len(parseErrs) > 0 {
+		meta.ParseWarning = fmt.Sprintf("%d subscription entries could not be parsed: %s", len(parseErrs), parseErrs[0])
+	}
 	updatedSub, inserted, err := s.store.ReplaceSubscriptionNodes(id, nodes, meta)
+	if errors.Is(err, db.ErrPartialSubscription) {
+		err = fmt.Errorf("%w. Previous snapshot retained. %s", err, meta.ParseWarning)
+		if saveErr := s.store.RecordSubscriptionSyncError(id, err.Error()); saveErr != nil {
+			return externalSubscriptionSyncResult{}, errors.Join(err, saveErr)
+		}
+	}
 	if err != nil {
 		return externalSubscriptionSyncResult{}, err
 	}

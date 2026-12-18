@@ -1,8 +1,13 @@
 package agent
 
 import (
+	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
 	"time"
+
+	p "github.com/orbishub/orbishub/internal/protocol"
 )
 
 func TestAccessLogOverflowMetrics(t *testing.T) {
@@ -84,5 +89,57 @@ func TestAccessLogCollectorSingboxAndXray(t *testing.T) {
 	}
 	if second := col.Drain(100); len(second) != 0 {
 		t.Fatalf("expected empty second drain, got %+v", second)
+	}
+}
+
+func TestAccessDeliveryRetainsUncommittedBatch(t *testing.T) {
+	d := accessDelivery{pending: []p.AccessLogEntry{{KernelType: "xray", TargetHost: "example.org"}}}
+	var sent p.Envelope
+	send := func(env p.Envelope) error { sent = env; return nil }
+	if err := d.send(nil, true, func(p.Envelope) error { return errors.New("offline") }); err == nil {
+		t.Fatal("missing transport error")
+	}
+	id := d.id
+	if err := d.send(nil, true, send); err != nil || id == "" || id != sent.RequestID {
+		t.Fatal("changed batch after reconnect", err)
+	}
+	rejected, _ := p.NewEnvelope(p.AccessLogCommitted, id, p.CommandAckPayload{OK: false})
+	d.accept(rejected)
+	stats := map[string]p.AccessLogStats{}
+	d.report(stats)
+	if stats["xray"].Queued != 1 || stats["xray"].DeliveryErrors != 2 {
+		t.Fatalf("missing retry metrics: %+v", stats)
+	}
+	if err := d.send(nil, true, send); err != nil || sent.RequestID != id {
+		t.Fatal("lost batch after rejection", err)
+	}
+	accepted, _ := p.NewEnvelope(p.AccessLogCommitted, id, p.CommandAckPayload{OK: true})
+	d.accept(accepted)
+	if len(d.pending) != 0 || d.id != "" {
+		t.Fatal("committed batch retained")
+	}
+	d.pending = []p.AccessLogEntry{{KernelType: "xray"}}
+	if err := d.send(nil, false, send); err != nil || sent.RequestID != "" || len(d.pending) != 0 {
+		t.Fatal("legacy delivery", err)
+	}
+}
+
+func TestLogReplyBoundsEscapedPayload(t *testing.T) {
+	lines := make([]string, 500)
+	for i := range lines {
+		lines[i] = strings.Repeat("<&>", 1024)
+	}
+	lines[len(lines)-1] = "newest"
+	reply, err := logReply("request", lines)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(reply)
+	if err != nil || len(raw)+1 > p.MaxAgentMessageBytes {
+		t.Fatalf("reply size %d: %v", len(raw), err)
+	}
+	var ack p.LogsAckPayload
+	if err := json.Unmarshal(reply.Payload, &ack); err != nil || !ack.OK || !ack.Truncated || len(ack.Lines) == 0 || ack.Lines[len(ack.Lines)-1] != "newest" {
+		t.Fatalf("tail missing: %v", err)
 	}
 }

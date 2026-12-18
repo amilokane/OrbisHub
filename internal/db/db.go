@@ -217,6 +217,9 @@ func (s *Store) migrate() error {
 	if e = migrateSharedPasswords(tx); e != nil {
 		return e
 	}
+	if _, e = tx.Exec(`CREATE TABLE IF NOT EXISTS access_log_receipts(node_id INTEGER PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,batch_id TEXT NOT NULL)`); e != nil {
+		return e
+	}
 	if e = ensureIndexes(tx); e != nil {
 		return e
 	}

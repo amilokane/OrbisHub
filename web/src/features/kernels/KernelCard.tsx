@@ -46,7 +46,7 @@ interface KernelPreviewResponse {
 
 const versionTokenRE = /(?:^|[\s(])(v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)/;
 
-export function formatKernelVersion(raw?: string): string {
+function formatKernelVersion(raw?: string): string {
   const trimmed = raw?.trim() ?? "";
   if (!trimmed) return "";
   const match = trimmed.match(versionTokenRE);
@@ -143,9 +143,12 @@ function Logs({ path }: { path: string }) {
   const [filter, setFilter] = useState("");
   const [level, setLevel] = useState<"all" | "error" | "warn">("all");
   const [autoRefresh, setAutoRefresh] = useState(false);
-  const q = useResource<{ lines: string[] }>(`${path}/logs?lines=${lines}`, {
-    refetchInterval: autoRefresh ? 3000 : undefined,
-  });
+  const q = useResource<{ lines: string[]; truncated?: boolean }>(
+    `${path}/logs?lines=${lines}`,
+    {
+      refetchInterval: autoRefresh ? 3000 : undefined,
+    },
+  );
   const rawLines = q.data?.lines ?? [];
   const query = filter.trim().toLowerCase();
   const filtered = rawLines.filter((line) => {
@@ -211,6 +214,11 @@ function Logs({ path }: { path: string }) {
         <ErrorState error={q.error} retry={q.refetch} />
       ) : q.data ? (
         <div className="terminal kernelLogViewer">
+          {q.data?.truncated && (
+            <div>
+              {t("hostDetail.kernel.logsTruncated", { count: rawLines.length })}
+            </div>
+          )}
           {filtered.length ? (
             filtered.map((line, index) => (
               <div
@@ -385,12 +393,17 @@ export function KernelCard({
                 {stats ? (
                   <span
                     className={
-                      stats.dropped
+                      stats.dropped || stats.delivery_errors
                         ? "kernelLogStat hasDropped"
                         : "kernelLogStat"
                     }
                   >
                     {t("hostDetail.logStats", stats)}
+                    {stats.delivery_errors
+                      ? t("hostDetail.deliveryErrors", {
+                          count: stats.delivery_errors,
+                        })
+                      : null}
                   </span>
                 ) : (
                   <span className="kernelLogStat isMuted">—</span>
@@ -548,6 +561,7 @@ export function KernelCard({
                     value={customVersion ? "__custom__" : version}
                     onChange={(e) => {
                       const val = e.target.value;
+                      setSha256("");
                       if (val === "__custom__") {
                         setCustomVersion(true);
                         if (version === "latest") setVersion("");
@@ -560,6 +574,11 @@ export function KernelCard({
                     <option value="latest">
                       latest ({t("hostDetail.kernel.latestOption")})
                     </option>
+                    {!customVersion &&
+                      version !== "latest" &&
+                      !releases.data?.releases.some(
+                        (release) => release.tag === version,
+                      ) && <option value={version}>{version}</option>}
                     {(releases.data?.releases ?? []).map((rel) => {
                       const date = rel.published_at
                         ? ` (${rel.published_at.slice(0, 10)})`
@@ -630,7 +649,10 @@ export function KernelCard({
                     required
                     placeholder="v1.12.0"
                     value={version}
-                    onChange={(e) => setVersion(e.target.value)}
+                    onChange={(e) => {
+                      setVersion(e.target.value);
+                      setSha256("");
+                    }}
                   />
                 </Label>
               )}

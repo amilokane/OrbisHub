@@ -1,6 +1,7 @@
 package db
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -64,7 +65,28 @@ func (s *Store) AddUserActivityLog(entry model.UserActivityLog) error {
 	return err
 }
 
+// Lists fetch one extra row for pagination. Exports stream one SQLite
+// snapshot directly to the encoder, optionally honoring a caller's limit.
+func logRowLimit(limit int, export, all bool) int {
+	if !export {
+		return limit + 1
+	}
+	if all {
+		return -1
+	}
+	return limit
+}
+
+type ActivityCursor struct {
+	CreatedAt int64
+	ID        int64
+	UID       string
+}
+
 type UserActivityLogFilter struct {
+	All      bool
+	Visit    func(model.UserActivityLog) error
+	Before   *ActivityCursor
 	UserID   int64
 	Category string // "", "admin", "sub", "system"
 	Action   string
@@ -94,7 +116,7 @@ func (s *Store) QueryUserActivityLogs(filter UserActivityLogFilter, maxLimit int
 	offset := max(filter.Offset, 0)
 
 	cat := strings.TrimSpace(filter.Category)
-	includeAct := cat == "" || cat == "admin" || cat == "system"
+	includeAct := cat == "" || cat == "admin" || cat == "system" || cat == "sub"
 	includeSub := cat == "" || cat == "sub"
 
 	var parts []string
@@ -108,7 +130,7 @@ func (s *Store) QueryUserActivityLogs(filter UserActivityLogFilter, maxLimit int
 			w = append(w, `a.user_id = ?`)
 			args = append(args, filter.UserID)
 		}
-		if cat == "admin" || cat == "system" {
+		if cat != "" {
 			w = append(w, `a.category = ?`)
 			args = append(args, cat)
 		}
@@ -184,16 +206,23 @@ func (s *Store) QueryUserActivityLogs(filter UserActivityLogFilter, maxLimit int
 		return out, nil
 	}
 
-	countSQL := `SELECT COALESCE(SUM(n), 0) FROM (` + strings.Join(countParts, " UNION ALL ") + `)`
-	if err := s.Reader().QueryRow(countSQL, args...).Scan(&out.Total); err != nil {
-		return out, err
+	if filter.Before == nil && filter.Visit == nil {
+		countSQL := `SELECT COALESCE(SUM(n), 0) FROM (` + strings.Join(countParts, " UNION ALL ") + `)`
+		if err := s.Reader().QueryRow(countSQL, args...).Scan(&out.Total); err != nil {
+			return out, err
+		}
 	}
 	unionSQL := strings.Join(parts, " UNION ALL ")
 
-	queryArgs := append(append([]any{}, args...), limit+1, offset)
+	cursor := ""
+	if before := filter.Before; before != nil {
+		cursor = " WHERE (created_at,id,uid)<(?,?,?)"
+		args = append(args, before.CreatedAt, before.ID, before.UID)
+	}
+	queryArgs := append(args, logRowLimit(limit, filter.Visit != nil, filter.All), offset)
 	rows, err := s.Reader().Query(
 		`SELECT uid, id, user_id, username, category, action, actor, client_ip, detail, user_agent, format, endpoint_count, created_at
-		 FROM (`+unionSQL+`)
+		 FROM (`+unionSQL+`)`+cursor+`
 		 ORDER BY created_at DESC, id DESC, uid DESC
 		 LIMIT ? OFFSET ?`,
 		queryArgs...,
@@ -212,7 +241,11 @@ func (s *Store) QueryUserActivityLogs(filter UserActivityLogFilter, maxLimit int
 		); err != nil {
 			return out, err
 		}
-		if len(out.Items) < limit {
+		if filter.Visit != nil {
+			if err := filter.Visit(item); err != nil {
+				return out, err
+			}
+		} else if len(out.Items) < limit {
 			out.Items = append(out.Items, item)
 		} else {
 			out.HasMore = true
@@ -236,7 +269,13 @@ type AccessLogInsert struct {
 	OccurredAt     int64
 }
 
+var ErrAccessBatchReplay = errors.New("access batch already recorded")
+
 func (s *Store) RecordUserAccessLogs(nodeID int64, entries []AccessLogInsert) error {
+	return s.RecordAccessBatch(nodeID, "", entries)
+}
+
+func (s *Store) RecordAccessBatch(nodeID int64, batchID string, entries []AccessLogInsert) error {
 	if len(entries) == 0 {
 		return nil
 	}
@@ -246,6 +285,21 @@ func (s *Store) RecordUserAccessLogs(nodeID int64, entries []AccessLogInsert) er
 	}
 	defer tx.Rollback()
 
+	// One in-flight batch per node. Commit its receipt atomically with the rows.
+	if batchID != "" {
+		res, err := tx.Exec(`INSERT INTO access_log_receipts(node_id,batch_id) VALUES(?,?)
+ ON CONFLICT(node_id) DO UPDATE SET batch_id=excluded.batch_id WHERE batch_id<>excluded.batch_id`, nodeID, batchID)
+		if err != nil {
+			return err
+		}
+		changed, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if changed == 0 {
+			return ErrAccessBatchReplay
+		}
+	}
 	var nodeName string
 	_ = tx.QueryRow(`SELECT COALESCE(json_extract(config,'$.name'),'') FROM nodes WHERE id=?`, nodeID).Scan(&nodeName)
 
@@ -429,6 +483,8 @@ func (s *Store) RecordUserAccessLogs(nodeID int64, entries []AccessLogInsert) er
 }
 
 type UserAccessLogFilter struct {
+	All        bool
+	Visit      func(model.UserAccessLog) error
 	UserID     int64
 	NodeID     int64
 	Network    string // "", "tcp", "udp"
@@ -495,7 +551,7 @@ func (s *Store) QueryUserAccessLogs(filter UserAccessLogFilter, maxLimit int) (U
 		baseClause = ` WHERE ` + strings.Join(baseWhere, " AND ")
 	}
 	// Skip full-range aggregate scans when cursor-paginating subsequent pages.
-	if filter.BeforeID == 0 && !filter.SkipTotals {
+	if filter.BeforeID == 0 && !filter.SkipTotals && filter.Visit == nil {
 		aggJoin := ""
 		if hasQuery {
 			aggJoin = ` LEFT JOIN users u ON u.id = a.user_id`
@@ -521,7 +577,7 @@ func (s *Store) QueryUserAccessLogs(filter UserAccessLogFilter, maxLimit int) (U
 	if len(pageWhere) > 0 {
 		pageClause = ` WHERE ` + strings.Join(pageWhere, " AND ")
 	}
-	pageArgs = append(pageArgs, limit+1)
+	pageArgs = append(pageArgs, logRowLimit(limit, filter.Visit != nil, filter.All))
 
 	rows, err := s.Reader().Query(
 		`SELECT a.id, a.user_id, COALESCE(NULLIF(u.username,''), a.username),
@@ -548,7 +604,11 @@ func (s *Store) QueryUserAccessLogs(filter UserAccessLogFilter, maxLimit int) (U
 		); err != nil {
 			return out, err
 		}
-		if len(out.Items) < limit {
+		if filter.Visit != nil {
+			if err := filter.Visit(item); err != nil {
+				return out, err
+			}
+		} else if len(out.Items) < limit {
 			out.Items = append(out.Items, item)
 		} else {
 			out.HasMore = true

@@ -104,3 +104,33 @@ func inContainer() bool {
 	_, err := os.Stat("/.dockerenv")
 	return err == nil || os.Getenv("ORBISHUB_CONTAINER") == "1"
 }
+
+// A helper is optional. If it owns persisted rules, wait for the empty
+// snapshot to commit before confirming a node stop.
+func clearHostPortHops(ctx context.Context) error {
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+	if _, err := os.Stat(tuningSocket); errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Stat(legacyTuningSocket); errors.Is(err, os.ErrNotExist) {
+			for _, unit := range []string{"/etc/systemd/system/orbishub-tuning.service", "/etc/systemd/system/nodahub-tuning.service"} {
+				if _, err := os.Stat(unit); err == nil {
+					return errors.New("waiting for the host tuning helper to clear port hopping rules")
+				}
+			}
+			return nil
+		}
+	}
+	status := handleHostTuning(ctx, []byte(`{"action":"status"}`), tuningSocket)
+	if !status.OK || status.Status.HelperVersion == "" {
+		return errors.New("cannot confirm port hopping status")
+	}
+	if len(status.Status.PortHops) == 0 {
+		return nil
+	}
+	reply := handleHostTuning(ctx, []byte(`{"action":"sync_port_hopping","port_hops":[]}`), tuningSocket)
+	if !reply.OK {
+		return errors.New("clear port hopping: " + reply.Error)
+	}
+	return nil
+}

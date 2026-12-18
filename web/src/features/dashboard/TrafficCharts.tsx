@@ -33,11 +33,18 @@ type Range = TrafficSummary["range"];
 const hour = 3600;
 const day = 24 * hour;
 
-function trendBuckets(series: TrafficPoint[], step: number) {
+function trendBuckets(
+  series: TrafficPoint[],
+  step: number,
+  start?: number,
+  end?: number,
+) {
   if (!series.length) return [];
-  const first = series[0].hour;
-  const last = series[series.length - 1].hour;
-  const bucket = (time: number) => Math.floor(time / step) * step;
+  const first = start ?? series[0].hour;
+  const last = end ?? series[series.length - 1].hour;
+  const origin = start ?? 0;
+  const bucket = (time: number) =>
+    origin + Math.floor((time - origin) / step) * step;
   const buckets = new Map<number, TrafficPoint>();
   for (let time = bucket(first); time <= last; time += step) {
     buckets.set(time, { hour: time, upload: 0, download: 0 });
@@ -157,8 +164,14 @@ export function ObservatoryCard({
       summary.series[summary.series.length - 1].hour - summary.series[0].hour <=
         3 * day);
   const bucketed = useMemo(
-    () => trendBuckets(summary?.series ?? [], hourly ? hour : day),
-    [summary?.series, hourly],
+    () =>
+      trendBuckets(
+        summary?.series ?? [],
+        hourly ? hour : day,
+        summary?.window_start,
+        summary?.window_end,
+      ),
+    [summary?.series, summary?.window_start, summary?.window_end, hourly],
   );
   const peakBucket = useMemo(() => {
     let best: TrafficPoint | undefined;
@@ -206,9 +219,7 @@ export function ObservatoryCard({
       />
     );
   } else if (selectedTotal > 0 && summary.series?.length) {
-    content = (
-      <TrafficTrend series={summary.series} range={range} metric={metric} />
-    );
+    content = <TrafficTrend summary={summary} metric={metric} />;
   } else {
     content = (
       <ChartPlaceholder icon={Activity}>
@@ -494,18 +505,19 @@ export function TopologyProtocolCard({
 }
 
 export function TrafficTrend({
-  series,
-  range,
+  summary,
   metric,
-}: { series: TrafficPoint[]; range: Range; metric: Metric }) {
+}: { summary: TrafficSummary; metric: Metric }) {
   const { t, i18n } = useTranslation();
+  const { range, series, window_start, window_end } = summary;
   const hourly =
     range === "24h" ||
     (range === "all" &&
+      series.length > 0 &&
       series[series.length - 1].hour - series[0].hour <= 3 * day);
   const data = useMemo(
-    () => trendBuckets(series, hourly ? hour : day),
-    [series, hourly],
+    () => trendBuckets(series, hourly ? hour : day, window_start, window_end),
+    [series, hourly, window_start, window_end],
   );
   const multipleYears =
     data.length > 0 &&

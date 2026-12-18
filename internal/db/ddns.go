@@ -53,9 +53,14 @@ func (s *Store) GetNodeDDNSSecret(nodeID int64) (string, error) {
 	return raw, err
 }
 
-func (s *Store) UpdateNodeHost(nodeID int64, host string) error {
-	return affected(s.DB.Exec(
-		`UPDATE nodes SET config=json_set(config, '$.host', ?), updated_at=? WHERE id=?`,
-		host, time.Now().UTC(), nodeID,
-	))
+// SaveDDNSOutcome commits the address and its verified DNS state together.
+func (s *Store) SaveDDNSOutcome(nodeID int64, cfg *model.NodeDDNSConfig, host string) error {
+	if host == "" {
+		return s.SetNodeDDNS(nodeID, cfg, nil)
+	}
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	return affected(s.DB.Exec(`UPDATE nodes SET config=json_set(config, '$.host', ?, '$.ddns', json(?)), updated_at=? WHERE id=?`, host, string(data), time.Now().UTC(), nodeID))
 }

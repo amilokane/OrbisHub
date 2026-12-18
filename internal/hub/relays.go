@@ -59,6 +59,9 @@ func (s *Server) validateRelay(r model.Relay) (model.Inbound, error) {
 			if err != nil {
 				return entry, err
 			}
+			if _, err := checkedPortHops(ins, map[int]bool{r.ListenPort: true}); err != nil {
+				return entry, fmt.Errorf("%w: %v", errInvalidRelay, err)
+			}
 			for _, other := range ins {
 				if other.Enabled && other.Port == r.ListenPort {
 					return entry, fmt.Errorf("%w: listen_port %d conflicts with inbound %q", errInvalidRelay, r.ListenPort, other.Name)
@@ -124,10 +127,11 @@ func (s *Server) validateRelay(r model.Relay) (model.Inbound, error) {
 			return entry, incompatibleExit(entry.KernelType, protocol, transport)
 		}
 	}
+	lookup := s.relayLookup()
 	var primary sub.Endpoint
 	if r.Mode == "port_forward" && r.Enabled && len(r.BackupExits) > 0 {
 		var ok bool
-		primary, ok, err = s.forwardEndpoint(r)
+		primary, ok, err = lookup.forwardEndpoint(r)
 		if err != nil {
 			return entry, err
 		}
@@ -141,7 +145,7 @@ func (s *Server) validateRelay(r model.Relay) (model.Inbound, error) {
 			return entry, err
 		}
 		if r.Mode == "port_forward" && r.Enabled {
-			backup, ok, err := s.forwardEndpoint(withExit(r, b))
+			backup, ok, err := lookup.forwardEndpoint(withExit(r, b))
 			if err != nil {
 				return entry, err
 			}
@@ -245,11 +249,12 @@ func (s *Server) relaySyncEntries(r model.Relay) ([]model.Inbound, error) {
 func (s *Server) relays(w http.ResponseWriter, req *http.Request) {
 	if req.Method == http.MethodGet {
 		rows, err := s.store.ListRelays()
+		lookup := s.relayLookup()
 		for i, r := range rows {
 			if r.Mode != "port_forward" || !r.Enabled {
 				continue
 			}
-			choice, selectErr := s.selectForward(r)
+			choice, selectErr := lookup.selectForward(r)
 			if selectErr != nil {
 				result(w, nil, selectErr)
 				return
@@ -338,25 +343,49 @@ func (s *Server) relays(w http.ResponseWriter, req *http.Request) {
 	reply(w, status, r)
 }
 
+// Reuse raw configuration only within this render or request. Client profiles,
+// per-relay credentials and online status are evaluated for each candidate.
+type relayLookup struct {
+	*Server
+	inbounds map[int64]model.Inbound
+	nodes    map[int64]model.Node
+	external map[int64]model.ExternalNode
+}
+
+func (s *Server) relayLookup() *relayLookup {
+	return &relayLookup{Server: s, inbounds: make(map[int64]model.Inbound), nodes: make(map[int64]model.Node), external: make(map[int64]model.ExternalNode)}
+}
+
+func lookupRelayRow[T any](cache map[int64]T, id int64, get func(int64) (T, error)) (T, error) {
+	if row, ok := cache[id]; ok {
+		return row, nil
+	}
+	row, err := get(id)
+	if err == nil {
+		cache[id] = row
+	}
+	return row, err
+}
+
 // Read the client parameters even when the primary is disabled. Transparent
 // backups must accept profiles that clients already downloaded.
-func (s *Server) forwardEndpoint(r model.Relay) (sub.Endpoint, bool, error) {
+func (s *relayLookup) forwardEndpoint(r model.Relay) (sub.Endpoint, bool, error) {
 	return s.loadRelayTarget(r, true)
 }
 
-func (s *Server) relayTarget(r model.Relay) (sub.Endpoint, bool, error) {
+func (s *relayLookup) relayTarget(r model.Relay) (sub.Endpoint, bool, error) {
 	return s.loadRelayTarget(r, false)
 }
 
-func (s *Server) loadRelayTarget(r model.Relay, profile bool) (sub.Endpoint, bool, error) {
+func (s *relayLookup) loadRelayTarget(r model.Relay, profile bool) (sub.Endpoint, bool, error) {
 	switch r.ExitType {
 	case "inbound":
 		if r.ExitInboundID != nil {
-			in, err := s.store.GetInbound(*r.ExitInboundID)
+			in, err := lookupRelayRow(s.inbounds, *r.ExitInboundID, s.store.GetInbound)
 			if err != nil || (!profile && !in.Enabled) {
 				return sub.Endpoint{}, false, err
 			}
-			n, err := s.store.GetNodeConfig(in.NodeID)
+			n, err := lookupRelayRow(s.nodes, in.NodeID, s.store.GetNodeConfig)
 			if err != nil || (!profile && !nodeAvailable(n, time.Now())) {
 				return sub.Endpoint{}, false, err
 			}
@@ -381,7 +410,7 @@ func (s *Server) loadRelayTarget(r model.Relay, profile bool) (sub.Endpoint, boo
 		}
 	case "external":
 		if r.ExitExternalID != nil {
-			n, err := s.store.GetExternalNode(*r.ExitExternalID)
+			n, err := lookupRelayRow(s.external, *r.ExitExternalID, s.store.GetExternalNode)
 			if err != nil || (!profile && !n.Enabled) {
 				return sub.Endpoint{}, false, err
 			}
@@ -417,6 +446,7 @@ func (s *Server) relayOutbounds(id int64, kind string) ([]spec.RelayOutbound, er
 	if err != nil {
 		return nil, err
 	}
+	lookup := s.relayLookup()
 	var out []spec.RelayOutbound
 	for _, r := range rows {
 		candidates := make([]model.Relay, 0, 1+len(r.BackupExits))
@@ -432,7 +462,7 @@ func (s *Server) relayOutbounds(id int64, kind string) ([]spec.RelayOutbound, er
 			var healthy []spec.RelayTarget
 			var fallback []spec.RelayTarget
 			for idx, cand := range candidates {
-				ep, ok, err := s.relayTarget(cand)
+				ep, ok, err := lookup.relayTarget(cand)
 				if err != nil && !errors.Is(err, sql.ErrNoRows) {
 					if idx == 0 {
 						return nil, err
@@ -471,7 +501,7 @@ func (s *Server) relayOutbounds(id int64, kind string) ([]spec.RelayOutbound, er
 			continue
 		}
 
-		ep, available, err := s.relayTarget(r)
+		ep, available, err := lookup.relayTarget(r)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
@@ -486,7 +516,7 @@ func (s *Server) relayOutbounds(id int64, kind string) ([]spec.RelayOutbound, er
 				alt.ExitType = backup.ExitType
 				alt.ExitInboundID = backup.ExitInboundID
 				alt.ExitExternalID = backup.ExitExternalID
-				bep, bok, berr := s.relayTarget(alt)
+				bep, bok, berr := lookup.relayTarget(alt)
 				if berr != nil && !errors.Is(berr, sql.ErrNoRows) {
 					continue
 				}
@@ -529,9 +559,9 @@ type forwardChoice struct {
 	incompatible bool
 }
 
-func (s *Server) selectForward(r model.Relay) (forwardChoice, error) {
+func (s *relayLookup) selectForward(r model.Relay) (forwardChoice, error) {
 	choice := forwardChoice{status: "unavailable"}
-	entry, err := s.store.GetInbound(r.EntryInboundID)
+	entry, err := lookupRelayRow(s.inbounds, r.EntryInboundID, s.store.GetInbound)
 	if err != nil {
 		return choice, err
 	}
@@ -592,12 +622,13 @@ func (s *Server) relayPortForwards(nodeID int64, kind string) ([]spec.PortForwar
 	if err != nil {
 		return nil, err
 	}
+	lookup := s.relayLookup()
 	var out []spec.PortForward
 	for _, r := range rows {
 		if r.ListenPort < 1 || r.ListenPort > 65535 {
 			continue
 		}
-		choice, err := s.selectForward(r)
+		choice, err := lookup.selectForward(r)
 		if err != nil {
 			return nil, err
 		}
@@ -637,11 +668,12 @@ func (s *Server) probeRelayHandler(w http.ResponseWriter, req *http.Request) {
 	}
 	var ep sub.Endpoint
 	var available bool
+	lookup := s.relayLookup()
 	if r.Mode == "port_forward" {
-		choice, selectErr := s.selectForward(r)
+		choice, selectErr := lookup.selectForward(r)
 		ep, available, err = choice.endpoint, choice.status != "unavailable", selectErr
 	} else {
-		ep, available, err = s.relayTarget(r)
+		ep, available, err = lookup.relayTarget(r)
 	}
 	if err != nil {
 		result(w, nil, err)

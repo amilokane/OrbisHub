@@ -219,6 +219,10 @@ func (m *WSManager) request(ctx context.Context, q *peer, t string, v any, stopp
 	if q == nil {
 		return p.Envelope{}, errors.New("offline")
 	}
+	// A queued command must never target a different database generation.
+	if epoch, ok := ctx.Value(restoreEpochKey{}).(uint64); ok && epoch != q.epoch {
+		return p.Envelope{}, errors.New("database restored during command")
+	}
 	rid := uuid.NewString()
 	if kick, ok := v.(p.KickUserPayload); t == p.KickUser && ok {
 		for i, name := range kick.Identifiers {
@@ -381,7 +385,7 @@ func (s *Server) gateway(w http.ResponseWriter, r *http.Request) {
 	up := websocket.Upgrader{HandshakeTimeout: 5 * time.Second, Error: func(w http.ResponseWriter, r *http.Request, status int, e error) {
 		fail(w, status, "websocket upgrade failed")
 	}}
-	c, e := up.Upgrade(w, r, nil)
+	c, e := up.Upgrade(w, r, http.Header{p.AccessLogReceiptHeader: {"1"}})
 	if e != nil {
 		return
 	}
@@ -431,7 +435,7 @@ func (s *Server) gateway(w http.ResponseWriter, r *http.Request) {
 			s.syncDependentRelaysAsync(n.ID, q.epoch)
 		}
 	}()
-	c.SetReadLimit(1 << 20)
+	c.SetReadLimit(p.MaxAgentMessageBytes)
 	// WS control frames keep the connection alive independently of the
 	// configurable metrics interval, including with older Agents.
 	c.SetPongHandler(func(string) error { return c.SetReadDeadline(time.Now().Add(45 * time.Second)) })
@@ -471,7 +475,7 @@ func (s *Server) receive(id int64, q *peer, env p.Envelope) bool {
 	case p.Hello:
 		s.gate.Lock()
 		defer s.gate.Unlock()
-	case p.Heartbeat, p.TrafficReport, p.AccessLogBatch:
+	case p.Heartbeat, p.TrafficReport:
 		s.restoreMu.RLock()
 		defer s.restoreMu.RUnlock()
 	}
@@ -552,7 +556,7 @@ func (s *Server) receive(id int64, q *peer, env p.Envelope) bool {
 		return s.traffic(id, env.Payload)
 	case p.AccessLogBatch:
 		m.mu.Unlock()
-		return s.recordAccessLogs(id, env.Payload)
+		return s.recordAccessLogs(id, q, env)
 	case p.CommandAck, p.ConfigAck, p.LogsAck, p.ProbeLatencyAck, p.ProbeRealitySNIAck, p.ProbeUnlockAck, p.DetectPublicIPAck, p.TraceRouteAck, p.HostTuningAck, p.LinkTestAck, p.Pong:
 		if ch := q.pending[env.RequestID]; ch != nil {
 			select {

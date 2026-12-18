@@ -26,6 +26,7 @@ import {
 } from "../features/dashboard/OverviewLists";
 import { OverviewStats } from "../features/dashboard/OverviewStats";
 import { dashboardTodos } from "../features/dashboard/health";
+import { effectiveTargets } from "../features/latency/latencyModel";
 import "../features/dashboard/overview.css";
 
 export default function DashboardPage() {
@@ -41,27 +42,45 @@ export default function DashboardPage() {
   );
   const data = dashboard.data;
 
+  const online = (data?.nodes ?? []).filter(
+    (n) =>
+      n.enabled &&
+      n.online &&
+      effectiveTargets(n, settings.data?.latency_targets ?? []).length > 0,
+  );
   const probeAll = useMutation({
     mutationFn: async () => {
-      const online = (data?.nodes ?? []).filter(
-        (n) => n.enabled && n.online && n.latency_targets?.points.length !== 0,
-      );
-      if (!online.length) return 0;
-      const settled = await Promise.allSettled(
+      const results = await Promise.allSettled(
         online.map((n) => api<NodeLatency>(`nodes/${n.id}/probe`, "POST")),
       );
-      return settled.filter((r) => r.status === "fulfilled").length;
+      const failures: string[] = [];
+      let count = 0;
+      for (const [index, result] of results.entries()) {
+        if (result.status === "rejected")
+          failures.push(`${online[index].name} · ${String(result.reason)}`);
+        else if (result.value.points?.length) count++;
+      }
+      return {
+        count,
+        failures,
+        skipped: online.length - count - failures.length,
+      };
     },
-    onSuccess: async (probed) => {
+    onSuccess: async ({ count, failures, skipped }) => {
       await Promise.all([
         client.invalidateQueries({ queryKey: ["dashboard"] }),
         client.invalidateQueries({ queryKey: ["nodes"] }),
       ]);
-      toast.success(
-        probed > 0
-          ? t("dashboard.probeAllDone", { count: probed })
-          : t("dashboard.probeAllEmpty"),
-      );
+      if (failures.length || skipped) {
+        const message = t("dashboard.probeSummary", {
+          count,
+          failed: failures.length,
+          skipped,
+        });
+        const notify = count ? toast.warning : toast.error;
+        notify(message, { description: failures.slice(0, 3).join(" · ") });
+      } else if (count) toast.success(t("dashboard.probeAllDone", { count }));
+      else toast.info(t("dashboard.probeAllEmpty"));
     },
     onError: (err) => toast.error(err.message),
   });
@@ -91,10 +110,7 @@ export default function DashboardPage() {
     setNotifyOpen(true);
   }
 
-  const onlineProbingCount = (data?.nodes ?? []).filter(
-    (n) => n.enabled && n.online && n.latency_targets?.points.length !== 0,
-  ).length;
-
+  const onlineProbingCount = online.length;
   return (
     <div className="overview">
       <header className="overviewHeader">

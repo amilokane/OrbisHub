@@ -38,6 +38,24 @@ func scanUser(r scanner, withPullDetails bool) (u model.User, e error) {
 func (s *Store) GetUser(id int64) (model.User, error) {
 	return scanUser(s.Reader().QueryRow(usersWithPullDetails+` WHERE users.id=? GROUP BY users.id`, id), true)
 }
+
+// UsersForBatch avoids the per-user subscription statistics joins during mutations.
+func (s *Store) UsersForBatch(ids []int64) (map[int64]model.User, error) {
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.queryUserRows("SELECT "+userCols+",0,0,NULL FROM users WHERE id IN (SELECT value FROM json_each(?))", false, string(raw))
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[int64]model.User, len(rows))
+	for _, u := range rows {
+		byID[u.ID] = u
+	}
+	return byID, nil
+}
+
 func (s *Store) UserByName(name string) (model.User, error) {
 	return scanUser(s.Reader().QueryRow(`SELECT `+userCols+`,0,0,NULL FROM users WHERE username=?`, name), false)
 }
@@ -165,11 +183,19 @@ func (p UserPatch) Apply(u *model.User) {
 }
 
 func (s *Store) PatchUser(id int64, p UserPatch) (model.User, error) {
+	if err := s.WriteUserPatch(id, p); err != nil {
+		return model.User{}, err
+	}
+	return s.GetUser(id)
+}
+
+// WriteUserPatch updates just the supplied fields without loading pull statistics.
+func (s *Store) WriteUserPatch(id int64, p UserPatch) error {
 	var policy *string
 	if p.Policy != nil {
 		b, err := json.Marshal(p.Policy)
 		if err != nil {
-			return model.User{}, err
+			return err
 		}
 		encoded := string(b)
 		policy = &encoded
@@ -186,10 +212,7 @@ func (s *Store) PatchUser(id int64, p UserPatch) (model.User, error) {
 			policy_group_id=coalesce(?,policy_group_id),policy_json=coalesce(?,policy_json),remark=coalesce(?,remark),updated_at=? WHERE id=?`,
 			p.Username, p.Enabled, p.TrafficLimit, p.ResetDay, p.ExpireAt, p.PolicyGroupID, policy, p.Remark, time.Now().UTC(), id))
 	}
-	if err != nil {
-		return model.User{}, err
-	}
-	return s.GetUser(id)
+	return err
 }
 
 func (s *Store) SuspendIfActive(id, now, until int64, limit int) (bool, error) {

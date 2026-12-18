@@ -370,6 +370,25 @@ export function BackupSettingsTab({
                   ? t("backupSettings.schedule.statusOk")
                   : t("backupSettings.schedule.statusFailed")}
               </Badge>
+              {savedStatus.last_status === "failed" &&
+                !!savedStatus.last_success_at && (
+                  <span>
+                    {t("backupSettings.schedule.lastSuccess", {
+                      time: new Date(
+                        savedStatus.last_success_at * 1000,
+                      ).toLocaleString(i18n.language),
+                    })}
+                  </span>
+                )}
+              {savedStatus.enabled && !!savedStatus.next_retry_at && (
+                <span>
+                  {t("backupSettings.schedule.nextRetry", {
+                    time: new Date(
+                      savedStatus.next_retry_at * 1000,
+                    ).toLocaleString(i18n.language),
+                  })}
+                </span>
+              )}
               {savedStatus.last_error && (
                 <small className="backupErrorInline">
                   {savedStatus.last_error}

@@ -121,13 +121,26 @@ func (s *Server) endpoints(u model.User, now time.Time) ([]sub.Endpoint, error) 
 	if e != nil {
 		return nil, e
 	}
+	var lookup *relayLookup
 	for i, r := range relays {
 		// ExportAll already filters single exits using the same active nodes,
 		// enabled inbounds and the requesting user's policy.
 		if r.Mode != "port_forward" || len(r.BackupExits) == 0 {
 			continue
 		}
-		choice, err := s.selectForward(r)
+		if lookup == nil {
+			lookup = s.relayLookup()
+			for _, n := range ns {
+				lookup.nodes[n.ID] = n
+			}
+			for _, in := range ins {
+				lookup.inbounds[in.ID] = in
+			}
+			for _, ext := range exts {
+				lookup.external[ext.ID] = ext
+			}
+		}
+		choice, err := lookup.selectForward(r)
 		if err != nil {
 			return nil, err
 		}

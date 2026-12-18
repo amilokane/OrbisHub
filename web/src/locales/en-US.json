@@ -138,6 +138,9 @@
       "policy": "Change access policy",
       "policyHint": "This policy will replace the existing access rules for the selected accounts ({{count}}).",
       "confirmReset": "Reset current traffic usage to zero for the selected accounts ({{count}})?",
+      "skipped": "Skipped {{count}} accounts.",
+      "skippedUnlimited": "Skipped {{count}} accounts with unlimited traffic.",
+      "skippedPermanent": "Skipped {{count}} accounts with permanent access.",
       "summary": "Batch complete. Succeeded {{success}} · Failed {{failed}}.",
       "hidden": "{{count}} outside current filter",
       "delete": "Delete selected",
@@ -167,7 +170,7 @@
       "categories": {
         "all": "All types",
         "admin": "Admin actions",
-        "sub": "Subscription pulls",
+        "sub": "Subscription activity",
         "system": "System events"
       },
       "ranges": {
@@ -189,6 +192,7 @@
         "reset_credentials": "Credentials reset",
         "policy": "Policy updated",
         "delete": "Deleted",
+        "self_reset_token": "Self-service subscription token reset",
         "pull": "Sub pulled",
         "monthly_reset": "Monthly reset",
         "quota_warn": "Quota warning",
@@ -637,6 +641,8 @@
       "enable": "Enable scheduled backup",
       "runNow": "Backup Now",
       "runSuccess": "Backup completed: {{file}} (delivered: {{targets}})",
+      "lastSuccess": "Last success {{time}}",
+      "nextRetry": "Retry failed destinations from {{time}}",
       "lastRun": "Last run: {{time}}",
       "statusOk": "OK",
       "statusFailed": "Failed",
@@ -840,6 +846,7 @@
   "network": "Network throughput",
   "expiry": "Expiring certificates",
   "fleet": {
+    "incomplete": "{{failed}} hosts failed, {{partial}} partially completed",
     "button": "Fleet Ops",
     "title": "Fleet Batch Operations",
     "desc": "Run rolling Agent upgrades, kernel upgrades, config sync, restarts, or inbound blueprints across multiple hosts.",
@@ -878,7 +885,8 @@
     "syncPending": "Syncing",
     "syncOK": "Synced",
     "syncRetry": "Retry at {{time}}",
-    "logStats": "{{queued}} queued · {{dropped}} dropped",
+    "logStats": "{{queued}} queued · {{dropped}} dropped on overflow",
+    "deliveryErrors": " · {{count}} delivery errors",
     "logsUnavailable": "Access log queue metrics unavailable",
     "syncOffline": "Node offline, awaiting reconnection",
 
@@ -935,6 +943,7 @@
       "partialSaveError": "Partially saved; failed to save: {{detail}}"
     },
     "kernel": {
+      "logsTruncated": "Log size limit reached. Showing the latest {{count}} lines.",
       "install": "Install",
       "sync": "Sync",
       "restart": "Restart",
@@ -1550,6 +1559,7 @@
     }
   },
   "dashboard": {
+    "probeSummary": "Probes completed on {{count}} hosts, {{failed}} failed, {{skipped}} skipped",
     "range": "Traffic time range",
     "rate": "Live throughput",
     "activeUsers": "Active users",
@@ -2098,6 +2108,7 @@
     "sessionsRevoked": "All other sessions have been revoked"
   },
   "auditLogs": {
+    "exportCount": "Exported {{count}} records",
     "title": "Admin Audit Logs",
     "desc": "Recent administrator sign-ins, security events, and configuration changes (retained for 90 days).",
     "metricLoaded": "Loaded records",
@@ -2207,6 +2218,7 @@
     "secretKeepHint": "Leave blank to keep saved credential"
   },
   "blueprints": {
+    "partial": "Created {{count}} inbounds. Skipped {{reasons}}",
     "button": "Blueprints",
     "title": "Deploy Inbound Blueprint",
     "desc": "Provision a standardized multi-protocol inbound bundle with automatic port allocation, key generation, and optional Reality SNI selection.",

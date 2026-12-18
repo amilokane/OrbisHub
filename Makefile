@@ -14,10 +14,13 @@ web:
 	pnpm --dir web install --frozen-lockfile
 	pnpm --dir web build
 
-test:
+web/dist/index.html:
+	$(MAKE) web
+
+test: web/dist/index.html
 	go test -v ./...
 
-lint:
+lint: web/dist/index.html
 	test -z "$$(gofmt -l cmd internal deploy web/embed.go)"
 	go vet ./...
 

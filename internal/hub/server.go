@@ -75,14 +75,6 @@ type Server struct {
 	OnRestart             func()
 }
 
-func (s *Server) SetNotificationClient(c *http.Client) {
-	s.notificationClient = c
-}
-
-func (s *Server) SetExternalSubClient(c *http.Client) {
-	s.externalSubClient = c
-}
-
 func (s *Server) goBackground(fn func()) {
 	s.bgWG.Add(1)
 	go func() {
@@ -346,7 +338,7 @@ func NewServer(cfg config.HubConfig, store *db.Store, webFS fs.FS) *Server {
 					w.Header().Add("Vary", "Origin")
 					w.Header().Set("Access-Control-Allow-Origin", o)
 					w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Idempotency-Key, X-Backup-Passphrase, X-Backup-Passphrase-Base64")
-					w.Header().Set("Access-Control-Expose-Headers", "Content-Disposition, X-Backup-Encrypted")
+					w.Header().Set("Access-Control-Expose-Headers", "Content-Disposition, X-Backup-Encrypted, X-Export-Count")
 					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 					if r.Method == "OPTIONS" {
 						w.WriteHeader(204)

@@ -73,11 +73,7 @@ function TrafficDetails({ data }: { data: TrafficSummary }) {
           <section className="userTrafficTrend">
             <h3>{t("charts.trend")}</h3>
             {data.series.length > 0 ? (
-              <TrafficTrend
-                metric="total"
-                range={data.range}
-                series={data.series}
-              />
+              <TrafficTrend metric="total" summary={data} />
             ) : (
               <p>{t("trafficEmpty")}</p>
             )}

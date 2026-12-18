@@ -164,6 +164,8 @@ export interface BackupScheduleConfig {
   webdav_password: string;
   webdav_password_configured?: boolean;
   last_run_at?: number;
+  last_success_at?: number;
+  next_retry_at?: number;
   last_status?: string;
   last_error?: string;
 }
@@ -457,7 +459,10 @@ export interface UserOnlineIPsResponse {
   window_seconds: number;
 }
 export interface Node {
-  access_logs?: Record<string, { queued: number; dropped: number }>;
+  access_logs?: Record<
+    string,
+    { queued: number; dropped: number; delivery_errors?: number }
+  >;
   sync_results?: Record<
     string,
     {
@@ -613,7 +618,7 @@ export interface FleetOpResult {
   node_id: number;
   node_name: string;
   kernel_type?: string;
-  status: "ok" | "skipped" | "failed";
+  status: "ok" | "skipped" | "failed" | "partial";
   message?: string;
   version?: string;
 }
@@ -791,6 +796,8 @@ export async function downloadAuditLogs(params: URLSearchParams) {
   link.click();
   link.remove();
   window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  const count = res.headers.get("X-Export-Count");
+  return count === null ? null : Number(count);
 }
 export async function downloadUserLogs(
   kind: "activity" | "access",
@@ -810,6 +817,8 @@ export async function downloadUserLogs(
   link.click();
   link.remove();
   window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  const count = res.headers.get("X-Export-Count");
+  return count === null ? null : Number(count);
 }
 export async function restoreBackup(
   file: File,
@@ -904,6 +913,8 @@ export interface UserTraffic {
   download: number;
 }
 export interface TrafficSummary {
+  window_start?: number;
+  window_end?: number;
   range: "24h" | "7d" | "30d" | "all";
   total_upload: number;
   total_download: number;

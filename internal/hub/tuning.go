@@ -5,9 +5,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -15,9 +17,11 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/orbishub/orbishub/internal/db"
+	"github.com/orbishub/orbishub/internal/kernel"
 	"github.com/orbishub/orbishub/internal/kernel/spec"
 	"github.com/orbishub/orbishub/internal/model"
 	p "github.com/orbishub/orbishub/internal/protocol"
+	"github.com/orbishub/orbishub/internal/tuning"
 )
 
 type tuningJob struct {
@@ -47,28 +51,64 @@ func (s *Server) nodePortHopRules(nodeID int64) ([]p.PortHopRule, error) {
 	if err != nil {
 		return nil, err
 	}
+	ports, err := s.portForwardPortsByNode(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	return checkedPortHops(ins, ports)
+}
+
+func inboundHopRanges(in model.Inbound) ([]spec.PortHopRange, string, error) {
+	if !in.Enabled || in.KernelType != spec.TypeSingbox || in.Protocol != "hysteria2" {
+		return nil, "", nil
+	}
+	var cfg spec.InboundConfig
+	if err := json.Unmarshal([]byte(in.ConfigJSON), &cfg); err != nil {
+		return nil, "", errors.New("invalid port hopping configuration")
+	}
+	return spec.ParsePortHopRanges(cfg.Hy2HopPorts)
+}
+
+// Use the helper's validation on the proposed snapshot, including any saved
+// forward listeners and ordinary UDP sockets the helper cannot see.
+func checkedPortHops(ins []model.Inbound, forwardPorts map[int]bool) ([]p.PortHopRule, error) {
 	rules := []p.PortHopRule{}
+	udp := map[int]string{}
+	for port := range forwardPorts {
+		udp[port] = "port_forward"
+	}
 	for _, in := range ins {
-		if !in.Enabled || in.KernelType != spec.TypeSingbox || in.Protocol != "hysteria2" {
+		if !in.Enabled {
 			continue
 		}
-		var cfg spec.InboundConfig
-		if in.ConfigJSON == "" || json.Unmarshal([]byte(in.ConfigJSON), &cfg) != nil {
-			return nil, errors.New("invalid port hopping configuration")
+		if adapter, ok := kernel.Default.Get(in.KernelType); ok && slices.Contains(adapter.PortNetworks(in), "udp") {
+			udp[in.Port] = in.Name
 		}
-		if strings.TrimSpace(cfg.Hy2HopPorts) == "" {
+	}
+	for _, in := range ins {
+		ranges, norm, err := inboundHopRanges(in)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", in.Name, err)
+		}
+		if len(ranges) == 0 {
 			continue
 		}
-		_, norm, err := spec.ParsePortHopRanges(cfg.Hy2HopPorts)
-		if err != nil || norm == "" {
-			return nil, errors.New("invalid port hopping ranges")
+		for port, name := range udp {
+			if port == in.Port {
+				continue
+			}
+			for _, r := range ranges {
+				if port >= r.Start && port <= r.End {
+					return nil, fmt.Errorf("%s: hopping range %s overlaps UDP port %d (%s)", in.Name, r.String(), port, name)
+				}
+			}
 		}
 		rules = append(rules, p.PortHopRule{
 			ListenPort: in.Port,
 			PortRanges: strings.Split(norm, ","),
 		})
 	}
-	return rules, nil
+	return tuning.ValidatePortHopRules(rules)
 }
 
 func (s *Server) applyPortHops(ctx context.Context, nodeID int64, q *peer, attempt uint64, discover bool, retryDelay time.Duration) (response p.TuningReply, err error) {

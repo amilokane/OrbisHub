@@ -510,10 +510,6 @@ var restrictedAICountries = map[string]bool{
 	"CN": true, "HK": true, "MO": true, "RU": true, "BY": true, "IR": true, "KP": true, "SY": true, "CU": true,
 }
 
-func runUnlockProbe(parent context.Context, req p.ProbeUnlockPayload, ep unlockProbeEndpoints) (model.NodeUnlockProbe, error) {
-	return runUnlockProbeWithPolicy(parent, req, ep, true)
-}
-
 func runUnlockProbeWithPolicy(parent context.Context, req p.ProbeUnlockPayload, ep unlockProbeEndpoints, allowLocal bool) (model.NodeUnlockProbe, error) {
 	timeout := 6 * time.Second
 	if req.TimeoutMs >= 1000 && req.TimeoutMs <= 15000 {

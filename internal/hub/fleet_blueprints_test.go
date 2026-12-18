@@ -101,6 +101,13 @@ func TestInboundBlueprintsAndPortAllocation(t *testing.T) {
 		t.Fatalf("unexpected hy2 config: %+v", hy2Cfg)
 	}
 
+	// An overlapping range rejects the entire plan before creating its TCP entry.
+	f.request("POST", fmt.Sprintf("/api/nodes/%d/blueprints/apply", node.ID),
+		`{"blueprint_id":"reality_hy2","name_prefix":"another","hy2_hop_ports":"20999-21100"}`, 400, nil)
+	if saved, err := f.store.ListInboundsByNode(node.ID); err != nil || len(saved) != 2 {
+		t.Fatalf("invalid blueprint changed inbounds: count=%d err=%v", len(saved), err)
+	}
+
 	// Applying residential_exit next must automatically avoid already-used TCP 443.
 	var second struct {
 		Created []model.Inbound `json:"created"`

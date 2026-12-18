@@ -290,8 +290,15 @@ func TestEncryptedBackupAndScheduledDelivery(t *testing.T) {
 	oldTime := time.Now().Add(-48 * time.Hour)
 	_ = os.Chtimes(filepath.Join(bdir, "orbishub-backup-20200101-000001.json"), oldTime, oldTime)
 	_ = os.Chtimes(filepath.Join(bdir, "orbishub-backup-20200101-000002.json"), oldTime.Add(time.Hour), oldTime.Add(time.Hour))
+	unrelated := filepath.Join(bdir, "settings.json")
+	if err := os.WriteFile(unrelated, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	f.srv.pruneLocalBackups(bdir, 2)
 
+	if _, err := os.Stat(unrelated); err != nil {
+		t.Fatal("unrelated file pruned", err)
+	}
 	var snaps []model.BackupSnapshot
 	f.do("GET", "/api/backup/snapshots", "", nil, 200, &snaps)
 	if len(snaps) != 2 {
@@ -309,6 +316,46 @@ func TestEncryptedBackupAndScheduledDelivery(t *testing.T) {
 	mu.Unlock()
 	if gotTG != 1 || gotDAV != 2 || !bytes.Contains(failed, []byte("telegram: encrypted backup required")) || !bytes.Contains(failed, []byte("delivered to local, webdav")) {
 		t.Fatalf("unsafe or missing delivery: telegram=%d, webdav=%d, %s", gotTG, gotDAV, failed)
+	}
+}
+
+func TestScheduledBackupRetriesOnlyMissingTargets(t *testing.T) {
+	f := setupWhitebox(t)
+	f.do("PUT", "/api/settings", `{"backup_schedule":{"enabled":true,"interval":"weekly","target_local":true,"target_telegram":true}}`, nil, 200, nil)
+	if _, err := f.srv.executeScheduledBackup(t.Context(), false, nil); err == nil {
+		t.Fatal("expected Telegram failure")
+	}
+	settings, err := f.store.GetAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := settings.BackupSchedule
+	if cfg.LastRunAt == 0 || cfg.LastSuccessAt != 0 || cfg.NextRetryAt <= cfg.LastRunAt || cfg.RetryTargets != "telegram" {
+		t.Fatalf("invalid retry state: %+v", cfg.BackupRunState)
+	}
+	if got, _ := backupTargets(cfg, false, cfg.NextRetryAt-1); len(got) != 0 {
+		t.Fatal("retry started early", got)
+	}
+	if got, retry := backupTargets(cfg, false, cfg.NextRetryAt); !retry || strings.Join(got, ",") != "telegram" {
+		t.Fatal("retry targets", got)
+	}
+	if got, retry := backupTargets(cfg, true, cfg.LastRunAt); retry || len(got) != 2 {
+		t.Fatal("manual targets", got)
+	}
+	if got, retry := backupTargets(cfg, false, cfg.LastRunAt+7*86400); retry || len(got) != 2 {
+		t.Fatal("next cycle", got)
+	}
+	f.srv.recordBackupRunStatus(f.srv.restoreEpoch.Load(), cfg, true, nil, "")
+	settings, err = f.store.GetAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	recovered := settings.BackupSchedule
+	if recovered.LastStatus != "ok" || recovered.LastSuccessAt == 0 || recovered.NextRetryAt != 0 || recovered.RetryTargets != "" || recovered.LastFullAttemptAt != cfg.LastFullAttemptAt {
+		t.Fatalf("state after successful retry: %+v", recovered.BackupRunState)
+	}
+	if got, _ := backupTargets(recovered, false, cfg.NextRetryAt+1); len(got) != 0 {
+		t.Fatalf("retried after recovery: %v", got)
 	}
 }
 
@@ -790,7 +837,7 @@ func TestPortForwardRelayFailoverAndProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.do("PUT", path, patch, nil, 400, nil)
-	choice, err := f.srv.selectForward(rSB)
+	choice, err := f.srv.relayLookup().selectForward(rSB)
 	if err != nil || !choice.incompatible {
 		t.Fatal("legacy incompatible backup was not flagged", err)
 	}

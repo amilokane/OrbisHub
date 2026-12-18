@@ -87,10 +87,10 @@ export function ExternalSubscriptionModal({
         );
       } else if (!("synced" in res)) {
         toast.success(t("externalNodes.subSaved"));
-      } else if (res.sync_error) {
+      } else if (res.sync_error || res.subscription.last_error) {
         toast.warning(
           t("externalNodes.subSavedSyncError", {
-            reason: res.sync_error,
+            reason: res.sync_error || res.subscription.last_error,
           }),
         );
       } else {

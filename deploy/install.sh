@@ -152,6 +152,26 @@ download_binary() {
   dl_dir=
 }
 
+read_hub_address() {
+  check_host=127.0.0.1
+  check_port=8080
+  if [[ -r /etc/orbishub-hub.env ]]; then
+    while IFS='=' read -r key value || [[ -n $key ]]; do
+      value=${value%$'\r'}
+      case "$value" in \"*\"|\'*\') value=${value:1:-1} ;; esac
+      case "$key" in
+        ORBISHUB_HOST) check_host=${value:-127.0.0.1} ;;
+        ORBISHUB_PORT) check_port=${value:-8080} ;;
+      esac
+    done < /etc/orbishub-hub.env
+  fi
+  case "$check_host" in
+    0.0.0.0|::|'[::]') check_host=127.0.0.1 ;;
+    '['*']') ;;
+    *:*) check_host="[$check_host]" ;;
+  esac
+}
+
 if [[ $action == upgrade ]]; then
   if [[ $mode == systemd ]]; then
     install -d -m 0750 -o orbishub -g orbishub /var/lib/orbishub/bin
@@ -163,23 +183,7 @@ if [[ $action == upgrade ]]; then
       systemctl daemon-reload
     fi
     systemctl restart orbishub-hub.service
-    check_host=127.0.0.1
-    check_port=8080
-    if [[ -r /etc/orbishub-hub.env ]]; then
-      while IFS='=' read -r key value || [[ -n $key ]]; do
-        value=${value%$'\r'}
-        case "$value" in \"*\"|\'*\') value=${value:1:-1} ;; esac
-        case "$key" in
-          ORBISHUB_HOST) check_host=${value:-127.0.0.1} ;;
-          ORBISHUB_PORT) check_port=${value:-8080} ;;
-        esac
-      done < /etc/orbishub-hub.env
-    fi
-    case "$check_host" in
-      0.0.0.0|::|'[::]') check_host=127.0.0.1 ;;
-      '['*']') ;;
-      *:*) check_host="[$check_host]" ;;
-    esac
+    read_hub_address
     for ((attempt=1; attempt<=15; attempt++)); do
       if curl -fsSg --max-time 2 "http://${check_host}:${check_port}/healthz"; then
         echo
@@ -259,7 +263,7 @@ for tool in curl openssl sha256sum realpath; do
   command -v "$tool" >/dev/null || die "Install $tool before running this installer."
 done
 
-admin_password=$(openssl rand -hex 24)
+admin_password=
 public_url="https://${domain}"
 if [[ $https_port != 443 ]]; then
   public_url="https://${domain}:${https_port}"
@@ -276,7 +280,11 @@ if [[ $mode == systemd ]]; then
   download_binary /var/lib/orbishub/bin/orbishub
   chown orbishub:orbishub /var/lib/orbishub/bin/orbishub
   ln -sfn /var/lib/orbishub/bin/orbishub /usr/local/bin/orbishub
-  cat > /etc/orbishub-hub.env <<EOF
+  if [[ ! -e /etc/orbishub-hub.env ]]; then
+    if [[ ! -s /var/lib/orbishub/orbishub.db && ! -s /var/lib/orbishub/nodahub.db ]]; then
+      admin_password=$(openssl rand -hex 24)
+    fi
+    cat > /etc/orbishub-hub.env <<EOF
 ORBISHUB_HOST=127.0.0.1
 ORBISHUB_PORT=8080
 ORBISHUB_DATA_DIR=/var/lib/orbishub
@@ -285,8 +293,10 @@ ORBISHUB_ADMIN_PASS=$admin_password
 ORBISHUB_TRUST_PROXY=true
 ORBISHUB_TRUSTED_PROXIES=127.0.0.1/32,::1/128
 EOF
-  chmod 0600 /etc/orbishub-hub.env
-  chown root:root /etc/orbishub-hub.env
+    chmod 0600 /etc/orbishub-hub.env
+    chown root:root /etc/orbishub-hub.env
+  fi
+  read_hub_address
   cat > /etc/systemd/system/orbishub-hub.service <<'UNIT'
 [Unit]
 Description=OrbisHub Hub
@@ -317,7 +327,7 @@ UNIT
       DEBIAN_FRONTEND=noninteractive apt-get update -qq
       DEBIAN_FRONTEND=noninteractive apt-get install -y -qq caddy
     else
-      die 'Install caddy (or configure your reverse proxy manually to 127.0.0.1:8080).'
+      die "Install caddy (or configure your reverse proxy manually to ${check_host}:${check_port})."
     fi
   fi
   install -d -m 0755 /etc/caddy/conf.d
@@ -327,7 +337,7 @@ UNIT
   cat > /etc/caddy/conf.d/orbishub.caddy <<EOF
 ${domain}:${https_port} {
 	encode zstd gzip
-	reverse_proxy 127.0.0.1:8080
+	reverse_proxy ${check_host}:${check_port}
 }
 EOF
   chmod 0644 /etc/caddy/conf.d/orbishub.caddy
@@ -350,6 +360,7 @@ else
   fi
   install_id=$(printf '%s' "$install_dir" | sha256sum | cut -c1-12)
   install -d -m 0750 "$install_dir/deploy"
+  admin_password=$(openssl rand -hex 24)
   cat > "$install_dir/.env" <<EOF
 ORBISHUB_DOMAIN=$domain
 ORBISHUB_HTTPS_PORT=$https_port
@@ -417,6 +428,14 @@ EOF
     -f "$install_dir/deploy/docker-compose.quickstart.yml" up -d
 fi
 
+print_login() {
+  if [[ -n $admin_password ]]; then
+    printf 'Save the initial password for admin now: %s\n' "$admin_password"
+  else
+    printf 'Use your existing administrator credentials. For a new database with a retained environment, check /etc/orbishub-hub.env or the Hub service log.\n'
+  fi
+}
+
 ready=false
 for _ in {1..30}; do
   if curl -fsS --connect-timeout 5 --max-time 10 "${public_url}/healthz" >/dev/null; then
@@ -427,12 +446,12 @@ for _ in {1..30}; do
 done
 if [[ $ready != true ]]; then
   printf 'Hub and Caddy are running, but HTTPS health check did not pass yet. Check DNS and inbound ports 80/%s.\n' "$https_port" >&2
-  printf 'The initial admin password is: %s\n' "$admin_password" >&2
+  print_login >&2
   exit 1
 fi
 
-printf 'OrbisHub is ready (%s mode). The admin username is admin.\n' "$mode"
-printf 'Save this initial admin password now: %s\n' "$admin_password"
+printf 'OrbisHub is ready (%s mode).\n' "$mode"
+print_login
 printf 'HTTPS health check passed. Sign in at %s\n' "$public_url"
 if [[ $https_port != 443 ]]; then
   printf 'Port 443 is free for a co-located proxy node. Set hub_public_url to %s in Settings.\n' "$public_url"

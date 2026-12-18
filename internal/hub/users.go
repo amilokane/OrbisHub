@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -316,6 +317,16 @@ func (req *batchUsersRequest) validate() error {
 	return nil
 }
 
+func (req batchUsersRequest) skipReason(u model.User) string {
+	if req.Action == "renew" && u.ExpireAt == 0 {
+		return "permanent"
+	}
+	if req.Action == "add_traffic" && u.TrafficLimit == 0 {
+		return "unlimited_traffic"
+	}
+	return ""
+}
+
 func (s *Server) batchUsers(w http.ResponseWriter, r *http.Request) {
 	epoch := r.Context().Value(restoreEpochKey{}).(uint64)
 	var req batchUsersRequest
@@ -327,47 +338,65 @@ func (s *Server) batchUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	succeeded, failed := []int64{}, []int64{}
+	succeeded, failed, skipped := []int64{}, []int64{}, []int64{}
+	skipReasons := make(map[int64]string)
 	var changes []userSyncChange
-	s.gate.Lock()
-	if s.restoreEpoch.Load() != epoch {
+	// Bound lock hold time without letting the rest of a batch cross a restore.
+	for ids := range slices.Chunk(req.IDs, 100) {
+		s.gate.Lock()
+		if s.restoreEpoch.Load() != epoch {
+			s.gate.Unlock()
+			fail(w, http.StatusConflict, "database restored during user request")
+			return
+		}
+		now := time.Now().Unix()
+		byID, err := s.store.UsersForBatch(ids)
+		if err != nil {
+			s.gate.Unlock()
+			failed = append(failed, ids...)
+			continue
+		}
+		for _, id := range ids {
+			old, ok := byID[id]
+			if !ok {
+				failed = append(failed, id)
+				continue
+			}
+			if reason := req.skipReason(old); reason != "" {
+				skipReasons[id] = reason
+				skipped = append(skipped, id)
+				continue
+			}
+			next, err := req.apply(s.store, old, now)
+			if err != nil {
+				failed = append(failed, id)
+				continue
+			}
+			succeeded = append(succeeded, id)
+			if req.Action == "delete" && s.ipGuard != nil {
+				s.ipGuard.clearUser(old.ID)
+			}
+			act, det := describeUserBatchAction(req, old, next)
+			uname := next.Username
+			if uname == "" {
+				uname = old.Username
+			}
+			s.recordUserActivity(r, old.ID, uname, "admin", act, det)
+			status := next.Status(now)
+			if req.Action == "delete" || old.Status(now) != status || !reflect.DeepEqual(old.Policy, next.Policy) {
+				changes = append(changes, userSyncChange{old: old, next: next, kick: req.Action == "delete" || status != "active"})
+			}
+		}
 		s.gate.Unlock()
-		fail(w, http.StatusConflict, "database restored during user request")
-		return
 	}
-	now := time.Now().Unix()
-	for _, id := range req.IDs {
-		old, err := s.store.GetUser(id)
-		if err != nil {
-			failed = append(failed, id)
-			continue
-		}
-		next, err := req.apply(s.store, old, now)
-		if err != nil {
-			failed = append(failed, id)
-			continue
-		}
-		succeeded = append(succeeded, id)
-		if req.Action == "delete" && s.ipGuard != nil {
-			s.ipGuard.clearUser(old.ID)
-		}
-		act, det := describeUserBatchAction(req, old, next)
-		uname := next.Username
-		if uname == "" {
-			uname = old.Username
-		}
-		s.recordUserActivity(r, old.ID, uname, "admin", act, det)
-		status := next.Status(now)
-		if req.Action == "delete" || old.Status(now) != status || !reflect.DeepEqual(old.Policy, next.Policy) {
-			changes = append(changes, userSyncChange{old: old, next: next, kick: req.Action == "delete" || status != "active"})
-		}
-	}
-	s.gate.Unlock()
 
 	if len(changes) > 0 {
 		s.goBackground(func() { s.syncUsersBatch(changes, epoch) })
 	}
-	reply(w, http.StatusOK, map[string][]int64{"succeeded": succeeded, "failed": failed})
+	reply(w, http.StatusOK, map[string]any{
+		"succeeded": succeeded, "failed": failed,
+		"skipped": skipped, "skip_reasons": skipReasons,
+	})
 }
 
 func (req batchUsersRequest) apply(store *db.Store, old model.User, now int64) (model.User, error) {
@@ -399,7 +428,8 @@ func (req batchUsersRequest) apply(store *db.Store, old model.User, now int64) (
 		if err := store.ResetUserTraffic(old.ID); err != nil {
 			return model.User{}, err
 		}
-		return store.GetUser(old.ID)
+		old.UploadUsed, old.DownloadUsed, old.TrafficUsed = 0, 0, 0
+		return old, nil
 	case "add_traffic":
 		if old.TrafficLimit > math.MaxInt64-req.DeltaBytes {
 			return model.User{}, errors.New("traffic limit exceeds the supported range")
@@ -411,7 +441,11 @@ func (req batchUsersRequest) apply(store *db.Store, old model.User, now int64) (
 	case "delete":
 		return model.User{}, store.DeleteUser(old.ID)
 	}
-	return store.PatchUser(old.ID, patch)
+	if err := store.WriteUserPatch(old.ID, patch); err != nil {
+		return model.User{}, err
+	}
+	patch.Apply(&old)
+	return old, nil
 }
 
 type userSyncChange struct {
@@ -456,7 +490,9 @@ func (s *Server) syncUsersBatch(changes []userSyncChange, epoch uint64) {
 	}
 	inboundsByNode := make(map[int64][]model.Inbound, len(ns))
 	for _, in := range allInbounds {
-		inboundsByNode[in.NodeID] = append(inboundsByNode[in.NodeID], in)
+		if in.Enabled {
+			inboundsByNode[in.NodeID] = append(inboundsByNode[in.NodeID], in)
+		}
 	}
 	targets := map[db.NodeKernelRef]p.KickUserPayload{}
 	for _, n := range ns {

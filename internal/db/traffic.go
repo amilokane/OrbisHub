@@ -111,67 +111,48 @@ func (s *Store) bookTraffic(node int64, stream string, sequence int64, entries [
 	hourly := make(map[hourlyKey]hourlyDelta)
 
 	loadUser := func(uid int64, ident string) (*userTrafficState, error) {
+		var row *sql.Row
 		if uid != 0 {
 			if st, cached := usersByID[uid]; cached {
 				return st, nil
 			}
-			var st userTrafficState
-			err := tx.QueryRow(userQuery+"id=?", uid).Scan(&st.id, &st.username, &st.used, &st.limit, &st.userReset, &st.created, &st.day)
-			if errors.Is(err, sql.ErrNoRows) {
-				usersByID[uid] = nil
+			row = tx.QueryRow(userQuery+"id=?", uid)
+		} else {
+			// Only stable IDs disambiguate a personal account named "default".
+			if ident == "" || ident == "default" || strings.HasPrefix(ident, "@orbishub-relay:") {
 				return nil, nil
 			}
-			if err != nil {
-				return nil, err
-			}
-			if boundary := monthlyBoundary(now, st.day); st.created.Before(boundary) && (st.userReset == nil || boundary.After(*st.userReset)) {
-				usage, err := resetMonthlyAccount(tx, false, st.id, boundary)
-				if err != nil {
-					return nil, err
-				}
-				cross.QuotaRestored = cross.QuotaRestored || st.limit > 0 && st.used >= st.limit && usage.up+usage.down < st.limit
-				st.used = usage.up + usage.down
-				st.userReset = &boundary
-			}
-			usersByID[st.id] = &st
-			usersByName[st.username] = &st
-			return &st, nil
-		}
-		if ident != "" && ident != "default" && !strings.HasPrefix(ident, "@orbishub-relay:") {
-			// A name-only "default" from an old config is ambiguous. Stable
-			// IDs above still book personal accounts with that username.
 			if st, cached := usersByName[ident]; cached {
 				return st, nil
 			}
-			var st userTrafficState
-			err := tx.QueryRow(userQuery+"username=?", ident).Scan(&st.id, &st.username, &st.used, &st.limit, &st.userReset, &st.created, &st.day)
-			if errors.Is(err, sql.ErrNoRows) {
+			row = tx.QueryRow(userQuery+"username=?", ident)
+		}
+		var st userTrafficState
+		err := row.Scan(&st.id, &st.username, &st.used, &st.limit, &st.userReset, &st.created, &st.day)
+		if errors.Is(err, sql.ErrNoRows) {
+			if uid != 0 {
+				usersByID[uid] = nil
+			} else {
 				usersByName[ident] = nil
-				return nil, nil
 			}
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if boundary := monthlyBoundary(now, st.day); st.created.Before(boundary) && (st.userReset == nil || boundary.After(*st.userReset)) {
+			usage, err := resetMonthlyAccount(tx, false, st.id, boundary)
 			if err != nil {
 				return nil, err
 			}
-			if existing, cached := usersByID[st.id]; cached {
-				usersByName[ident] = existing
-				return existing, nil
-			}
-			if boundary := monthlyBoundary(now, st.day); st.created.Before(boundary) && (st.userReset == nil || boundary.After(*st.userReset)) {
-				usage, err := resetMonthlyAccount(tx, false, st.id, boundary)
-				if err != nil {
-					return nil, err
-				}
-				cross.QuotaRestored = cross.QuotaRestored || st.limit > 0 && st.used >= st.limit && usage.up+usage.down < st.limit
-				st.used = usage.up + usage.down
-				st.userReset = &boundary
-			}
-			usersByID[st.id] = &st
-			usersByName[ident] = &st
-			return &st, nil
+			cross.QuotaRestored = cross.QuotaRestored || st.limit > 0 && st.used >= st.limit && usage.up+usage.down < st.limit
+			st.used = usage.up + usage.down
+			st.userReset = &boundary
 		}
-		return nil, nil
+		usersByID[st.id] = &st
+		usersByName[st.username] = &st
+		return &st, nil
 	}
-
 	var up, down int64
 	for _, v := range entries {
 		collected := now

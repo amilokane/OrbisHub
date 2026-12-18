@@ -3,9 +3,12 @@ package hub
 import (
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
+	"os"
 	"reflect"
 	"strconv"
 	"strings"
@@ -19,9 +22,9 @@ import (
 
 const maxAccessBatchFromAgent = 500
 
-func (s *Server) recordAccessLogs(nodeID int64, raw json.RawMessage) bool {
+func (s *Server) recordAccessLogs(nodeID int64, q *peer, env p.Envelope) bool {
 	var batch p.AccessLogBatchPayload
-	if err := json.Unmarshal(raw, &batch); err != nil {
+	if err := json.Unmarshal(env.Payload, &batch); err != nil {
 		log.Printf("decode access log batch (node %d): %v", nodeID, err)
 		return true
 	}
@@ -30,6 +33,9 @@ func (s *Server) recordAccessLogs(nodeID int64, raw json.RawMessage) bool {
 	}
 	entries := batch.Entries
 	if len(entries) > maxAccessBatchFromAgent {
+		if env.RequestID != "" {
+			return false
+		}
 		entries = entries[:maxAccessBatchFromAgent]
 	}
 	inserts := make([]db.AccessLogInsert, 0, len(entries))
@@ -49,12 +55,27 @@ func (s *Server) recordAccessLogs(nodeID int64, raw json.RawMessage) bool {
 			OccurredAt:     e.OccurredAt,
 		})
 	}
-	epoch := s.restoreEpoch.Load()
-	if err := s.store.RecordUserAccessLogs(nodeID, inserts); err != nil {
+	// Release the restore barrier before waiting for a socket write.
+	s.restoreMu.RLock()
+	if s.restoreEpoch.Load() != q.epoch || s.WS.currentPeer(nodeID) != q {
+		s.restoreMu.RUnlock()
+		return false
+	}
+	err := s.store.RecordAccessBatch(nodeID, env.RequestID, inserts)
+	s.restoreMu.RUnlock()
+	if err == nil {
+		s.goBackground(func() { s.processIPGuardBatch(nodeID, q.epoch, inserts) })
+	} else if !errors.Is(err, db.ErrAccessBatchReplay) {
 		log.Printf("record access log batch (node %d): %v", nodeID, err)
 	}
-	s.goBackground(func() { s.processIPGuardBatch(nodeID, epoch, inserts) })
-	return true
+	if env.RequestID == "" {
+		return true
+	}
+	ack, _ := p.NewEnvelope(p.AccessLogCommitted, env.RequestID, p.CommandAckPayload{OK: err == nil || errors.Is(err, db.ErrAccessBatchReplay)})
+	q.write.Lock()
+	defer q.write.Unlock()
+	q.c.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	return q.c.WriteJSON(ack) == nil
 }
 
 func (s *Server) userActivity(r *http.Request, category, action, detail string) model.UserActivityLog {
@@ -271,6 +292,15 @@ func parseUserActivityFilter(r *http.Request, defaultLimit, maxLimit int) (db.Us
 		}
 		filter.Offset = v
 	}
+	if raw := q.Get("before_uid"); raw != "" {
+		source, idText, _ := strings.Cut(raw, ":")
+		id, idErr := strconv.ParseInt(idText, 10, 64)
+		ts, tsErr := strconv.ParseInt(q.Get("before_time"), 10, 64)
+		if idErr != nil || tsErr != nil || id < 1 || (source != "act" && source != "sub") || filter.Offset != 0 {
+			return filter, fmt.Errorf("invalid activity cursor")
+		}
+		filter.Before = &db.ActivityCursor{CreatedAt: ts, ID: id, UID: raw}
+	}
 	return filter, nil
 }
 
@@ -290,33 +320,13 @@ func (s *Server) exportUserActivityLogs(w http.ResponseWriter, r *http.Request) 
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
-	if format == "" {
-		format = "csv"
-	}
-	if format != "csv" && format != "json" {
-		fail(w, http.StatusBadRequest, "format must be csv or json")
-		return
-	}
-	res, err := s.store.QueryUserActivityLogs(filter, 2000)
-	if err != nil {
-		result(w, nil, err)
-		return
-	}
-	stamp := time.Now().UTC().Format("20060102-150405")
-	w.Header().Set("Cache-Control", "no-store")
-	if format == "json" {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="orbishub-user-activity-%s.json"`, stamp))
-		_ = json.NewEncoder(w).Encode(res.Items)
-		return
-	}
-	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="orbishub-user-activity-%s.csv"`, stamp))
-	cw := csv.NewWriter(w)
-	_ = cw.Write([]string{"time_utc", "user_id", "username", "category", "action", "actor", "client_ip", "format", "endpoint_count", "detail", "user_agent"})
-	for _, item := range res.Items {
-		_ = cw.Write([]string{
+	filter.All = r.URL.Query().Get("all") == "1"
+	exportLogs(w, r, "user-activity", []string{"time_utc", "user_id", "username", "category", "action", "actor", "client_ip", "format", "endpoint_count", "detail", "user_agent"}, func(visit func(model.UserActivityLog) error) error {
+		filter.Visit = visit
+		_, err := s.store.QueryUserActivityLogs(filter, 2000)
+		return err
+	}, func(item model.UserActivityLog) []string {
+		return []string{
 			time.Unix(item.CreatedAt, 0).UTC().Format(time.RFC3339),
 			strconv.FormatInt(item.UserID, 10),
 			safeCSVCell(item.Username),
@@ -328,9 +338,8 @@ func (s *Server) exportUserActivityLogs(w http.ResponseWriter, r *http.Request) 
 			strconv.Itoa(item.EndpointCount),
 			safeCSVCell(item.Detail),
 			safeCSVCell(item.UserAgent),
-		})
-	}
-	cw.Flush()
+		}
+	})
 }
 
 func parseUserAccessFilter(r *http.Request, defaultLimit, maxLimit int) (db.UserAccessLogFilter, error) {
@@ -397,33 +406,13 @@ func (s *Server) exportUserAccessLogs(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
-	if format == "" {
-		format = "csv"
-	}
-	if format != "csv" && format != "json" {
-		fail(w, http.StatusBadRequest, "format must be csv or json")
-		return
-	}
-	res, err := s.store.QueryUserAccessLogs(filter, 2000)
-	if err != nil {
-		result(w, nil, err)
-		return
-	}
-	stamp := time.Now().UTC().Format("20060102-150405")
-	w.Header().Set("Cache-Control", "no-store")
-	if format == "json" {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="orbishub-user-access-%s.json"`, stamp))
-		_ = json.NewEncoder(w).Encode(res.Items)
-		return
-	}
-	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="orbishub-user-access-%s.csv"`, stamp))
-	cw := csv.NewWriter(w)
-	_ = cw.Write([]string{"id", "time_utc", "user_id", "username", "node_name", "inbound_name", "kernel_type", "protocol", "network", "source_ip", "target_host", "target_port", "outbound", "hit_count"})
-	for _, item := range res.Items {
-		_ = cw.Write([]string{
+	filter.All = r.URL.Query().Get("all") == "1"
+	exportLogs(w, r, "user-access", []string{"id", "time_utc", "user_id", "username", "node_name", "inbound_name", "kernel_type", "protocol", "network", "source_ip", "target_host", "target_port", "outbound", "hit_count"}, func(visit func(model.UserAccessLog) error) error {
+		filter.Visit = visit
+		_, err := s.store.QueryUserAccessLogs(filter, 2000)
+		return err
+	}, func(item model.UserAccessLog) []string {
+		return []string{
 			strconv.FormatInt(item.ID, 10),
 			time.Unix(item.OccurredAt, 0).UTC().Format(time.RFC3339),
 			strconv.FormatInt(item.UserID, 10),
@@ -438,7 +427,75 @@ func (s *Server) exportUserAccessLogs(w http.ResponseWriter, r *http.Request) {
 			strconv.Itoa(item.TargetPort),
 			safeCSVCell(item.Outbound),
 			strconv.Itoa(item.HitCount),
+		}
+	})
+}
+
+// Finish the file before sending headers so a query or encoding failure never
+// produces a successful partial download. Memory stays bounded for large logs.
+func exportLogs[T any](w http.ResponseWriter, r *http.Request, name string, header []string, query func(func(T) error) error, fields func(T) []string) {
+	format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
+	if format == "" {
+		format = "csv"
+	}
+	if format != "csv" && format != "json" {
+		fail(w, 400, "format must be csv or json")
+		return
+	}
+	f, err := os.CreateTemp("", "orbishub-export-*")
+	if err != nil {
+		result(w, nil, err)
+		return
+	}
+	defer os.Remove(f.Name())
+	defer f.Close()
+	cw := csv.NewWriter(f)
+	enc := json.NewEncoder(f)
+	count := 0
+	mime := "text/csv"
+	if format == "json" {
+		mime = "application/json"
+		_, err = f.WriteString("[")
+	} else {
+		err = cw.Write(header)
+	}
+	if err == nil {
+		err = query(func(item T) error {
+			if err := r.Context().Err(); err != nil {
+				return err
+			}
+			count++
+			if format == "csv" {
+				return cw.Write(fields(item))
+			}
+			if count > 1 {
+				if _, err := f.WriteString(","); err != nil {
+					return err
+				}
+			}
+			return enc.Encode(item)
 		})
 	}
-	cw.Flush()
+	if err == nil {
+		if format == "json" {
+			_, err = f.WriteString("]")
+		} else {
+			cw.Flush()
+			err = cw.Error()
+		}
+	}
+	if err != nil {
+		result(w, nil, err)
+		return
+	}
+	if _, err = f.Seek(0, io.SeekStart); err != nil {
+		result(w, nil, err)
+		return
+	}
+	w.Header().Set("X-Export-Count", strconv.Itoa(count))
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", mime+"; charset=utf-8")
+	filename := "orbishub-" + name + "-" + time.Now().UTC().Format("20060102-150405") + "." + format
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
+	http.ServeContent(w, r, filename, time.Time{}, f)
 }

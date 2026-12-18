@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/orbishub/orbishub/internal/model"
 	p "github.com/orbishub/orbishub/internal/protocol"
 )
 
@@ -602,4 +603,12 @@ func TestUnlockServicesUseIPv4UnlessProxied(t *testing.T) {
 			}
 		}
 	}
+}
+
+func detectPublicIP(parent context.Context, req p.DetectPublicIPPayload, sources ipDetectSources) p.DetectPublicIPAckPayload {
+	return detectPublicIPWithPolicy(parent, req, sources, true)
+}
+
+func runUnlockProbe(parent context.Context, req p.ProbeUnlockPayload, ep unlockProbeEndpoints) (model.NodeUnlockProbe, error) {
+	return runUnlockProbeWithPolicy(parent, req, ep, true)
 }

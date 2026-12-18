@@ -191,6 +191,7 @@ export function FleetModal({
           node_id: number;
           node_name: string;
           created: unknown[];
+          skipped?: string[];
           error?: string;
         }[];
       }>("fleet/blueprints/apply", "POST", {
@@ -203,9 +204,15 @@ export function FleetModal({
         (r): FleetOpResult => ({
           node_id: r.node_id,
           node_name: r.node_name,
-          status: r.error ? "failed" : "ok",
+          status: r.error ? "failed" : r.skipped?.length ? "partial" : "ok",
           message:
-            r.error || t("fleet.blueprintCreated", { count: r.created.length }),
+            r.error ||
+            (r.skipped?.length
+              ? t("blueprints.partial", {
+                  count: r.created.length,
+                  reasons: r.skipped.join(", "),
+                })
+              : t("fleet.blueprintCreated", { count: r.created.length })),
         }),
       );
     },
@@ -213,7 +220,11 @@ export function FleetModal({
       setResults(res);
       void client.invalidateQueries({ queryKey: ["nodes"] });
       void client.invalidateQueries({ queryKey: ["inbounds"] });
-      toast.success(t("fleet.completed"));
+      const failed = res.filter((r) => r.status === "failed").length;
+      const partial = res.filter((r) => r.status === "partial").length;
+      if (failed || partial)
+        toast.warning(t("fleet.incomplete", { failed, partial }));
+      else toast.success(t("fleet.completed"));
     },
     onError: (e) => toast.error(e.message),
   });

@@ -3,12 +3,12 @@ import { useLayoutEffect, useState } from "react";
 const media = matchMedia("(prefers-color-scheme: dark)");
 const defaults = new Map<symbol, string>();
 
-export function isDarkTheme(defaultTheme?: string) {
+function isDarkTheme(defaultTheme?: string) {
   const theme = localStorage.getItem("theme") ?? defaultTheme;
   return theme === "dark" || (theme !== "light" && media.matches);
 }
 
-export function applyTheme(defaultTheme?: string) {
+function applyTheme(defaultTheme?: string) {
   const dark = isDarkTheme(defaultTheme);
   document.documentElement.classList.toggle("dark", dark);
   return dark;

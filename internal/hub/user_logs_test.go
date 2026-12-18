@@ -63,7 +63,7 @@ func TestUserActivityAndAccessLogsAPI(t *testing.T) {
 
 	// Create, update, toggle, batch renew, reset token, and pull subscription.
 	var created model.User
-	f.request("POST", "/api/users", `{"username":"alice","enabled":true,"traffic_limit":10737418240}`, 201, &created)
+	f.request("POST", "/api/users", `{"username":"alice","enabled":true,"expire_at":1,"traffic_limit":10737418240}`, 201, &created)
 	f.request("PUT", fmt.Sprintf("/api/users/%d", created.ID), `{"enabled":false}`, 200, nil)
 	f.request("PUT", fmt.Sprintf("/api/users/%d", created.ID), `{"enabled":true,"remark":"vip"}`, 200, nil)
 	f.request("POST", "/api/users/batch", fmt.Sprintf(`{"ids":[%d],"action":"renew","term":"plus30"}`, created.ID), 200, nil)
@@ -199,5 +199,94 @@ func TestUserActivityAndAccessLogsAPI(t *testing.T) {
 	f.request("GET", "/api/users/logs/access/export?format=json", "", 200, &accJSON)
 	if len(accJSON) != 2 {
 		t.Fatalf("expected 2 JSON exported access rows, got %d", len(accJSON))
+	}
+}
+
+func TestSubscriptionActivityCursorAndCompleteExport(t *testing.T) {
+	f := setup(t)
+	f.login("first-password", 200)
+	u := saveOpsUser(t, f, model.User{Username: "reader", Enabled: true})
+	if _, err := f.store.DB.Exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<2100)
+ INSERT INTO user_activity_logs(user_id,category,action,created_at) SELECT ?,'sub','self_reset_token',100 FROM n`, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.DB.Exec(`INSERT INTO sub_pull_logs(user_id,client_ip,format,pulled_at) VALUES(?,'','uri',100)`, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	const path = "/api/users/logs/activity"
+	const query = "?category=sub&range=all"
+	seen := map[string]bool{}
+	cursor := ""
+	for {
+		var page db.UserActivityLogResult
+		f.request("GET", path+query+"&limit=197"+cursor, "", 200, &page)
+		if len(page.Items) == 0 {
+			t.Fatal("empty activity page")
+		}
+		for _, item := range page.Items {
+			if seen[item.UID] {
+				t.Fatalf("duplicate activity %s", item.UID)
+			}
+			seen[item.UID] = true
+		}
+		if !page.HasMore {
+			break
+		}
+		last := page.Items[len(page.Items)-1]
+		cursor = fmt.Sprintf("&before_uid=%s&before_time=%d", last.UID, last.CreatedAt)
+	}
+	if len(seen) != 2101 {
+		t.Fatalf("missing activity: %d", len(seen))
+	}
+	var exported []model.UserActivityLog
+	f.request("GET", path+"/export"+query+"&format=json&all=1", "", 200, &exported)
+	if len(exported) != len(seen) {
+		t.Fatalf("truncated export: %d", len(exported))
+	}
+}
+
+func TestAccessBatchAcknowledgedAfterCommit(t *testing.T) {
+	f := setup(t)
+	n, err := f.store.CreateNode(model.Node{Name: "edge", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(f.url, "http")+"/ws/agent", http.Header{"Authorization": {"Bearer " + n.Token}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	if resp.Header.Get(p.AccessLogReceiptHeader) != "1" {
+		t.Fatal("missing receipt capability")
+	}
+	hello, _ := p.NewEnvelope(p.Hello, "", p.HelloPayload{AgentVersion: "1.5.1", SupportsAccessLog: true})
+	if err := ws.WriteJSON(hello); err != nil {
+		t.Fatal(err)
+	}
+	batch, err := p.NewEnvelope(p.AccessLogBatch, "retry", p.AccessLogBatchPayload{Entries: []p.AccessLogEntry{{UserIdentifier: "reader", TargetHost: "edge.example", KernelType: "singbox"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := ws.WriteJSON(batch); err != nil {
+			t.Fatal(err)
+		}
+		if err := ws.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		var reply p.Envelope
+		for reply.Type != p.AccessLogCommitted {
+			if err := ws.ReadJSON(&reply); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var ack p.CommandAckPayload
+		if reply.RequestID != batch.RequestID || json.Unmarshal(reply.Payload, &ack) != nil || !ack.OK {
+			t.Fatalf("invalid receipt: %+v", reply)
+		}
+		var count int
+		if err := f.store.DB.QueryRow("SELECT COUNT(*) FROM user_access_logs").Scan(&count); err != nil || count != 1 {
+			t.Fatalf("receipt before commit or duplicate rows: %d %v", count, err)
+		}
 	}
 }

@@ -142,10 +142,14 @@ export function AuditLogsTab() {
     if (exporting) return;
     setExporting(format);
     try {
-      await downloadAuditLogs(
-        buildAuditParams({ format, limit: "1000" }, auditQuery),
+      const count = await downloadAuditLogs(
+        buildAuditParams({ format, all: "1" }, auditQuery),
       );
-      toast.success(t("auditLogs.exported"));
+      toast.success(
+        count === null
+          ? t("auditLogs.exported")
+          : t("auditLogs.exportCount", { count }),
+      );
     } catch (e) {
       toast.error((e as Error).message);
     } finally {

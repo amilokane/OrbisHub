@@ -171,6 +171,8 @@ func TestExternalSubscriptionLifecycleAndBackup(t *testing.T) {
     port: 443
     password: pass3
 `))
+		case 4:
+			_, _ = w.Write([]byte("trojan://pass2@jp1.example:443#JP%2001\nbroken-entry\n"))
 		default:
 			http.Error(w, "upstream unavailable", http.StatusBadGateway)
 		}
@@ -245,6 +247,17 @@ func TestExternalSubscriptionLifecycleAndBackup(t *testing.T) {
 	f.request("GET", "/api/external-nodes", "", 200, &allNodes)
 	if len(allNodes) != 3 {
 		t.Fatalf("expected manual node and two refreshed nodes: %+v", allNodes)
+	}
+
+	stage.Store(4)
+	f.request("POST", path+"/sync", "", 400, nil)
+	if partial, err := f.store.GetExternalSubscription(sub.ID); err != nil || partial.NodeCount != 2 || !strings.Contains(partial.LastError, "Previous snapshot retained") {
+		t.Fatalf("partial sync: %+v, %v", partial, err)
+	}
+	stage.Store(1)
+	f.request("POST", path+"/sync", "", 200, &synced)
+	if synced.Subscription.LastError != "" || synced.Synced != 2 {
+		t.Fatalf("valid refresh did not recover: %+v", synced)
 	}
 
 	// Failing upstream records last_error without wiping existing synced nodes.

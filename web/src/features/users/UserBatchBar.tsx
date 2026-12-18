@@ -94,6 +94,8 @@ export function UserBatchBar({
   const { t } = useTranslation();
   const [dialog, setDialog] = useState<"policy" | "reset_traffic" | "delete">();
   const count = users.length;
+  const canRenew = users.some((user) => user.expire_at);
+  const canAddTraffic = users.some((user) => user.traffic_limit);
 
   return (
     <>
@@ -151,14 +153,14 @@ export function UserBatchBar({
               renewalTerms.map((term) => ({
                 id: term,
                 label: t(`usersUI.form.${term}`),
-                disabled: busy,
+                disabled: busy || !canRenew,
                 onSelect: () => onRun(users, { type: "renew", term }),
               })),
             ]}
           />
           <Button
             className="sm ghost"
-            disabled={busy}
+            disabled={busy || !canAddTraffic}
             onClick={() =>
               onRun(users, { type: "add_traffic", deltaBytes: 100 * 1024 ** 3 })
             }

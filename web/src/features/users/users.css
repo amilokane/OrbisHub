@@ -435,10 +435,6 @@
   width: 11px;
   height: 11px;
 }
-.userTrafficCycle::before {
-  content: "·";
-  margin-inline-end: 3px;
-}
 .userExpiry {
   display: flex;
   flex-wrap: wrap;

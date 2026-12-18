@@ -1,6 +1,7 @@
 package db
 
 import (
+	"errors"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -249,5 +250,37 @@ func TestAccessLogCursorSkipsAggregateAndDashboardAlerts(t *testing.T) {
 	}
 	if len(page2.Items) != 1 || page2.HasMore || page2.TotalConnections != 0 {
 		t.Fatalf("expected cursor page2 to skip aggregate stats and return 1 item, got %+v", page2)
+	}
+}
+
+func TestAccessLogReceiptCommitsWithRows(t *testing.T) {
+	s := proxyStore(t)
+	n, err := s.CreateNode(model.Node{Name: "edge", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := []AccessLogInsert{{UserIdentifier: "reader", TargetHost: "example.org"}}
+	if _, err := s.DB.Exec(`CREATE TRIGGER reject_access BEFORE INSERT ON user_access_logs BEGIN SELECT RAISE(ABORT,'failed insert'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordAccessBatch(n.ID, "first", entries); err == nil || errors.Is(err, ErrAccessBatchReplay) {
+		t.Fatalf("expected insert failure: %v", err)
+	}
+	if _, err := s.DB.Exec("DROP TRIGGER reject_access"); err != nil {
+		t.Fatal(err)
+	}
+	// Retrying the same ID must succeed because the receipt rolled back too.
+	if err := s.RecordAccessBatch(n.ID, "first", entries); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordAccessBatch(n.ID, "first", entries); !errors.Is(err, ErrAccessBatchReplay) {
+		t.Fatalf("unexpected replay result: %v", err)
+	}
+	if err := s.RecordAccessBatch(n.ID, "second", entries); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM user_access_logs").Scan(&count); err != nil || count != 2 {
+		t.Fatalf("recorded %d rows: %v", count, err)
 	}
 }

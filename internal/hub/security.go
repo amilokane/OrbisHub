@@ -2,8 +2,6 @@ package hub
 
 import (
 	"context"
-	"encoding/csv"
-	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -592,33 +590,13 @@ func (s *Server) exportAuditLogs(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
-	if format == "" {
-		format = "csv"
-	}
-	if format != "csv" && format != "json" {
-		fail(w, http.StatusBadRequest, "format must be csv or json")
-		return
-	}
-	rows, err := s.store.QueryAuditLogs(filter, 2000)
-	if err != nil {
-		result(w, nil, err)
-		return
-	}
-	stamp := time.Now().UTC().Format("20060102-150405")
-	w.Header().Set("Cache-Control", "no-store")
-	if format == "json" {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="orbishub-audit-logs-%s.json"`, stamp))
-		_ = json.NewEncoder(w).Encode(rows)
-		return
-	}
-	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="orbishub-audit-logs-%s.csv"`, stamp))
-	cw := csv.NewWriter(w)
-	_ = cw.Write([]string{"id", "time_utc", "actor", "action", "target", "client_ip", "status", "detail", "user_agent"})
-	for _, entry := range rows {
-		_ = cw.Write([]string{
+	filter.All = r.URL.Query().Get("all") == "1"
+	exportLogs(w, r, "audit-logs", []string{"id", "time_utc", "actor", "action", "target", "client_ip", "status", "detail", "user_agent"}, func(visit func(model.AuditLog) error) error {
+		filter.Visit = visit
+		_, err := s.store.QueryAuditLogs(filter, 2000)
+		return err
+	}, func(entry model.AuditLog) []string {
+		return []string{
 			strconv.FormatInt(entry.ID, 10),
 			time.Unix(entry.CreatedAt, 0).UTC().Format(time.RFC3339),
 			safeCSVCell(entry.Actor),
@@ -628,7 +606,6 @@ func (s *Server) exportAuditLogs(w http.ResponseWriter, r *http.Request) {
 			safeCSVCell(entry.Status),
 			safeCSVCell(entry.Detail),
 			safeCSVCell(entry.UserAgent),
-		})
-	}
-	cw.Flush()
+		}
+	})
 }

@@ -1,5 +1,6 @@
 .hostTuning,
-.tuningSetup,
+.tuningGuide,
+.tuningInstructions,
 .tuningJob,
 .tuningHopStack,
 .tuningDiffWrap {
@@ -56,6 +57,53 @@
 .tuningExtra[open] > * + * {
   margin-top: 10px;
 }
+.tuningTitle {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+.tuningControl .sectionCardActions {
+  max-width: 100%;
+}
+.tuningDetails {
+  display: grid;
+}
+.tuningControl .tuningExtra {
+  min-width: 0;
+  border-top: 1px solid var(--border);
+}
+.tuningControl .tuningExtra > summary {
+  padding: 10px 6px;
+  border: 0;
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  gap: 6px 10px;
+  border-radius: var(--radius-sm);
+}
+.tuningControl summary::-webkit-details-marker {
+  display: none;
+}
+.tuningControl .tuningExtra > summary small {
+  text-align: end;
+  overflow-wrap: anywhere;
+}
+.tuningControl .tuningExtra > summary svg {
+  color: var(--muted-foreground);
+}
+.tuningArrow {
+  grid-column: -2;
+  grid-row: 1;
+}
+.tuningExtra[open] .tuningArrow {
+  transform: rotate(90deg);
+}
+.tuningControl .tuningExtra[open] {
+  padding-bottom: 12px;
+}
+.tuningDetails > .tuningExtra:last-child {
+  margin-bottom: -6px;
+}
 .tuningActions label {
   display: flex;
   align-items: center;
@@ -79,11 +127,6 @@
   gap: 4px 18px;
   font-size: 12px;
   color: var(--muted-foreground);
-}
-.tuningSpecs summary {
-  font-size: 13px;
-  margin-block: 4px;
-  cursor: pointer;
 }
 .hostTuning :is(h3, p),
 .tuningJob p {
@@ -131,72 +174,119 @@
   gap: 6px 8px;
   min-width: 0;
 }
-.tuningSpecs {
-  display: grid;
-  gap: 6px;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.tuningSpecs > small {
-  font-size: 11.5px;
-}
-.tuningFacts {
+.tuningMetrics {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 1px;
-  padding: 1px;
-  border-radius: var(--radius-md, 9px);
-  overflow: hidden;
-  background: var(--border);
   margin: 0;
+  padding: 6px 0 10px;
+  overflow-wrap: anywhere;
 }
-.tuningFacts > div {
-  min-width: 0;
-  padding: 8px 10px;
-  background: color-mix(in oklch, var(--muted) 30%, var(--card));
+.tuningMetrics > div {
+  padding: 0 clamp(12px, 2cqi, 28px);
 }
-.tuningFacts dt,
-.tuningSetup h3 {
+.tuningMetrics > div:first-child {
+  padding-inline-start: 6px;
+}
+.tuningMetrics > div + div {
+  border-inline-start: 1px solid var(--border);
+}
+.tuningMetrics dt,
+.tuningMetrics strong {
   display: flex;
-  gap: 7px;
   align-items: center;
+  gap: 7px;
 }
-.tuningFacts dt {
-  color: var(--muted-foreground);
-  font-size: 12px;
-}
-.tuningFacts dt svg,
+.tuningMetrics svg,
 .tuningNotice > svg {
   flex: none;
 }
-.tuningFacts dd {
-  margin: 5px 0 0;
-  font: 550 13.5px / 1.45 var(--font-mono);
-  overflow-wrap: anywhere;
+.tuningMetrics dt {
+  color: var(--muted-foreground);
+  font-size: 12.5px;
 }
-.tuningNotice,
-.tuningSetup {
-  padding: 12px 14px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md, 9px);
-  background: color-mix(in oklch, var(--muted) 45%, var(--card));
+.tuningMetrics dd {
+  margin: 7px 0 0;
+  display: grid;
+  gap: 5px;
+}
+.tuningMetrics strong {
+  font-size: clamp(19px, 2.2cqi, 23px);
+  line-height: 1.3;
+  letter-spacing: -.02em;
+}
+.tuningBBR {
+  color: color-mix(in oklch, var(--success) 78%, var(--foreground));
 }
 .tuningNotice {
   display: flex;
   align-items: center;
   gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: color-mix(in oklch, var(--muted) 45%, var(--card));
   font-size: 13px;
   overflow-wrap: anywhere;
+}
+.tuningNotice > .btn {
+  margin-inline-start: auto;
+  flex: none;
 }
 .tuningNotice:not(.danger) {
   color: var(--muted-foreground);
 }
 .tuningSetup {
-  gap: 6px;
+  min-width: 0;
+  border: 1px solid color-mix(in oklch, var(--warning) 20%, var(--border));
+  border-radius: var(--radius-md);
+  background: color-mix(in oklch, var(--warning) 5%, var(--card));
 }
-.tuningSetup p,
+.tuningSetup > summary {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  padding: 12px 14px;
+  gap: 10px 12px;
+  background: transparent;
+  border: 0;
+  font-size: 13px;
+}
+.tuningSetup > summary > svg {
+  color: color-mix(in oklch, var(--warning) 76%, var(--foreground));
+}
+.tuningSetupCopy {
+  display: grid;
+  gap: 3px;
+}
+.tuningSetupCopy small,
+.tuningGuide p,
 .tuningJob p {
   font-size: 12.5px;
+}
+.tuningSetupAction {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 10px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 550;
+}
+.tuningSetup summary:hover .tuningSetupAction {
+  background: var(--muted);
+}
+.tuningSetup[open] .tuningSetupAction svg {
+  transform: rotate(180deg);
+}
+.tuningGuide {
+  border-top: 1px solid var(--border);
+  padding: 12px 14px;
+  overflow-wrap: anywhere;
+}
+.tuningInstructions,
+.tuningGuide {
+  gap: 6px;
 }
 .tuningCommand {
   display: flex;
@@ -210,9 +300,9 @@
   border-radius: var(--radius-sm, 6px);
   font: 13px / 1.6 var(--font-mono);
 }
-.tuningCommand > span {
+.tuningCommand > svg {
   color: #98dcb0;
-  user-select: none;
+  flex: none;
 }
 .tuningCommand code {
   flex: 1;
@@ -386,9 +476,50 @@
   color: color-mix(in oklch, var(--success) 73%, var(--foreground));
   text-decoration: none;
 }
-@container (max-width: 450px) {
-  .tuningFacts {
+@container (max-width: 700px) {
+  .tuningMetrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 14px;
+    padding-bottom: 4px;
+  }
+  .tuningMetrics > div:first-child {
+    grid-column: 1 / -1;
+    padding-bottom: 14px;
+    border-bottom: 1px solid var(--border);
+  }
+  .tuningMetrics > div:nth-child(2) {
+    padding-inline-start: 6px;
+    border-inline-start: none;
+  }
+  .tuningMetrics > div:last-child {
+    padding-inline-end: 0;
+  }
+  .tuningControl .sectionCardActions {
+    flex: 1 1 auto;
+    justify-content: space-between;
+  }
+  .tuningControl .sectionCardActions > .btn {
+    margin-inline-start: auto;
+  }
+  .tuningSampleTime {
+    flex: 1 1 140px;
+    text-wrap: balance;
+  }
+  .tuningSetup > summary {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+  }
+  .tuningSetupAction {
+    grid-column: 2;
+    justify-self: start;
+  }
+  .tuningControl .tuningExtra > summary {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    row-gap: 2px;
+  }
+  .tuningControl .tuningExtra > summary small {
+    grid-area: 2 / 2;
+    text-align: start;
   }
 }
 @container (max-width: 620px) {
@@ -398,9 +529,18 @@
   }
 }
 @container (max-width: 340px) {
-  .tuningFacts > div,
-  .tuningSetup {
+  .tuningGuide,
+  .tuningSetup > summary {
     padding: 10px;
+  }
+  .tuningControl .sectionCardHead .sectionCardIcon {
+    display: none;
+  }
+  .tuningCommand {
+    flex-wrap: wrap;
+  }
+  .tuningCommand code {
+    flex-basis: 80%;
   }
   .tuningDiff :is(th, td) {
     padding: 6px;

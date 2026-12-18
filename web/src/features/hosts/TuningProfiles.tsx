@@ -1,3 +1,4 @@
+import { ChevronRight, Network, SlidersHorizontal } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button, Input, Select } from "../../components/ui";
@@ -38,7 +39,11 @@ export function TuningProfiles({
   const saved = status.archives?.find((a) => a.id === selected);
   return (
     <details className="tuningExtra">
-      <summary>{t("tuning.advanced")}</summary>
+      <summary>
+        <SlidersHorizontal size={15} aria-hidden="true" />
+        {t("tuning.advanced")}
+        <ChevronRight className="tuningArrow" size={15} aria-hidden="true" />
+      </summary>
       <div className="tuningApplyBar">
         <p className="tuningApplyHint">
           {t(
@@ -196,8 +201,12 @@ export function NetworkDiagnostics({
   return (
     <details className="tuningExtra">
       <summary>
-        {t("tuning.networkCounters")} ·{" "}
-        {t("tuning.portsUsed", { n: s.udp_ports ?? "—" })}
+        <Network size={15} aria-hidden="true" />
+        {t("tuning.networkCounters")}
+        {s.udp_ports != null && (
+          <small>{t("tuning.portsUsed", { n: s.udp_ports })}</small>
+        )}
+        <ChevronRight className="tuningArrow" size={15} aria-hidden="true" />
       </summary>
       <p className="tuningApplyHint">{t("tuning.udpAdvice")}</p>
       <table className="tuningDiff">

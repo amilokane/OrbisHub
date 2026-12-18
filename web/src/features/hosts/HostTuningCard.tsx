@@ -4,42 +4,24 @@ import {
   AlertCircle,
   Cable,
   ChevronRight,
-  Cpu,
-  Gauge,
   History,
-  Layers3,
-  ListTree,
-  MemoryStick,
-  Network,
   RefreshCw,
   RotateCcw,
   Shuffle,
   SlidersHorizontal,
-  Terminal,
   Unplug,
 } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Link } from "react-router-dom";
 import { toast } from "sonner";
-import {
-  type Node,
-  type Settings,
-  api,
-  bytes,
-  client,
-  useResource,
-} from "../../api";
-import { appPath } from "../../appPath";
-import { CopyButton, SectionCard } from "../../components/common";
+import { type Node, api, bytes, client } from "../../api";
+import { SectionCard } from "../../components/common";
 import { Badge, Button, Select, Skeleton } from "../../components/ui";
 import type { Key } from "../../i18n";
 import { LinkTest } from "./LinkTest";
-import {
-  type ArchiveEdit,
-  NetworkDiagnostics,
-  TuningProfiles,
-  profiles,
-} from "./TuningProfiles";
+import { TuningDetails, TuningOverview, TuningSetup } from "./TuningOverview";
+import { type ArchiveEdit, TuningProfiles, profiles } from "./TuningProfiles";
 import "./tuning.css";
 
 type JobState =
@@ -297,117 +279,7 @@ function JobSummary({ job }: { job: Job }) {
   );
 }
 
-function TuningSpecs({
-  snapshot,
-}: { snapshot: NonNullable<Status["snapshot"]> }) {
-  const { t } = useTranslation();
-  const congestion = snapshot.congestion?.toUpperCase();
-  const bbr =
-    snapshot.available?.includes("bbr") || snapshot.congestion === "bbr";
-  const counts = (items: Record<string, number>) =>
-    Object.entries(items)
-      .map(([key, n]) => `${key} × ${n}`)
-      .join(" · ");
-  const facts = [
-    {
-      label: "BBR",
-      value: bbr
-        ? snapshot.bbr_version
-          ? `v${snapshot.bbr_version} · tcp_bbr`
-          : `${t("tuning.bbrReady")} · ${t("tuning.versionUnknown")}`
-        : snapshot.bbr_module
-          ? t("tuning.moduleReady")
-          : t("tuning.noBBR"),
-      icon: Gauge,
-    },
-    {
-      label: t("tuning.activeTCP"),
-      value: snapshot.active_tcp
-        ? counts(snapshot.active_tcp) || t("tuning.noSamples")
-        : t("tuning.sampleError"),
-      icon: Cable,
-    },
-    {
-      label: t("tuning.children"),
-      value: counts(snapshot.children ?? {}),
-      icon: ListTree,
-    },
-    { label: t("tuning.kernel"), value: snapshot.kernel, icon: Cpu },
-    { label: t("tuning.interface"), value: snapshot.interface, icon: Network },
-    {
-      label: t("tuning.congestion"),
-      value:
-        congestion === "BBR" ? (
-          <Badge className="success">
-            <b />
-            {congestion}
-          </Badge>
-        ) : (
-          congestion
-        ),
-      icon: Gauge,
-    },
-    {
-      label: t("tuning.defaultQueue"),
-      value: snapshot.default_qdisc,
-      icon: Layers3,
-    },
-    {
-      label: t("tuning.activeQueue"),
-      value: snapshot.queue_policy || snapshot.active_qdisc,
-      icon: ListTree,
-    },
-    {
-      label: t("hostDetail.tuning.totalMemory"),
-      value:
-        snapshot.memory_bytes > 0 ? bytes(snapshot.memory_bytes) : undefined,
-      icon: MemoryStick,
-    },
-  ];
-  return (
-    <div className="tuningSpecs">
-      <dl className="tuningFacts">
-        {facts.map(({ icon: Icon, label, value }) => (
-          <div key={label}>
-            <dt>
-              <Icon size={13} aria-hidden="true" />
-              {label}
-            </dt>
-            <dd>{value || "—"}</dd>
-          </div>
-        ))}
-      </dl>
-      <NetworkDiagnostics snapshot={snapshot} />
-      {snapshot.parameters && (
-        <details>
-          <summary>{t("tuning.params")}</summary>
-          <table className="tuningDiff">
-            <tbody>
-              {Object.entries(snapshot.parameters).map(([key, v]) => (
-                <tr key={key}>
-                  <th>{key}</th>
-                  <td>{v}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </details>
-      )}
-      {!!snapshot.available?.length && (
-        <small>
-          {t("tuning.available")}: {snapshot.available.join(" · ")}
-        </small>
-      )}
-    </div>
-  );
-}
-
 export function HostTuningCard({ node }: { node: Node }) {
-  const settings = useResource<Settings>("settings");
-  const base =
-    settings.data?.hub_public_url?.trim().replace(/\/+$/, "") ||
-    `${location.origin}${appPath("")}`;
-  const installCommand = `curl -fsSLg '${base.replace(/'/g, "'\\''")}/install/agent.sh' | sudo bash`;
   const { t } = useTranslation();
   const [historyOpen, setHistoryOpen] = useState(false);
   const [showAllRecords, setShowAllRecords] = useState(false);
@@ -427,7 +299,7 @@ export function HostTuningCard({ node }: { node: Node }) {
         ? 2000
         : 30000,
   });
-  const [plan, setPlan] = useState<Plan>();
+  const [previewPlan, setPlan] = useState<Plan>();
   const [mode, setMode] = useState<(typeof profiles)[number]>("smart");
   const archive = useMutation({
     mutationFn: (change: ArchiveEdit) =>
@@ -486,21 +358,24 @@ export function HostTuningCard({ node }: { node: Node }) {
   const current = connected && !status.error ? status.data : undefined;
   const snapshot = current?.snapshot;
   const writable = Boolean(current?.supported && current.writable);
+  const helperDisconnected =
+    current?.reason === "Host tuning helper is not connected";
   const needsHelper =
-    current?.reason === "Host tuning helper is not connected" ||
-    current?.diagnostic?.startsWith("socket_");
+    helperDisconnected || current?.diagnostic?.startsWith("socket_");
   const algorithms = (snapshot?.available ?? []).filter(
     (item) => ["cubic", "reno"].includes(item) && item !== snapshot?.congestion,
   );
   const choice = algorithms.includes(algorithm) ? algorithm : algorithms[0];
-  const bbr = snapshot?.congestion === "bbr";
+  const canEnableBBR =
+    snapshot?.congestion !== "bbr" &&
+    (snapshot?.bbr_module || snapshot?.available?.includes("bbr"));
   const agentVersion = node.agent_version?.replace(/^v/, "").trim();
   const helperVersion = current?.helper_version?.replace(/^v/, "").trim();
-  const helperOutdated =
-    writable &&
-    !!agentVersion &&
-    !!helperVersion &&
-    helperVersion !== agentVersion;
+  const mismatch =
+    writable && agentVersion && helperVersion && helperVersion !== agentVersion
+      ? { agent: agentVersion, helper: helperVersion }
+      : undefined;
+  const plan = writable && current?.plans ? previewPlan : undefined;
 
   const visibleRecords = showAllRecords ? records : records.slice(0, 3);
   const hiddenCount = Math.max(0, records.length - 3);
@@ -510,21 +385,40 @@ export function HostTuningCard({ node }: { node: Node }) {
       <SectionCard
         compact
         icon={<SlidersHorizontal size={16} />}
-        title={t("tuning.ccTitle")}
-        className="tuningPanel tuningMain"
+        title={
+          <span className="tuningTitle">
+            {t("tuning.ccTitle")}
+            {current?.supported && (
+              <Badge className={writable ? "success" : "warning"}>
+                <b />
+                {t(writable ? "tuning.writable" : "tuning.readOnly")}
+              </Badge>
+            )}
+          </span>
+        }
+        className="tuningPanel tuningMain tuningControl"
         actions={
-          <Button
-            className="sm ghost"
-            disabled={!connected || status.isFetching}
-            onClick={() => status.refetch()}
-          >
-            <RefreshCw
-              size={13}
-              aria-hidden="true"
-              className={status.isFetching ? "uiSpin" : undefined}
-            />
-            {t("refresh")}
-          </Button>
+          <>
+            {!!snapshot?.sample_time && (
+              <small className="tuningSampleTime">
+                {t("tuning.sampledAt", {
+                  time: new Date(snapshot.sample_time * 1000).toLocaleString(),
+                })}
+              </small>
+            )}
+            <Button
+              className="sm ghost"
+              disabled={!connected || status.isFetching}
+              onClick={() => status.refetch()}
+            >
+              <RefreshCw
+                size={13}
+                aria-hidden="true"
+                className={status.isFetching ? "uiSpin" : undefined}
+              />
+              {t("refresh")}
+            </Button>
+          </>
         }
       >
         {!connected ? (
@@ -541,82 +435,40 @@ export function HostTuningCard({ node }: { node: Node }) {
           </div>
         ) : (
           <>
-            {needsHelper ? (
-              <section className="tuningSetup">
-                <h3>
-                  <Terminal size={16} aria-hidden="true" />
-                  {t("hostDetail.tuning.setup")}
-                </h3>
-                {current?.diagnostic && (
+            {snapshot && <TuningOverview snapshot={snapshot} />}
+            {(needsHelper || mismatch) && (
+              <TuningSetup
+                key={mismatch ? "mismatch" : "offline"}
+                mismatch={mismatch}
+                agentVersion={agentVersion}
+                docker={current?.docker}
+                diagnostic={
+                  needsHelper && current?.diagnostic
+                    ? (reasons[current.diagnostic] ??
+                      "tuning.socket_unavailable")
+                    : undefined
+                }
+              />
+            )}
+            {current &&
+              !helperDisconnected &&
+              (!current.supported || current.reason) && (
+                <div className="tuningNotice">
+                  <Cable size={18} aria-hidden="true" />
                   <p>
-                    {t(
-                      reasons[current.diagnostic] ??
-                        "tuning.socket_unavailable",
-                    )}
+                    {!current.reason
+                      ? t("tuning.unsupported")
+                      : reasons[current.reason]
+                        ? t(reasons[current.reason])
+                        : current.reason}
                   </p>
-                )}
-                <p>
-                  {t(
-                    current?.docker
-                      ? "tuning.dockerSetup"
-                      : "tuning.systemdInstall",
+                  {current.reason === "agent_upgrade_required" && (
+                    <Link className="btn sm" to="/settings?tab=update">
+                      {t("settingsUI.tabs.update")}
+                    </Link>
                   )}
-                </p>
-                {!current?.docker && (
-                  <div className="tuningCommand">
-                    <span aria-hidden="true">$</span>
-                    <code>{installCommand}</code>
-                    <CopyButton value={installCommand} />
-                  </div>
-                )}
-              </section>
-            ) : current && (current.reason || !current.supported) ? (
-              <div className="tuningNotice">
-                <Cable size={18} aria-hidden="true" />
-                <p>
-                  {!current.reason
-                    ? t("tuning.unsupported")
-                    : reasons[current.reason]
-                      ? t(reasons[current.reason])
-                      : current.reason}
-                </p>
-              </div>
-            ) : null}
-            {helperOutdated && current?.docker && (
-              <p className="tuningNotice">
-                {t("tuning.dockerUpgrade", {
-                  agent: agentVersion,
-                  helper: helperVersion,
-                })}
-              </p>
-            )}
-            {helperOutdated && !current?.docker && (
-              <section className="tuningSetup">
-                <h3>
-                  <Terminal size={16} aria-hidden="true" />
-                  {t("tuning.helperOutdatedTitle")}
-                </h3>
-                <p>
-                  {t("tuning.helperOutdatedDesc", {
-                    helper: helperVersion || "—",
-                    agent: agentVersion,
-                  })}
-                </p>
-                <div className="tuningCommand">
-                  <span aria-hidden="true">$</span>
-                  <code>{installCommand}</code>
-                  <CopyButton value={installCommand} />
                 </div>
-              </section>
-            )}
-            {snapshot && <TuningSpecs snapshot={snapshot} />}
-            {snapshot?.sample_time && (
-              <small className="muted">
-                {t("tuning.sampledAt", {
-                  time: new Date(snapshot.sample_time * 1000).toLocaleString(),
-                })}
-              </small>
-            )}
+              )}
             {current?.helper_version && (
               <div className="tuningStatusLine">
                 <span>
@@ -639,27 +491,21 @@ export function HostTuningCard({ node }: { node: Node }) {
                 {t("tuning.recovering")} {current.current.message}
               </p>
             )}
-            {current?.plans && (
+            {writable && current?.plans && (canEnableBBR || choice) && (
               <div className="tuningApplyBar">
                 <p className="tuningApplyHint">{t("tuning.enableTip")}</p>
                 <div className="tuningActions">
-                  <Button
-                    className="primary sm"
-                    disabled={
-                      !writable ||
-                      busy ||
-                      bbr ||
-                      !(
-                        snapshot?.bbr_module ||
-                        snapshot?.available?.includes("bbr")
-                      )
-                    }
-                    onClick={() =>
-                      preview.mutate({ mode: "congestion", algorithm: "bbr" })
-                    }
-                  >
-                    {t(bbr ? "tuning.bbrActive" : "tuning.bbrOn")}
-                  </Button>
+                  {canEnableBBR && (
+                    <Button
+                      className="primary sm"
+                      disabled={busy}
+                      onClick={() =>
+                        preview.mutate({ mode: "congestion", algorithm: "bbr" })
+                      }
+                    >
+                      {t("tuning.bbrOn")}
+                    </Button>
+                  )}
                   {choice && (
                     <>
                       <Select
@@ -679,7 +525,7 @@ export function HostTuningCard({ node }: { node: Node }) {
                       </Select>
                       <Button
                         className="sm"
-                        disabled={!writable || busy}
+                        disabled={busy}
                         onClick={() =>
                           preview.mutate({
                             mode: "congestion",
@@ -697,65 +543,67 @@ export function HostTuningCard({ node }: { node: Node }) {
           </>
         )}
 
-        {current?.plans && (
+        {writable && (
+          <div className="tuningApplyBar">
+            <p className="tuningApplyHint">
+              {t(
+                current?.plans
+                  ? "tuning.previewHelp"
+                  : "hostDetail.tuning.applyHint",
+              )}
+            </p>
+            <div className="tuningActions">
+              {current?.plans && (
+                <Select
+                  aria-label={t("tuning.profile")}
+                  disabled={busy}
+                  value={mode}
+                  onChange={(e) => {
+                    setMode(e.target.value as typeof mode);
+                    setPlan(undefined);
+                  }}
+                >
+                  {profiles.map((id) => (
+                    <option key={id} value={id}>
+                      {t(`tuning.mode_${id}`)}
+                    </option>
+                  ))}
+                </Select>
+              )}
+              <Button
+                className="primary sm"
+                disabled={busy}
+                onClick={() =>
+                  current?.plans
+                    ? preview.mutate({ mode })
+                    : action.mutate("apply")
+                }
+              >
+                <SlidersHorizontal size={14} aria-hidden="true" />
+                {t(current?.plans ? "tuning.preview" : "tuning.action.apply")}
+              </Button>
+              {current?.can_rollback && (
+                <Button
+                  className="sm"
+                  disabled={busy}
+                  onClick={() => action.mutate("rollback")}
+                >
+                  <RotateCcw size={14} aria-hidden="true" />
+                  {t("hostDetail.tuning.rollback")}
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
+        {writable && current?.plans && (
           <TuningProfiles
             status={current}
             preview={preview.mutate}
             edit={archive.mutate}
-            disabled={busy || !writable}
+            disabled={busy}
             reset={() => setPlan(undefined)}
           />
         )}
-        <div className="tuningApplyBar">
-          <p className="tuningApplyHint">
-            {t(
-              current?.plans
-                ? "tuning.previewHelp"
-                : "hostDetail.tuning.applyHint",
-            )}
-          </p>
-          <div className="tuningActions">
-            {current?.plans && (
-              <Select
-                aria-label={t("tuning.profile")}
-                disabled={busy}
-                value={mode}
-                onChange={(e) => {
-                  setMode(e.target.value as typeof mode);
-                  setPlan(undefined);
-                }}
-              >
-                {profiles.map((id) => (
-                  <option key={id} value={id}>
-                    {t(`tuning.mode_${id}`)}
-                  </option>
-                ))}
-              </Select>
-            )}
-            <Button
-              className="primary sm"
-              disabled={!writable || busy}
-              onClick={() =>
-                current?.plans
-                  ? preview.mutate({ mode })
-                  : action.mutate("apply")
-              }
-            >
-              <SlidersHorizontal size={14} aria-hidden="true" />
-              {t(current?.plans ? "tuning.preview" : "tuning.action.apply")}
-            </Button>
-            {current?.can_rollback && writable && (
-              <Button
-                className="sm"
-                disabled={busy}
-                onClick={() => action.mutate("rollback")}
-              >
-                <RotateCcw size={14} aria-hidden="true" />
-                {t("hostDetail.tuning.rollback")}
-              </Button>
-            )}
-          </div>
-        </div>
 
         {preview.error && (
           <p className="tuningNotice danger" role="alert">
@@ -764,7 +612,7 @@ export function HostTuningCard({ node }: { node: Node }) {
               : preview.error.message}
           </p>
         )}
-        {plan && current?.plans && (
+        {plan && (
           <div className="tuningPlan" aria-live="polite">
             <strong>
               {t("tuning.previewTitle")} ·{" "}
@@ -811,7 +659,7 @@ export function HostTuningCard({ node }: { node: Node }) {
                 <div className="tuningActions">
                   <Button
                     className="primary sm"
-                    disabled={busy || !writable}
+                    disabled={busy}
                     onClick={() => action.mutate(plan)}
                   >
                     {t("tuning.commit", { count: plan.changes.length })}
@@ -865,6 +713,7 @@ export function HostTuningCard({ node }: { node: Node }) {
               : action.error.message}
           </div>
         )}
+        {snapshot && <TuningDetails snapshot={snapshot} />}
       </SectionCard>
 
       {node.supports_link_test && (

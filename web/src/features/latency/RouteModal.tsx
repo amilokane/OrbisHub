@@ -10,6 +10,7 @@ import {
 } from "../../api";
 import { ErrorState } from "../../components/common";
 import { Button, Dialog, Skeleton } from "../../components/ui";
+import { routeLabel } from "./latencyModel";
 import { targetDisplayName } from "./presets";
 import "./latency.css";
 
@@ -17,6 +18,7 @@ const routes: Record<
   string,
   { carrier: "ct" | "cu" | "cm"; short: string; premium: boolean }
 > = {
+  "电信 CN2": { carrier: "ct", short: "CN2", premium: false },
   "电信 CN2 GIA": { carrier: "ct", short: "CN2 GIA", premium: true },
   "电信 CN2 GT": { carrier: "ct", short: "CN2 GT", premium: true },
   "电信 163": { carrier: "ct", short: "163", premium: false },
@@ -26,29 +28,25 @@ const routes: Record<
   "移动 CMI": { carrier: "cm", short: "CMI", premium: false },
 };
 
-export function knownRoute(route?: string) {
-  const label = route?.trim();
-  return label && label !== "未识别" ? label : undefined;
-}
-
 export function RouteTag({
   route,
   short = false,
 }: { route?: string; short?: boolean }) {
   const { t } = useTranslation();
-  const label = knownRoute(route);
-  if (!label) return null;
-  const info = Object.hasOwn(routes, label) ? routes[label] : undefined;
+  if (!route) return null;
+  const info = Object.hasOwn(routes, route) ? routes[route] : undefined;
   const full = info
     ? `${t(`latencySettings.carrier.${info.carrier}`)} ${info.short}`
-    : label;
+    : route;
   return (
     <span
       className="routeTag"
       data-premium={info?.premium || undefined}
       title={t("latencyUI.route.tagTitle", { route: full })}
     >
-      {short && info ? info.short : full}
+      {t("latencyUI.route.estimate", {
+        route: short && info ? info.short : full,
+      })}
     </span>
   );
 }
@@ -57,11 +55,10 @@ export function V6RouteTag({
   route,
   routeV6,
 }: { route?: string; routeV6?: string }) {
-  const label = knownRoute(routeV6);
-  if (!label || label === knownRoute(route)) return null;
+  if (!routeV6 || routeV6 === route) return null;
   return (
     <span className="v6RouteTag">
-      v6 <RouteTag route={label} short />
+      v6 <RouteTag route={routeV6} short />
     </span>
   );
 }
@@ -73,73 +70,90 @@ function RouteLeg({
 }: { name: string; family?: string; leg: RoutePoint }) {
   const { t, i18n } = useTranslation();
   const hops = leg.hops ?? [];
+  const label = routeLabel(leg.route, leg);
+  const description = (
+    <>
+      <strong>{name}</strong>
+      {family && <span className="routeFamily">{family}</span>}
+      {leg.error ? (
+        <span className="routeError">{leg.error}</span>
+      ) : label ? (
+        <RouteTag route={label} />
+      ) : (
+        <span className="routeMuted">{t("latencyUI.route.unrecognized")}</span>
+      )}
+    </>
+  );
+  if (!hops.length) {
+    return <div className="routeLeg routeSummary">{description}</div>;
+  }
+  const replies = hops.filter((hop) => hop.ip).length;
+  const ttl = hops.at(-1)?.ttl ?? 0;
   return (
     <details className="routeLeg">
-      <summary>
-        <strong>{name}</strong>
-        {family && <span className="routeFamily">{family}</span>}
-        {leg.error ? (
-          <span className="routeError">{leg.error}</span>
-        ) : knownRoute(leg.route) ? (
-          <RouteTag route={leg.route} />
-        ) : (
-          <span className="routeMuted">
-            {t("latencyUI.route.unrecognized")}
-          </span>
-        )}
+      <summary className="routeSummary">
+        {description}
         <span className="routeHopCount">
-          {t("latencyUI.route.hops", { count: hops.length })}
+          {!leg.error && ttl > 0 && (
+            <>
+              <span className={leg.reached ? "routeReached" : "routePartial"}>
+                {t(
+                  leg.reached
+                    ? "latencyUI.route.reached"
+                    : "latencyUI.route.partial",
+                )}
+              </span>
+              {t("latencyUI.route.responses", { replies, ttl })}
+            </>
+          )}
           <ChevronDown size={13} aria-hidden="true" />
         </span>
       </summary>
       <div className="routeHopDetails">
-        {hops.length > 0 && (
-          <table
-            className="routeHops"
-            aria-label={[name, family].filter(Boolean).join(" · ")}
-          >
-            <thead>
-              <tr>
-                <th scope="col">TTL</th>
-                <th scope="col">IP</th>
-                <th scope="col">RTT</th>
+        <table
+          className="routeHops"
+          aria-label={[name, family].filter(Boolean).join(" · ")}
+        >
+          <thead>
+            <tr>
+              <th scope="col">TTL</th>
+              <th scope="col">IP</th>
+              <th scope="col">RTT</th>
+            </tr>
+          </thead>
+          <tbody>
+            {hops.map((hop) => (
+              <tr key={hop.ttl}>
+                <td>{hop.ttl}</td>
+                <td>
+                  {hop.ip || "*"}
+                  {hop.net && (
+                    <span
+                      className="routeNet"
+                      data-premium={
+                        ["CN2", "9929", "CMIN2"].includes(hop.net) || undefined
+                      }
+                    >
+                      {hop.net === "CT"
+                        ? t("latencySettings.carrier.ct")
+                        : hop.net}
+                    </span>
+                  )}
+                </td>
+                <td>
+                  {!hop.ip || hop.rtt_ms == null
+                    ? "—"
+                    : t("latencyUI.ms", {
+                        value: hop.rtt_ms.toLocaleString(i18n.language, {
+                          maximumFractionDigits: 1,
+                        }),
+                      })}
+                </td>
               </tr>
-            </thead>
-            <tbody>
-              {hops.map((hop) => (
-                <tr key={hop.ttl}>
-                  <td>{hop.ttl}</td>
-                  <td>
-                    {hop.ip || "*"}
-                    {hop.net && (
-                      <span
-                        className="routeNet"
-                        data-premium={
-                          ["CN2", "9929", "CMIN2"].includes(hop.net) ||
-                          undefined
-                        }
-                      >
-                        {hop.net === "CT"
-                          ? t("latencySettings.carrier.ct")
-                          : hop.net}
-                      </span>
-                    )}
-                  </td>
-                  <td>
-                    {hop.rtt_ms == null
-                      ? "—"
-                      : t("latencyUI.ms", {
-                          value: hop.rtt_ms.toLocaleString(i18n.language, {
-                            maximumFractionDigits: 1,
-                          }),
-                        })}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-        {!leg.reached && (
+            ))}
+          </tbody>
+        </table>
+        {!leg.error && !leg.reached && (
           <p className="routeMuted">{t("latencyUI.route.unreached")}</p>
         )}
       </div>
@@ -205,7 +219,7 @@ export default function RouteModal({
           <Skeleton />
         ) : (
           route &&
-          (route.points.length ? (
+          (route.points?.length ? (
             <div className="routePoints">
               {route.points.map((point) => {
                 const name = targetDisplayName(point.name, t);

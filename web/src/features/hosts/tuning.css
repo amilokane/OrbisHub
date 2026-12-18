@@ -38,8 +38,42 @@
   min-width: 0;
   overflow-x: auto;
 }
-.linkTable .tuningDiff {
-  min-width: 420px;
+.linkTable .tuningDiff th:first-child {
+  width: 28%;
+}
+@container (max-width: 590px) {
+  .linkActions select:first-child {
+    flex: 1 1 100%;
+  }
+  .linkActions select:nth-child(2) {
+    flex: 1;
+  }
+  .linkTable thead {
+    display: none;
+  }
+  .linkTable :is(table, tbody, tr) {
+    display: block;
+  }
+  .linkTable .tuningDiff th:first-child {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    align-items: baseline;
+    width: 100%;
+    background: var(--muted);
+  }
+  .linkTable .tuningDiff td {
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 3px 10px;
+    border: 0;
+  }
+  .linkTable td::before {
+    content: attr(data-label);
+    color: var(--muted-foreground);
+    font-family: var(--font-sans);
+  }
 }
 .tuningPlan {
   display: grid;

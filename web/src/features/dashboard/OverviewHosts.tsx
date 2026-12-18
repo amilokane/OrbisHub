@@ -19,8 +19,8 @@ import { Button, Card } from "../../components/ui";
 import { relativeTime } from "../../relativeTime";
 import { HostRoleBadges } from "../hosts/HostRoleBadges";
 import { LatencyCell } from "../latency/LatencyCell";
-import { RouteTag, V6RouteTag, knownRoute } from "../latency/RouteModal";
-import { severity } from "../latency/latencyModel";
+import { RouteTag, V6RouteTag } from "../latency/RouteModal";
+import { routeLabels, severity } from "../latency/latencyModel";
 import { targetDisplayName } from "../latency/presets";
 import { formatRate } from "./OverviewStats";
 import {
@@ -78,27 +78,12 @@ function resolveNodeRoute(node: Node) {
     .filter((p) => p.ok && Number.isFinite(p.latency_ms) && p.latency_ms >= 0)
     .sort((a, b) => a.latency_ms - b.latency_ms)[0];
   const routes = (node.route?.points ?? [])
-    .map((point) => ({
-      name: point.name,
-      v4:
-        !point.error && point.family !== "IPv6"
-          ? knownRoute(point.route)
-          : undefined,
-      v6:
-        point.family === "IPv6" && !point.error
-          ? knownRoute(point.route)
-          : !point.ipv6?.error
-            ? knownRoute(point.ipv6?.route)
-            : undefined,
-    }))
-    .filter((point) => point.v4 || point.v6);
-  const route = routes.find((p) => p.name === best?.name) ?? routes[0];
-  const fallback = !route || route.name === best?.name ? best : undefined;
-  return {
-    name: route?.name ?? best?.name ?? "",
-    v4: route?.v4 ?? knownRoute(fallback?.route),
-    v6: route?.v6 ?? knownRoute(fallback?.route_v6),
-  };
+    .map((point) => ({ name: point.name, ...routeLabels(point) }))
+    .filter((point) => point.route || point.route_v6);
+  const selected = routes.find((p) => p.name === best?.name) ?? routes[0];
+  const fallback = node.route ? undefined : best;
+  const { route, route_v6 } = selected ?? routeLabels(undefined, fallback);
+  return { name: selected?.name ?? best?.name ?? "", v4: route, v6: route_v6 };
 }
 
 function CarrierLatencyPills({
@@ -140,7 +125,7 @@ function CarrierLatencyPills({
                     : t("latencyUI.unreachable")}
                 </strong>
                 {pt.loss_pct > 0 && (
-                  <small>
+                  <small title={t("latencyUI.tcpMethod")}>
                     {pt.loss_pct.toLocaleString(i18n.language, {
                       maximumFractionDigits: 0,
                     })}

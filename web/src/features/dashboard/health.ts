@@ -19,15 +19,14 @@ export function kernelIssues(node: Node) {
   return (node.kernels ?? []).filter((kernel) => kernel.last_error?.trim());
 }
 
-export function kernelTotals(nodes: Node[]) {
+export function kernelTotals(nodes: Node[], types?: ReadonlySet<string>) {
   let running = 0;
   let installed = 0;
   for (const node of nodes) {
     for (const kernel of node.kernels ?? []) {
-      if (kernel.installed) {
-        installed++;
-        if (node.online && kernel.running) running++;
-      }
+      if (types && !types.has(kernel.kernel_type)) continue;
+      if (kernel.installed || kernel.running) installed++;
+      if (node.online && kernel.running) running++;
     }
   }
   return { running, installed };

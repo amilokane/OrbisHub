@@ -3,6 +3,7 @@ import {
   type LatencyPointResult,
   type LatencyTarget,
   type Node,
+  type RoutePoint,
   client,
 } from "../../api";
 
@@ -13,6 +14,41 @@ export function effectiveTargets(node: Node, targets: LatencyTarget[]) {
   );
 }
 
+// The Hub can infer a CN2 product label from a single hop.
+// Only show the finer estimate when the visible transit path supports it.
+export function routeLabel(route?: string, leg?: RoutePoint) {
+  if (leg?.error) return undefined;
+  const label = route?.trim();
+  if (!label || label === "未识别") return undefined;
+  if (label !== "电信 CN2 GIA" && label !== "电信 CN2 GT") return label;
+  const hops = leg?.hops ?? [];
+  if (!leg?.reached || hops.some((hop, i) => !hop.ip || hop.ttl !== i + 1)) {
+    return "电信 CN2";
+  }
+  const transit = hops.slice(0, -1);
+  const cn2 = new Set(
+    transit.filter((hop) => hop.net === "CN2").map((hop) => hop.ip),
+  );
+  const mixed = transit.some((hop) => hop.net === "163" || hop.net === "CT");
+  if (label === "电信 CN2 GIA")
+    return cn2.size >= 2 && !mixed ? label : "电信 CN2";
+  return cn2.size > 0 && mixed ? label : "电信 CN2";
+}
+
+export function routeLabels(point?: RoutePoint, fallback?: LatencyPointResult) {
+  if (!point)
+    return {
+      route: routeLabel(fallback?.route),
+      route_v6: routeLabel(fallback?.route_v6),
+    };
+  if (point.family === "IPv6")
+    return { route: undefined, route_v6: routeLabel(point.route, point) };
+  return {
+    route: routeLabel(point.route, point),
+    route_v6: routeLabel(point.ipv6?.route, point.ipv6),
+  };
+}
+
 export function currentLatencyPoints(node: Node, targets: LatencyTarget[]) {
   const endpoints = new Map(
     targets.map(({ name, host, port }) => [
@@ -20,9 +56,15 @@ export function currentLatencyPoints(node: Node, targets: LatencyTarget[]) {
       `${host.includes(":") ? `[${host}]` : host}:${port}`,
     ]),
   );
-  return (node.latency?.points ?? []).filter(
-    (point) => point.endpoint && endpoints.get(point.name) === point.endpoint,
-  );
+  const traces = new Map(node.route?.points?.map((leg) => [leg.name, leg]));
+  return (node.latency?.points ?? [])
+    .filter(
+      (point) => point.endpoint && endpoints.get(point.name) === point.endpoint,
+    )
+    .map((point) => ({
+      ...point,
+      ...routeLabels(traces.get(point.name), node.route ? undefined : point),
+    }));
 }
 
 export function severity(point: LatencyPointResult) {

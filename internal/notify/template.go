@@ -341,17 +341,17 @@ func BuildLatencyAlert(nodeID int64, nodeName, probeName string, ok bool, latenc
 	badge := "线路异常"
 	switch {
 	case !ok:
-		statusText, badge = "探测超时 / 不可达", "探针超时"
+		statusText, badge = "TCP 建连全部失败", "建连失败"
 	case lossPct >= float64(lossThresholdPct) && latencyMs >= int64(latThresholdMs):
-		statusText, badge = "高延迟且高丢包", "高延迟 / 丢包"
+		statusText, badge = "延迟和建连失败率均达到阈值", "高延迟 / 建连失败"
 	case lossPct >= float64(lossThresholdPct):
-		statusText, badge = "丢包率超限", "高丢包"
+		statusText, badge = "建连失败率达到阈值", "建连失败率高"
 	case latencyMs >= int64(latThresholdMs):
 		statusText, badge = "网络延迟超限", "高延迟"
 	}
 	latText := code(fmt.Sprintf("%d ms", latencyMs))
 	if !ok {
-		latText = code("超时")
+		latText = code("未连通")
 	} else if latThresholdMs > 0 {
 		latText += fmt.Sprintf("（阈值 %d ms）", latThresholdMs)
 	}
@@ -362,12 +362,12 @@ func BuildLatencyAlert(nodeID int64, nodeName, probeName string, ok bool, latenc
 	rows := []cardRow{
 		{Label: "探测目标", Value: code(probeName)},
 		{Label: "当前延迟", Value: latText},
-		{Label: "当前丢包", Value: lossText},
+		{Label: "建连失败率", Value: lossText},
 		{Label: "诊断状态", Value: code(statusText)},
 	}
-	summary := fmt.Sprintf("主机 %s 探测 %s 异常：%s（延迟 %d ms，丢包 %.1f%%）。", displayName, probeName, statusText, latencyMs, lossPct)
+	summary := fmt.Sprintf("主机 %s 探测 %s 时%s（延迟 %d ms，建连失败率 %.1f%%）。", displayName, probeName, statusText, latencyMs, lossPct)
 	if !ok {
-		summary = fmt.Sprintf("主机 %s 探测 %s 超时不可达（丢包 %.1f%%）。", displayName, probeName, lossPct)
+		summary = fmt.Sprintf("主机 %s 探测 %s 时 TCP 建连全部失败。", displayName, probeName)
 	}
 	return Message{
 		EventType: "latency_alert",
@@ -653,7 +653,7 @@ func BuildPreviews(cfg model.TelegramConfig, appVersion, hubURL string, now time
 	}{
 		{"主机离线", BuildHostOffline(3, "🇺🇸 US-LosAngeles", "us-la.example.com", []string{"美西", "CN2 GIA"}, &lastSeen, previewURL, now)},
 		{"主机恢复", BuildHostOnline(3, "🇺🇸 US-LosAngeles", "us-la.example.com", 4*time.Minute+18*time.Second, previewURL, now)},
-		{"延迟丢包", BuildLatencyAlert(5, "🇯🇵 JP-Tokyo-IIJ", "电信上海", true, int64(latThreshold+48), float64(lossThreshold)+5.0, latThreshold, lossThreshold, previewURL, now)},
+		{"延迟与建连失败率", BuildLatencyAlert(5, "🇯🇵 JP-Tokyo-IIJ", "电信上海", true, int64(latThreshold+48), 50, latThreshold, lossThreshold, previewURL, now)},
 		{"配额预警", BuildQuotaAlert("node", 2, "🇭🇰 HK-IEPL-01", quotaUsed, quotaLimit, pct, pct >= 100, previewURL, now)},
 		{"到期提醒", BuildExpiryAlert("node", 3, "🇺🇸 US-LosAngeles", "us-la.example.com", now.Add(5*24*time.Hour+6*time.Hour), previewURL, now)},
 		{"DDNS 变更", BuildDDNSChange(7, "🇹🇼 TW-Hinet-ISP", "198.51.100.12", "203.0.113.45", "", "", "tw-home.example.com", previewURL, now)},

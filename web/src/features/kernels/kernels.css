@@ -10,7 +10,8 @@
   margin-inline-start: auto;
   font-variant-numeric: tabular-nums;
 }
-.kernelHost {
+.kernelHost,
+.hostDetailKernels {
   min-width: 0;
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -52,66 +53,82 @@
   font-family: var(--font-mono);
   overflow-wrap: anywhere;
 }
-.kernelGrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 325px), 1fr));
-  gap: 1px;
-  background: var(--border);
-  border-radius: 0 0 12px 12px;
-  overflow: hidden;
-}
-.kernelGrid .kernelControl {
-  border: 0;
-  border-radius: 0;
-  box-shadow: none;
+.kernelGrid,
+.hostDetailKernels {
+  container-type: inline-size;
 }
 .kernelControl {
   min-width: 0;
+  padding: 12px 16px;
   overflow-wrap: anywhere;
   font-size: 13px;
 }
-.kernelControl .sectionCardTitleGroup {
-  flex-basis: 100px;
+.kernelControl + .kernelControl {
+  border-top: 1px solid var(--border);
 }
-.kernelControl.isRunning .sectionCardIcon {
-  color: var(--success);
-  background: color-mix(in oklch, var(--success) 10%, var(--card));
-  border-color: color-mix(in oklch, var(--success) 24%, var(--border));
+.kernelRow {
+  display: grid;
+  grid-template-columns: 15% max(96px, 9%) 19% minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px 16px;
 }
-.card.sectionCard.kernelControl.isUninstalled {
-  border: 1px dashed color-mix(in oklch, var(--foreground) 16%, var(--border));
-  background: color-mix(in oklch, var(--muted) 38%, var(--card));
-  box-shadow: none;
-}
-.kernelControl.isUninstalled .sectionCardTitleGroup h2,
-.kernelControl.isUninstalled .sectionCardIcon {
-  color: var(--muted-foreground);
-}
-.kernelControl.isUninstalled .kernelControlBody {
-  border-top: 0;
-  justify-content: center;
-  padding-top: 0;
-}
-.kernelControl.isUninstalled .kernelActions {
-  margin-top: 0;
-  padding-top: 0;
-  border-top: 0;
-}
-.kernelControl.isUninstalled .kernelOperations,
-.kernelControl.isUninstalled .kernelOperations .btn {
-  flex: 1;
-}
-.kernelControl .kernelControlBody {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3, 12px);
-}
+.kernelIdentity,
 .kernelActions,
 .kernelOperations,
 .kernelDiagnostics {
   display: flex;
   align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.kernelIdentity {
+  gap: 10px;
+}
+.kernelIdentity > div {
+  min-width: 0;
+}
+.kernelIdentity h3 {
+  margin: 0;
+  font-size: 13.5px;
+}
+.kernelIdentity small {
+  display: block;
+  font: 12px / 1.55 var(--font-mono);
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.kernelConfig {
+  display: flex;
+  align-items: center;
   flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.kernelConfig .badge {
+  padding-inline: 0;
+  font-size: 12px;
+  background: transparent;
+}
+.kernelStats.hasDropped {
+  color: color-mix(in oklch, var(--warning) 76%, var(--foreground));
+}
+.kernelActions {
+  grid-column: 5;
+  justify-self: end;
+}
+.kernelDiagnostics {
+  border-inline-start: 1px solid var(--border);
+  padding-inline-start: 6px;
+}
+.kernelActions .btn {
+  padding-inline: 8px;
+  white-space: nowrap;
+}
+.kernelActions .ghost {
+  color: var(--muted-foreground);
+}
+.kernelActions .ghost:hover {
+  color: var(--foreground);
 }
 .kernelVersionRow {
   display: flex;
@@ -121,27 +138,6 @@
 .kernelVersionSelect {
   flex: 1;
 }
-.kernelMeta {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-  margin: 0;
-}
-.kernelMeta > div {
-  min-width: 0;
-  padding: 9px 11px;
-  border-radius: var(--radius-sm, 6px);
-  background: color-mix(in oklch, var(--muted) 62%, var(--card));
-}
-.kernelMeta dt {
-  margin-bottom: 4px;
-  font-size: 12px;
-  color: var(--muted-foreground);
-}
-.kernelMeta dd {
-  margin: 0;
-}
-.kernelMeta code,
 .kernelHash {
   display: inline-flex;
   max-width: 100%;
@@ -149,35 +145,12 @@
   align-items: center;
   gap: 5px;
   padding: 2px 6px;
-  border-radius: 5px;
-  background: var(--card);
-  color: var(--foreground);
-  font: 12px / 1.35 var(--font-mono);
-}
-.kernelDetails {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px 10px;
-}
-.kernelDetails:empty {
-  display: none;
-}
-.kernelDetails small.hasDropped {
-  color: color-mix(in oklch, var(--warning) 76%, var(--foreground));
-}
-.kernelMeta code {
-  display: block;
-  font-weight: 650;
-  width: fit-content;
-  align-content: center;
-}
-.kernelHash {
-  font-size: 11px;
   border: 1px solid var(--border);
+  border-radius: 5px;
+  color: var(--muted-foreground);
+  font: 11px / 1.35 var(--font-mono);
 }
-.kernelHash span,
-.kernelMeta code {
+.kernelHash span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -190,6 +163,7 @@
   box-shadow: 0 0 0 1px var(--border);
 }
 .kernelError {
+  margin: 10px 0 0;
   display: flex;
   gap: 7px;
   align-items: flex-start;
@@ -268,24 +242,72 @@
   text-align: center;
   padding: 24px 0;
 }
-.kernelActions {
-  margin-top: auto;
-  gap: 6px 12px;
-  border-top: 1px solid var(--border);
-  padding-top: 11px;
+@container (850px < width <= 1140px) {
+  .kernelRow {
+    grid-template-columns: 16% 96px minmax(0, 1fr) auto;
+    gap: 4px 12px;
+  }
+  .kernelRow:has(.kernelStats)
+    :is(.kernelIdentity, .kernelStatus, .kernelActions) {
+    grid-row: 1 / span 2;
+  }
+  .kernelStats {
+    grid-column: 3;
+  }
+  .kernelActions {
+    grid-column: 4;
+  }
 }
-.kernelOperations,
-.kernelDiagnostics {
-  gap: 4px;
-  min-width: 0;
-  max-width: 100%;
+@container (max-width: 850px) {
+  .kernelRow {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .kernelStatus {
+    justify-self: end;
+  }
+  .kernelConfig:empty {
+    display: none;
+  }
+  .kernelConfig,
+  .kernelStats {
+    grid-column: 1 / -1;
+  }
+  .kernelActions {
+    grid-column: 1 / -1;
+    justify-self: stretch;
+    flex-wrap: wrap;
+    justify-content: space-between;
+  }
+  .kernelDiagnostics {
+    border: 0;
+    padding: 0;
+    margin-inline-start: auto;
+  }
+  .kernelOperations {
+    flex-wrap: wrap;
+  }
 }
-.kernelDiagnostics {
-  margin-inline-start: auto;
-  color: var(--muted-foreground);
+@container (max-width: 460px) {
+  .kernelControl {
+    padding: 12px;
+  }
+  .kernelActions .btn {
+    padding-inline: 6px;
+  }
+  .kernelDiagnostics .btn {
+    width: 30px;
+    font-size: 0;
+    gap: 0;
+  }
+  .kernelDiagnostics svg {
+    width: 16px;
+    height: 16px;
+  }
 }
-.kernelActions .btn {
-  padding-inline: 8px;
+@container (max-width: 340px) {
+  .kernelOperations svg {
+    display: none;
+  }
 }
 .hostInboundToolbar .managementSearch {
   flex: 1 1 160px;

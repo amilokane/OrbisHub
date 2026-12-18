@@ -20,7 +20,7 @@ import {
   useResource,
 } from "../../api";
 import { copyText } from "../../clipboard";
-import { CopyButton, ErrorState, SectionCard } from "../../components/common";
+import { CopyButton, ErrorState } from "../../components/common";
 import {
   Badge,
   Button,
@@ -222,12 +222,7 @@ function Logs({ path }: { path: string }) {
 export function KernelCard({
   node,
   cap,
-  embedded = false,
-}: {
-  node: Node;
-  cap: KernelCapabilities;
-  embedded?: boolean;
-}) {
+}: { node: Node; cap: KernelCapabilities }) {
   const { t } = useTranslation();
   const state: NodeKernel | undefined = node.kernels?.find(
     (k) => k.kernel_type === cap.type,
@@ -268,30 +263,19 @@ export function KernelCard({
   const unavailable = !node.online || mutation.isPending;
   const installed = Boolean(state?.installed || state?.running);
   const running = state?.running && node.online;
-  const mode = running
-    ? "isRunning"
-    : installed
-      ? "isInstalled"
-      : "isUninstalled";
+  const versionLabel = state?.version?.trim();
   const sync = node.sync_results?.[cap.type];
   const stats = node.access_logs?.[cap.type];
   const installLabel = t(installed ? "install" : "hostDetail.kernel.install");
   const [refreshingReleases, setRefreshingReleases] = useState(false);
 
-  const statusBadge = (
-    <Badge className={running ? "success" : ""}>
-      {installed && <b />}
-      {t(
-        !installed
-          ? "notInstalled"
-          : !node.online
-            ? "offline"
-            : running
-              ? "running"
-              : "stopped",
-      )}
-    </Badge>
-  );
+  const status = !node.online
+    ? "offline"
+    : !installed
+      ? "notInstalled"
+      : running
+        ? "running"
+        : "stopped";
   const configBadge = sync?.error ? (
     <Badge className="danger">
       {t(`hostDetail.syncFailure.${sync.error}`)}
@@ -300,111 +284,129 @@ export function KernelCard({
     <Badge className="info">{t("hostDetail.syncPending")}</Badge>
   ) : state?.last_error?.trim() ? (
     <Badge className="danger">{t("hostDetail.kernel.configError")}</Badge>
-  ) : sync || state?.config_hash ? (
+  ) : sync?.attempted_at || state?.config_hash ? (
     <Badge className="success">
-      {t(sync ? "hostDetail.syncOK" : "hostDetail.kernel.configApplied")}
+      {t(
+        sync?.attempted_at
+          ? "hostDetail.syncOK"
+          : "hostDetail.kernel.configApplied",
+      )}
     </Badge>
   ) : (
     <Badge>{t("hostDetail.kernel.configMissing")}</Badge>
   );
 
   return (
-    <SectionCard
-      compact
-      embedded={embedded}
-      icon={<Box size={16} />}
-      title={cap.name}
-      actions={statusBadge}
-      className={`kernelControl ${mode}`}
-      bodyClassName="kernelControlBody"
-    >
-      {installed && (
-        <>
-          <dl className="kernelMeta">
-            <div>
-              <dt>{t("version")}</dt>
-              <dd>
-                <code title={state?.version}>
-                  {state?.version || t("hostsUI.unknown")}
-                </code>
-              </dd>
-            </div>
-            <div>
-              <dt>{t("hostDetail.kernel.syncStatus")}</dt>
-              <dd>{configBadge}</dd>
-            </div>
-          </dl>
-          <div className="kernelDetails">
-            {state?.config_hash && <KernelHash hash={state.config_hash} />}
-            {stats && (
-              <small className={stats.dropped ? "hasDropped" : undefined}>
-                {t("hostDetail.logStats", { kernel: cap.name, ...stats })}
+    <section className="kernelControl" aria-label={cap.name}>
+      <div className="kernelRow">
+        <header className="kernelIdentity">
+          <span className="sectionCardIcon">
+            <Box size={16} aria-hidden="true" />
+          </span>
+          <div>
+            <h3>{cap.name}</h3>
+            {installed && (
+              <small title={versionLabel}>
+                {versionLabel || t("hostsUI.unknown")}
               </small>
             )}
           </div>
-        </>
-      )}
+        </header>
+        <div className="kernelStatus">
+          <Badge
+            className={
+              running ? "success" : status === "stopped" ? "warning" : ""
+            }
+          >
+            <b />
+            {t(status)}
+          </Badge>
+        </div>
+        <div className="kernelConfig" title={t("hostDetail.kernel.syncStatus")}>
+          {(installed || sync?.error || sync?.pending) && configBadge}
+          {installed && state?.config_hash && (
+            <KernelHash hash={state.config_hash} />
+          )}
+        </div>
+        {installed && stats && (
+          <small
+            className={stats.dropped ? "kernelStats hasDropped" : "kernelStats"}
+          >
+            {t("hostDetail.logStats", stats)}
+          </small>
+        )}
+        <footer className="kernelActions">
+          <div className="kernelOperations">
+            {installed && (
+              <>
+                <Button
+                  title={t("sync")}
+                  aria-label={t("sync")}
+                  className="sm subtle"
+                  disabled={unavailable}
+                  onClick={() => mutation.mutate("sync")}
+                >
+                  <RefreshCw size={13} aria-hidden="true" />
+                  {t("hostDetail.kernel.sync")}
+                </Button>
+                <Button
+                  title={t("restart")}
+                  aria-label={t("restart")}
+                  className="sm"
+                  disabled={unavailable}
+                  onClick={() => mutation.mutate("restart")}
+                >
+                  <RotateCcw size={13} aria-hidden="true" />
+                  {t("hostDetail.kernel.restart")}
+                </Button>
+              </>
+            )}
+            <Button
+              className="sm"
+              title={installLabel}
+              aria-label={installLabel}
+              disabled={unavailable}
+              onClick={() => {
+                setVersion("latest");
+                setCustomVersion(false);
+                setSha256("");
+                open("install");
+              }}
+            >
+              <Download size={13} aria-hidden="true" />
+              {installed ? t("hostDetail.kernel.upgrade") : installLabel}
+            </Button>
+          </div>
+          <div className="kernelDiagnostics">
+            <Button
+              title={t("preview")}
+              aria-label={t("preview")}
+              className="sm ghost"
+              disabled={mutation.isPending}
+              onClick={() => open("preview")}
+            >
+              <FileCode2 size={14} aria-hidden="true" />
+              {t("hostDetail.kernel.preview")}
+            </Button>
+            <Button
+              title={t("logs")}
+              aria-label={t("logs")}
+              className="sm ghost"
+              disabled={unavailable}
+              onClick={() => open("logs")}
+            >
+              <FileText size={14} aria-hidden="true" />
+              {t("hostDetail.kernel.logs")}
+            </Button>
+          </div>
+        </footer>
+      </div>
       {state?.last_error && (
         <p className="kernelError" role="alert">
           <AlertCircle size={15} aria-hidden="true" />
           <span>{state.last_error}</span>
         </p>
       )}
-      <footer className="kernelActions">
-        <div className="kernelOperations">
-          {installed && (
-            <>
-              <Button
-                className="sm subtle"
-                disabled={unavailable}
-                onClick={() => mutation.mutate("sync")}
-              >
-                <RefreshCw size={13} aria-hidden="true" />
-                {t("sync")}
-              </Button>
-              <Button
-                className="sm"
-                disabled={unavailable}
-                onClick={() => mutation.mutate("restart")}
-              >
-                <RotateCcw size={13} aria-hidden="true" />
-                {t("restart")}
-              </Button>
-            </>
-          )}
-          <Button
-            className={installed ? "sm" : "primary"}
-            disabled={unavailable}
-            onClick={() => {
-              setVersion("latest");
-              setCustomVersion(false);
-              setSha256("");
-              open("install");
-            }}
-          >
-            <Download size={13} aria-hidden="true" />
-            {installLabel}
-          </Button>
-        </div>
-        <div className="kernelDiagnostics">
-          <Button
-            className="sm ghost"
-            disabled={mutation.isPending}
-            onClick={() => open("preview")}
-          >
-            <FileCode2 size={14} aria-hidden="true" />
-            {t("preview")}
-          </Button>
-          <Button
-            className="sm ghost"
-            disabled={unavailable}
-            onClick={() => open("logs")}
-          >
-            <FileText size={14} aria-hidden="true" />
-            {t("logs")}
-          </Button>
-        </div>
-      </footer>
       {modal && (
         <Dialog
           variant="modal"
@@ -539,6 +541,6 @@ export function KernelCard({
           )}
         </Dialog>
       )}
-    </SectionCard>
+    </section>
   );
 }

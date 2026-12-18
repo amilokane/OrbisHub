@@ -6,6 +6,7 @@ import { type Node, useResource } from "../../api";
 import { EmptyState, ErrorState } from "../../components/common";
 import { SearchBox } from "../../components/common/ManagementTools";
 import { Skeleton } from "../../components/ui";
+import { kernelTotals } from "../dashboard/health";
 import { KernelCard } from "./KernelCard";
 import type { KernelCapabilities } from "./types";
 
@@ -26,15 +27,10 @@ export function KernelsOverviewTab({ nodes }: { nodes: Node[] }) {
       .toLowerCase()
       .includes(query),
   );
-  let installed = 0;
-  let running = 0;
-  for (const node of hosts) {
-    for (const state of node.kernels ?? []) {
-      if (!kernels.some((cap) => cap.type === state.kernel_type)) continue;
-      if (state.installed) installed++;
-      if (node.online && state.running) running++;
-    }
-  }
+  const { installed, running } = kernelTotals(
+    hosts,
+    new Set(kernels.map((cap) => cap.type)),
+  );
   return (
     <section className="kernelOverview" aria-label={t("kernel")}>
       <div className="managementToolbar kernelToolbar">
@@ -76,7 +72,10 @@ export function KernelsOverviewTab({ nodes }: { nodes: Node[] }) {
       {hosts.map((node) => (
         <section key={node.id} className="kernelHost" aria-label={node.name}>
           <header className="kernelHostHead">
-            <Link to={`/hosts/${node.id}`} className="kernelHostLink">
+            <Link
+              to={`/hosts/${node.id}?tab=kernels`}
+              className="kernelHostLink"
+            >
               <span
                 className={node.online ? "statusDot isOnline" : "statusDot"}
                 aria-hidden="true"
@@ -92,7 +91,7 @@ export function KernelsOverviewTab({ nodes }: { nodes: Node[] }) {
           </header>
           <div className="kernelGrid">
             {kernels.map((cap) => (
-              <KernelCard key={cap.type} node={node} cap={cap} embedded />
+              <KernelCard key={cap.type} node={node} cap={cap} />
             ))}
           </div>
         </section>

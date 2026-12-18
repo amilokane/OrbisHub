@@ -260,6 +260,8 @@ export default function LatencyTrendModal({
         <header>
           <p className="latencyTrendSubtitle">
             {t("latencyUI.toTargets", { name: node.name })}
+            <br />
+            <small>{t("latencyUI.tcpMethod")}</small>
           </p>
           <fieldset className="segmented" aria-label={t("latencyUI.range")}>
             {ranges.map(([period, label]) => (

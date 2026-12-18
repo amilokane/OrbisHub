@@ -382,7 +382,7 @@ dialog:has(.routeDialog) {
   overflow-wrap: anywhere;
 }
 .routeSubtitle {
-  margin-top: -10px;
+  margin: 0;
 }
 .routeEmpty {
   padding-block: 22px;
@@ -400,7 +400,9 @@ dialog:has(.routeDialog) {
 .routeLeg + .routeLeg {
   border-top: 1px solid var(--border);
 }
-.routeLeg summary {
+.routeSummary {
+  display: flex;
+  align-items: center;
   flex-wrap: wrap;
   gap: 4px 7px;
   padding: 9px 12px;
@@ -422,11 +424,17 @@ dialog:has(.routeDialog) {
 .routeHopCount {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 7px;
   margin-inline-start: auto;
   color: var(--muted-foreground);
   font-size: 11px;
   white-space: nowrap;
+}
+.routeReached {
+  color: color-mix(in oklch, var(--success) 72%, var(--foreground));
+}
+.routePartial {
+  color: color-mix(in oklch, var(--warning) 72%, var(--foreground));
 }
 .routeLeg[open] .routeHopCount svg {
   transform: rotate(180deg);
@@ -460,7 +468,7 @@ dialog:has(.routeDialog) {
   vertical-align: top;
 }
 .routeHops :first-child:is(td, th) {
-  width: 3ch;
+  width: 5ch;
   color: var(--muted-foreground);
 }
 .routeHops :last-child:is(td, th) {

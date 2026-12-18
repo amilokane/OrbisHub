@@ -25,6 +25,7 @@ import { targetDisplayName } from "../latency/presets";
 import { formatRate } from "./OverviewStats";
 import {
   dueDays,
+  hasConnected,
   hasNodeUnlock,
   hostIssues,
   kernelIssues,
@@ -239,10 +240,23 @@ function LastSeen({ node }: { node: Node }) {
   const { t, i18n } = useTranslation();
   const timestamp = Date.parse(node.last_seen_at ?? "");
   if (!Number.isFinite(timestamp)) {
+    if (node.pending_action) {
+      return (
+        <small>
+          {t(
+            node.pending_action === "delete"
+              ? "pendingDelete"
+              : "pendingDisable",
+          )}
+        </small>
+      );
+    }
+    if (!node.enabled) return <small>{t("disabled")}</small>;
+    if (hasConnected(node)) return <small>{t("offline")}</small>;
     return (
       <Link
         className="fleetDeploy"
-        to={`/hosts/${node.id}?tab=inbounds&action=deploy`}
+        to={`/hosts/${node.id}?tab=overview&action=deploy`}
       >
         <Terminal size={12} aria-hidden="true" /> {t("dashboard.deployAgent")}
       </Link>

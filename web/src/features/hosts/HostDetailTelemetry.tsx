@@ -14,6 +14,7 @@ import { TrafficBar } from "../../components/common";
 import { Badge, Card } from "../../components/ui";
 import { relativeTime } from "../../relativeTime";
 import { formatRate } from "../dashboard/OverviewStats";
+import { hasConnected } from "../dashboard/health";
 import { HostLoad } from "./HostSummary";
 
 export function expirySummary(expires: Node["expire_at"]) {
@@ -28,8 +29,11 @@ export function expirySummary(expires: Node["expire_at"]) {
 export function HostLastSeen({ node }: { node: Node }) {
   const { t, i18n } = useTranslation();
   const stamp = Date.parse(node.last_seen_at ?? "");
-  if (!Number.isFinite(stamp))
-    return <small>{t("hostsUI.neverConnected")}</small>;
+  if (!Number.isFinite(stamp)) {
+    return hasConnected(node) ? null : (
+      <small>{t("hostsUI.neverConnected")}</small>
+    );
+  }
   const date = new Date(stamp);
   return (
     <time

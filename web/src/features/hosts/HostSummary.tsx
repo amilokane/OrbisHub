@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { type Node, bytes } from "../../api";
 import { TrafficBar } from "../../components/common";
 import { Badge } from "../../components/ui";
+import { hasConnected } from "../dashboard/health";
 import { HostRoleBadges } from "./HostRoleBadges";
 
 export function HostPendingAction({ node }: { node: Node }) {
@@ -90,7 +91,7 @@ export function HostMetadata({
 
   if (compact) {
     const leftParts = [node.host, cc];
-    if (!node.online && !node.last_seen_at) {
+    if (!hasConnected(node)) {
       leftParts.push(t("hostsUI.neverConnected"));
     } else if (!node.online) {
       leftParts.push(t("offline"));
@@ -114,7 +115,7 @@ export function HostMetadata({
   }
 
   const fields = [node.host, cc];
-  if (!node.online && !node.last_seen_at) {
+  if (!hasConnected(node)) {
     fields.push(t("hostsUI.neverConnected"));
   } else {
     if (!node.online) fields.push(t("offline"));

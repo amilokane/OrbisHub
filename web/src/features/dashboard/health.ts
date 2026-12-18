@@ -87,6 +87,10 @@ export function kernelShareSummary(summary?: TrafficSummary) {
   };
 }
 
+export function hasConnected(node: Node) {
+  return Boolean(node.online || node.last_seen_at || node.agent_version);
+}
+
 export function hostIssues(node: Node, now = Date.now()) {
   const issues: (
     | "offline"
@@ -124,9 +128,9 @@ export function dashboardTodos(
   for (const node of nodes) {
     const issues = hostIssues(node, now);
     if (!issues.length) continue;
-    const deploy = !node.online && !node.last_seen_at && !node.pending_action;
+    const deploy = node.enabled && !node.pending_action && !hasConnected(node);
     const tab = deploy
-      ? "?tab=inbounds&action=deploy"
+      ? "?tab=overview&action=deploy"
       : issues.includes("kernel")
         ? "?tab=kernels"
         : "";

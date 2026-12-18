@@ -168,12 +168,15 @@ function Detail({ id }: { id: number }) {
   const rawTab = params.get("tab") ?? "";
   const active = tabs.find(([key]) => key === rawTab)?.[0];
   const mappedLegacy = legacyTabMap[rawTab];
+  const [modal, open] = useState<HostAction | null>(null);
+  const linkedDeploy = params.get("action") === "deploy";
+  const showDeployment =
+    modal === "deploy" || modal === "check" || linkedDeploy;
   const path = `nodes/${id}`;
-  const node = useResource<Node>(path, 10000);
+  const node = useResource<Node>(path, showDeployment ? undefined : 10000);
   const caps = useResource<KernelCapabilities[]>("kernels");
   const settings = useResource<Settings>("settings");
   const list = useResource<Inbound[]>(`${path}/inbounds`);
-  const [modal, open] = useState<HostAction | null>(null);
   const [routingDraftState, setRoutingDraftState] =
     useState<RoutingDraft | null>(null);
   const [ddnsDraftState, setDdnsDraftState] = useState<DDNSFormState | null>(
@@ -199,7 +202,11 @@ function Detail({ id }: { id: number }) {
   async function saved(updated: Node) {
     await updateNodeCaches(updated, () => updated);
     void client.invalidateQueries({ queryKey: ["dashboard"] });
-    open(null);
+    open(
+      modal === "reset" && updated.enabled && !updated.pending_action
+        ? "deploy"
+        : null,
+    );
     toast.success(t("saved"));
   }
 
@@ -244,7 +251,6 @@ function Detail({ id }: { id: number }) {
   }
 
   const inboundCount = list.data?.length ?? n?.inbound_count ?? 0;
-  const linkedDeploy = params.get("action") === "deploy";
   const close = () => {
     open(null);
     if (linkedDeploy) {
@@ -267,7 +273,7 @@ function Detail({ id }: { id: number }) {
           </>
         )}
       </nav>
-      {node.error ? (
+      {node.error && (!n || !showDeployment) ? (
         <ErrorState error={node.error} retry={node.refetch} />
       ) : !n ? (
         <Skeleton />
@@ -346,10 +352,19 @@ function Detail({ id }: { id: number }) {
             )}
             {active === "system" && <HostTuningCard key={n.id} node={n} />}
           </section>
-          {(modal === "deploy" || linkedDeploy) && (
-            <Dialog title={t("hostDetail.deploy")} onClose={close}>
-              <Deployment id={id} />
-            </Dialog>
+          {showDeployment && (
+            <Deployment
+              node={n}
+              check={modal === "check"}
+              onClose={close}
+              onKernels={() => {
+                open(null);
+                const next = new URLSearchParams(params);
+                next.delete("action");
+                next.set("tab", "kernels");
+                setParams(next, { replace: linkedDeploy });
+              }}
+            />
           )}
           {modal === "edit" && (
             <Dialog title={t("edit")} onClose={close}>

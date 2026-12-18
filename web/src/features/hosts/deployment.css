@@ -1,0 +1,213 @@
+dialog.deployDialog {
+  width: min(580px, 94vw);
+  border-radius: var(--radius-lg);
+}
+.deployDialog .uiDialogBody {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+}
+.deployHost {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--border);
+}
+.deployIdentity {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.deployIdentity strong {
+  font-size: 15px;
+}
+.deployIdentity small,
+.deployTerminal {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.deployHost .badge {
+  font-size: 12px;
+  border-radius: 99px;
+  padding: 4px 10px;
+  gap: 7px;
+}
+.deployHost .badge.warning b {
+  animation: pulse 2s infinite;
+}
+.deployError {
+  color: var(--destructive);
+}
+.deploySetup,
+.deployCommand,
+.deployCredentials,
+.deployMethods {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  font-size: 13px;
+}
+.deploySetup {
+  gap: 16px;
+}
+.deployMethods {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.deployMethods legend {
+  margin-bottom: 8px;
+  font-weight: 600;
+}
+.deployMethods button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 13px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  text-align: start;
+}
+.deployMethods button:hover {
+  background: var(--muted);
+}
+.deployMethods button[aria-pressed="true"] {
+  border-color: var(--info);
+  background: color-mix(in oklch, var(--info) 6%, var(--card));
+}
+.deployMethods button[aria-pressed="true"] svg {
+  color: var(--info);
+}
+.deployMethods button span {
+  display: grid;
+  gap: 2px;
+  flex: 1;
+}
+.deployMethods svg,
+.deployTuning .switch {
+  flex: none;
+}
+.deployTuning {
+  grid-column: 1 / -1;
+  padding: 2px 1px;
+  cursor: pointer;
+}
+.deployTerminal {
+  background: color-mix(in oklch, var(--muted) 70%, var(--card));
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+.deployTerminal > .row {
+  padding: 4px 14px;
+  color: var(--muted-foreground);
+  border-bottom: 1px solid var(--border);
+}
+.deployTerminal pre {
+  max-height: min(32dvh, 260px);
+  overflow: auto;
+  margin: 0;
+  padding: 12px 14px;
+  line-height: 1.7;
+  background: transparent;
+}
+.deployReveal,
+.deployMore {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  color: var(--muted-foreground);
+  font: 500 12px var(--font-sans);
+  border-radius: 4px;
+}
+.deployReveal:hover,
+.deployMore:hover {
+  color: var(--foreground);
+}
+.deployCopy {
+  min-height: 40px;
+}
+.deployMore {
+  justify-self: center;
+  font-size: 13px;
+}
+.deployAdvanced {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.deployAdvanced .segmented {
+  flex-wrap: wrap;
+}
+.deployCredentials code {
+  padding: 10px 12px;
+  font-size: 12px;
+}
+.deployResult {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: 10px 0;
+  text-align: center;
+}
+.deployResult > svg {
+  color: var(--info);
+  margin-bottom: 6px;
+}
+.deployResult.isConnected > svg {
+  color: var(--success);
+}
+.deployResult h3 {
+  font-size: 18px;
+}
+.deployResult p,
+.deployResult time {
+  max-width: 36ch;
+  font-size: 13px;
+  color: var(--muted-foreground);
+}
+.deployResult > .row {
+  margin-top: 14px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+@media (max-width: 520px) {
+  dialog.deployDialog {
+    max-height: 94dvh;
+  }
+  .deployDialog .uiDialogBody {
+    padding: 14px;
+    gap: 14px;
+  }
+  .deployMethods {
+    gap: 7px;
+  }
+  .deployMethods button {
+    align-items: flex-start;
+    flex-wrap: wrap;
+    gap: 6px;
+    justify-content: space-between;
+    padding: 10px;
+  }
+  .deployMethods button span {
+    order: 1;
+    flex-basis: 100%;
+  }
+  .deployAdvanced .segmented,
+  .deployAdvanced .segmented button {
+    flex: 1 1 auto;
+  }
+  .deployCredentials > .row {
+    flex-wrap: wrap;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .deployHost .badge.warning b {
+    animation: none;
+  }
+}

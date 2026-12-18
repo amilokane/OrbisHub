@@ -1,13 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import {
-  CalendarClock,
-  Check,
-  Copy,
-  Pencil,
-  RotateCcw,
-  Terminal,
-  Trash2,
-} from "lucide-react";
+import { CalendarClock, Check, Copy } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, type To } from "react-router-dom";
@@ -15,10 +7,9 @@ import { toast } from "sonner";
 import type { Node } from "../../api";
 import { copyText } from "../../clipboard";
 import { StatusBadge } from "../../components/common";
-import { ActionMenu } from "../../components/common/ManagementTools";
-import { Badge, Button } from "../../components/ui";
+import { Badge } from "../../components/ui";
 import type { KernelCapabilities } from "../kernels/types";
-import type { HostAction } from "./HostActions";
+import { type HostAction, HostActions } from "./HostActions";
 import {
   HostLastSeen,
   expirySummary,
@@ -235,41 +226,7 @@ export function HostDetailHeader({
           </p>
         )}
       </div>
-      <div className="detailHeaderActions">
-        <Button className="sm primary" onClick={() => onAction("deploy")}>
-          <Terminal size={14} aria-hidden="true" />
-          {t("hostDetail.deploy")}
-        </Button>
-        <Button className="sm" onClick={() => onAction("edit")}>
-          <Pencil size={13} aria-hidden="true" />
-          {t("edit")}
-        </Button>
-        <ActionMenu
-          aria-label={t("hostsUI.more", { name: node.name })}
-          groups={[
-            [
-              {
-                id: "reset",
-                label: t("hostDetail.resetToken"),
-                icon: <RotateCcw size={15} />,
-                disabled: Boolean(node.pending_action),
-                onSelect: () => onAction("reset"),
-              },
-            ],
-            [
-              {
-                id: "remove",
-                label: t(
-                  node.pending_action === "delete" ? "forceRemove" : "remove",
-                ),
-                icon: <Trash2 size={15} />,
-                danger: true,
-                onSelect: () => onAction("remove"),
-              },
-            ],
-          ]}
-        />
-      </div>
+      <HostActions node={node} detail onAction={(action) => onAction(action)} />
     </header>
   );
 }

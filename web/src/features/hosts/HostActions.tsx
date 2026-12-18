@@ -2,54 +2,102 @@ import {
   ExternalLink,
   MapPin,
   Pencil,
+  Radio,
   RotateCcw,
   Terminal,
   Trash2,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { Node } from "../../api";
-import { ActionMenu } from "../../components/common/ManagementTools";
+import {
+  ActionMenu,
+  type ActionMenuItem,
+} from "../../components/common/ManagementTools";
+import { Button } from "../../components/ui";
+import { hasConnected } from "../dashboard/health";
 
-export type HostAction = "edit" | "reset" | "remove" | "deploy" | "targets";
+export type HostAction =
+  | "edit"
+  | "reset"
+  | "remove"
+  | "deploy"
+  | "check"
+  | "targets";
 
 export function HostActions({
   node,
   onAction,
-}: { node: Node; onAction: (action: HostAction, id: number) => void }) {
+  detail = false,
+}: {
+  node: Node;
+  onAction: (action: HostAction, id: number) => void;
+  detail?: boolean;
+}) {
   const { t } = useTranslation();
+  const available = node.enabled && !node.pending_action;
+  const returning = hasConnected(node);
+  const actions: ActionMenuItem[] = [];
+  if (available && returning) {
+    actions.push({
+      id: "deploy",
+      label: t("deployment.redeploy"),
+      icon: <Terminal size={14} />,
+      onSelect: () => onAction("deploy", node.id),
+    });
+  }
+  if (!detail) {
+    actions.unshift({
+      id: "details",
+      label: t("hostViews.details"),
+      icon: <ExternalLink size={14} />,
+      to: `/hosts/${node.id}`,
+    });
+    actions.push(
+      {
+        id: "targets",
+        label: t("latencyUI.configure"),
+        icon: <MapPin size={14} />,
+        onSelect: () => onAction("targets", node.id),
+      },
+      {
+        id: "edit",
+        label: t("edit"),
+        icon: <Pencil size={14} />,
+        onSelect: () => onAction("edit", node.id),
+      },
+    );
+  }
   return (
-    <div className="compactActions hostActions">
+    <div
+      className={detail ? "detailHeaderActions" : "compactActions hostActions"}
+    >
+      {available && !node.online && (
+        <Button
+          className={returning ? "sm" : "sm primary"}
+          onClick={() => onAction(returning ? "check" : "deploy", node.id)}
+        >
+          {returning ? (
+            <Radio size={14} aria-hidden="true" />
+          ) : (
+            <Terminal size={14} aria-hidden="true" />
+          )}
+          {t(returning ? "deployment.check" : "hostDetail.deploy")}
+        </Button>
+      )}
+      {detail && (
+        <Button className="sm" onClick={() => onAction("edit", node.id)}>
+          <Pencil size={13} aria-hidden="true" />
+          {t("edit")}
+        </Button>
+      )}
       <ActionMenu
         aria-label={t("hostsUI.more", { name: node.name })}
         groups={[
           [
-            {
-              id: "details",
-              label: t("hostViews.details"),
-              icon: <ExternalLink size={14} />,
-              to: `/hosts/${node.id}`,
-            },
-            {
-              id: "deploy",
-              label: t("deploy"),
-              icon: <Terminal size={14} />,
-              onSelect: () => onAction("deploy", node.id),
-            },
-            {
-              id: "targets",
-              label: t("latencyUI.configure"),
-              icon: <MapPin size={14} />,
-              onSelect: () => onAction("targets", node.id),
-            },
-            {
-              id: "edit",
-              label: t("edit"),
-              icon: <Pencil size={14} />,
-              onSelect: () => onAction("edit", node.id),
-            },
+            ...actions,
             {
               id: "reset",
-              label: t("reset"),
+              label: t(detail ? "hostDetail.resetToken" : "reset"),
               icon: <RotateCcw size={14} />,
               disabled: Boolean(node.pending_action),
               onSelect: () => onAction("reset", node.id),

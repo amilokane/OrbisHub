@@ -242,11 +242,27 @@
   gap: 4px;
   min-width: 0;
 }
+.hostCardHead {
+  flex-wrap: wrap;
+}
+.hostCardHead .hostIdentity {
+  flex-basis: 136px;
+}
+.hostCardHead .hostName {
+  max-width: calc(100% - 17px);
+}
 .hostCardHeadRight {
   display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   align-items: center;
   gap: 6px;
   flex: none;
+  margin-inline-start: auto;
+}
+.hostCardHeadRight:has(.hostExpiry) {
+  flex-grow: 1;
+  justify-content: space-between;
 }
 .hostMetaRow {
   display: flex;

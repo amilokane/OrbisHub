@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import {
   type Node,
@@ -117,6 +117,7 @@ function compareNodes(a: Node, b: Node, sort: HostSort): number {
 
 export default function NodesPage() {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const q = useResource<Node[]>("nodes", 10000);
   const settings = useResource<Settings>("settings");
   const [params, setParams] = useSearchParams();
@@ -207,7 +208,15 @@ export default function NodesPage() {
   async function saved(n: Node) {
     await updateNodeCaches(n, () => n, { insertIfMissing: true });
     void client.invalidateQueries({ queryKey: ["dashboard"] });
-    open(null);
+    if (
+      n.enabled &&
+      !n.pending_action &&
+      (modal?.action === "create" || modal?.action === "reset")
+    ) {
+      open({ action: "deploy", id: n.id });
+    } else {
+      open(null);
+    }
     toast.success(t("saved"));
   }
   const mutation = useMutation({
@@ -493,10 +502,14 @@ export default function NodesPage() {
           <NodeForm node={node} done={saved} onCancel={() => open(null)} />
         </Dialog>
       )}
-      {modal?.action === "deploy" && node && (
-        <Dialog title={t("deploy")} onClose={() => open(null)}>
-          <Deployment id={node.id} />
-        </Dialog>
+      {(modal?.action === "deploy" || modal?.action === "check") && node && (
+        <Deployment
+          key={node.id}
+          node={node}
+          check={modal.action === "check"}
+          onClose={() => open(null)}
+          onKernels={() => navigate(`/hosts/${node.id}?tab=kernels`)}
+        />
       )}
       {modal?.action === "reset" && node && (
         <ConfirmDialog
@@ -508,10 +521,7 @@ export default function NodesPage() {
           onClose={() => open(null)}
           onConfirm={() => mutation.mutate({ action: "reset", id: node.id })}
         >
-          <div className="stack">
-            <strong>{node.name}</strong>
-            <code>{node.token}</code>
-          </div>
+          <strong>{node.name}</strong>
         </ConfirmDialog>
       )}
       {modal?.action === "remove" && node && (

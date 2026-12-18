@@ -5,7 +5,7 @@
 <p><strong>轻量、单二进制、控制面与数据面分离的自托管代理节点与订阅管理平台</strong></p>
 
 <p>
-  <a href="internal/version/version.go"><img src="https://img.shields.io/badge/version-1.5.1-2563eb?style=flat-square" alt="Version" /></a>
+  <a href="internal/version/version.go"><img src="https://img.shields.io/badge/version-1.5.2-2563eb?style=flat-square" alt="Version" /></a>
   <a href="go.mod"><img src="https://img.shields.io/badge/Go-1.27+-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go" /></a>
   <a href="web/package.json"><img src="https://img.shields.io/badge/React_19-TypeScript-3178C6?style=flat-square&logo=react&logoColor=white" alt="Frontend" /></a>
   <a href="internal/db"><img src="https://img.shields.io/badge/SQLite-WAL-003B57?style=flat-square&logo=sqlite&logoColor=white" alt="SQLite" /></a>
@@ -100,7 +100,7 @@ docker compose -f deploy/docker-compose.hub.yml up -d --build
 
 ### 2. 安装节点 Agent
 
-登录控制台 → **主机** → 新建节点 → 复制部署命令到目标 Linux 服务器执行即可：
+在控制台的 **主机** 页面新建并启用主机，部署弹窗会自动打开。选择 Linux 裸机或 Docker 容器，复制含 Token 的命令到目标服务器执行。Agent 上线后，点击 **安装内核** 继续配置。
 
 ```bash
 # 方式 A：Linux systemd 一键安装（零 Docker，推荐）

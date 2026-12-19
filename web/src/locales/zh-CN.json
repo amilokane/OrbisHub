@@ -52,7 +52,10 @@
       "disabled": "已停用",
       "expired": "已过期",
       "exhausted": "已超额",
-      "suspended": "临时熔断"
+      "suspended": "已暂停",
+      "grace": "宽限期",
+      "left": "已退组",
+      "pending_payment": "待确认"
     },
     "empty": "暂无用户",
     "emptyHint": "创建首位用户，为其分配订阅、流量配额和节点访问权限。",
@@ -141,6 +144,7 @@
       "skipped": "已跳过 {{count}} 位用户。",
       "skippedUnlimited": "已跳过 {{count}} 位不限流量的用户。",
       "skippedPermanent": "已跳过 {{count}} 位永久有效的用户。",
+      "skippedMultiGroup": "已跳过 {{count}} 位多组用户，请在对应用户组中操作具体成员关系。",
       "summary": "操作完成，成功 {{success}} 人，失败 {{failed}} 人。",
       "hidden": "其中 {{count}} 人不在当前筛选视图中",
       "delete": "批量删除",
@@ -153,9 +157,9 @@
       "next": "下一页"
     },
     "tabs": {
-      "list": "用户列表",
-      "logs": "用户日志",
-      "groups": "策略预设组"
+      "list": "全部用户",
+      "logs": "操作记录",
+      "groups": "用户组"
     },
     "logs": {
       "activityTab": "活动与操作日志",
@@ -502,7 +506,8 @@
     "testError": "测试消息发送失败：{{detail}}",
     "save": "保存配置",
     "rules": "告警规则与触发阈值",
-    "rulesHint": "按需开启监控项，超过阈值后按冷却时间推送精致图标卡片。",
+    "rulesHint": "按需开启监控项，超过阈值后按冷却时间发送通知。",
+    "moreRules": "更多告警事件",
     "activeRulesCount": "已启用 {{active}} / {{total}}",
     "ruleLabels": {
       "host_offline": "主机离线与恢复",
@@ -576,7 +581,6 @@
     "adminIDs": "管理员 Telegram 用户 ID",
     "adminHint": "填写数字用户 ID，多个 ID 用逗号分隔。",
     "missingAdmins": "请添加管理员 ID 后使用指令。",
-
     "channels": {
       "title": "多渠道告警（Webhook / Bark）",
       "desc": "所有告警事件将同步投递至已启用的附加渠道，内置公网地址防 SSRF 校验。",
@@ -593,7 +597,7 @@
   },
   "backupSettings": {
     "exportTitle": "导出数据备份",
-    "exportDescription": "备份包含设置、主机、节点、证书、用户、订阅模板、外部节点和链式中转。管理员密码、历史流量与延迟日志不在备份范围内。",
+    "exportDescription": "包含配置、授权、成员用量、流量流水、去重水位、模板修订和长期绑定。排除小时明细、监控采样、探测缓存、访问日志和临时会话。",
     "download": "导出 JSON 备份",
     "exporting": "正在导出…",
     "restoreTitle": "从备份恢复",
@@ -603,20 +607,18 @@
     "telegramEncryption": "发送至 Telegram 需要设置备份加密口令。",
     "upgradeRequired": "请升级 Hub 后再使用 Unicode 口令。",
     "encryptionFailed": "无法确认备份已加密，已取消下载。",
-
     "preview": "备份预览",
     "exportedAt": "导出时间",
     "unspecified": "未提供",
-    "warning": "恢复将覆盖当前业务数据，当前管理员账号与登录密码会被安全保留。",
+    "warning": "恢复前将保存完整 SQLite 快照。恢复会覆盖业务数据，清空任务、安装码和临时会话。管理员和本机审计记录将保留。",
     "agree": "我已核对备份，确认覆盖当前业务数据。",
     "restore": "确认恢复备份",
     "restoring": "正在恢复…",
     "restored": "备份已恢复",
     "errors": {
       "extension": "请选择 .json 备份文件。",
-      "size": "备份超出限制，明文最大 64 MiB，加密文件最大 86 MiB。",
-
-      "format": "请选择数据完整、架构版本为 5、6 或 7 的 OrbisHub JSON 备份文件。"
+      "size": "明文最大 64 MiB，加密文件最大 86 MiB。超限请使用完整 SQLite 快照。",
+      "format": "请选择有效的 OrbisHub JSON 备份文件。"
     },
     "tables": {
       "nodes": "主机",
@@ -628,7 +630,23 @@
       "external_nodes": "外部节点",
       "relays": "链式中转",
       "external_subscriptions": "外部订阅",
-      "policy_groups": "策略预设组"
+      "policy_groups": "用户组",
+      "group_memberships": "组成员关系",
+      "entitlement_intervals": "权益归属区间",
+      "traffic_ledger": "流量流水",
+      "traffic_cycle_totals": "周期用量",
+      "traffic_packs": "独立流量包",
+      "config_revisions": "配置历史",
+      "host_templates": "主机模板",
+      "maintenance_windows": "维护窗口",
+      "auto_update_policy": "自动更新策略",
+      "rider_bindings": "长期绑定",
+      "membership_idempotency_keys": "成员幂等记录",
+      "clone_idempotency_keys": "克隆幂等记录",
+      "traffic_streams": "流量去重水位",
+      "settings": "系统设置",
+      "sequences": "自增序列",
+      "node_ddns_secrets": "DDNS 凭据"
     },
     "exportPassphrasePlaceholder": "可选加密口令（留空为明文）",
     "passphraseRequired": "请输入此加密备份的解密口令",
@@ -636,8 +654,8 @@
     "restorePassphrase": "解密口令",
     "restorePassphrasePlaceholder": "输入导出时设置的口令",
     "schedule": {
-      "title": "定时自动备份与异地推送",
-      "desc": "自动滚动保留本地快照，并支持加密推送至 Telegram 或 WebDAV。",
+      "title": "定时自动备份",
+      "desc": "自动滚动保留本地快照，并支持加密推送至 Telegram。",
       "enable": "启用定时备份",
       "runNow": "立即备份",
       "runSuccess": "备份完成：{{file}}（已投递：{{targets}}）",
@@ -665,7 +683,9 @@
       "desc": "保存在 Hub 数据目录 backups/ 下的近期历史备份。",
       "download": "下载",
       "empty": "暂无本地备份快照，点击上方“立即备份”即可生成。"
-    }
+    },
+    "missing": "旧备份缺少以下记录",
+    "overwritten": "将覆盖的历史数据及行数"
   },
   "sidebarUI": {
     "accountSecurity": "前往 {{username}} 的账号安全设置",
@@ -728,7 +748,6 @@
   "settingsDesc": "管理服务配置、监测通知、数据备份与账号安全。",
   "settingsUI": {
     "announcementTooLong": "公告最多 2,000 个字符。",
-
     "navigation": "系统设置分类",
     "discard": "放弃修改",
     "tabs": {
@@ -773,7 +792,15 @@
       "coreTitle": "站点与运行",
       "coreDesc": "配置控制台访问基址、下载代理、默认外观、流量保留与定期巡检。",
       "portalTitle": "订阅与自助门户",
-      "portalDesc": "控制订阅链接前缀、策略组自动归类以及用户自助门户展示选项。"
+      "portalDesc": "控制订阅链接前缀、策略组自动归类以及用户自助门户展示选项。",
+      "featuresTitle": "独立功能开关",
+      "featuresDesc": "管理用户门户和 Telegram 绑定。"
+    },
+    "features": {
+      "feature_portal": "用户自助门户",
+      "feature_portalHint": "关闭后停用网页门户访问，客户端订阅下载不受影响",
+      "feature_tg_rider_bind": "Telegram 车友绑定",
+      "feature_tg_rider_bindHint": "允许车友通过一次性配对码绑定 Telegram 接收提醒"
     }
   },
   "certificatesDesc": "集中管理证书清单、续签与到期提醒。",
@@ -889,7 +916,6 @@
     "deliveryErrors": " · 投递错误 {{count}}",
     "logsUnavailable": "访问日志队列数据不可用",
     "syncOffline": "节点离线，等待重连",
-
     "latency": "延迟质量",
     "breadcrumb": "面包屑导航",
     "sections": "主机详情标签页",
@@ -1225,7 +1251,28 @@
     "hub": "Hub 地址",
     "done": "完成",
     "kernels": "管理内核",
-    "install": "安装内核"
+    "install": "安装内核",
+    "oneTimeReadyHint": "点击下方复制按钮将签发 10 分钟有效的一次性安装码（不含长期 Token）",
+    "oneTimeBadge": "一次性安装码",
+    "oneTimeValid": "有效 {{minutes}} 分钟",
+    "oneTimeCopied": "已签发并复制一次性安装命令",
+    "reissue": "重新签发",
+    "legacyTokenMode": "旧版长期 Token 兼容模式",
+    "slowWarning": "已等待 {{seconds}} 秒仍未完成接入，请排查以下服务或日志：",
+    "step": {
+      "issued": "已签发安装码",
+      "copied": "已复制命令",
+      "waiting_enroll": "等待 Agent 注册",
+      "handshake": "收到新握手",
+      "verified": "已确认版本与心跳",
+      "ready_for_kernels": "可安装或管理内核"
+    },
+    "stepStatus": {
+      "pending": "等待中",
+      "active": "进行中",
+      "done": "已完成",
+      "error": "异常"
+    }
   },
   "pendingDelete": "待 Agent 确认停用后删除",
   "pendingDeleteNotice": "已下发停用指令，Agent 确认后将自动移除；若服务器已销毁或不再使用，可点击「强制删除主机」立即移除。",
@@ -1472,7 +1519,25 @@
     "resetTokenButton": "重置订阅链接",
     "resetTokenTitle": "确认重置订阅链接？",
     "resetTokenConfirm": "重置后旧订阅链接将立即失效，并自动跳转至新的门户链接，请在客户端重新导入。",
-    "tokenResetSuccess": "订阅链接已重置，正在跳转至新链接…"
+    "tokenResetSuccess": "订阅链接已重置，正在跳转至新链接…",
+    "telegram": {
+      "title": "Telegram 提醒机器人",
+      "unboundDesc": "绑定后自动接收到期与流量提醒，并可在 Telegram 发送 /me 随时查询剩余用量。",
+      "bindButton": "绑定 Telegram",
+      "generating": "生成绑定码中…",
+      "openBot": "打开 Telegram 一键绑定",
+      "manualHint": "如未自动跳转，请在机器人私聊中发送下方指令（10 分钟内有效）：",
+      "checkStatus": "我已完成绑定，刷新状态",
+      "boundBadge": "已绑定",
+      "boundHint": "可向机器人发送 /me 查看流量与到期时间，或发送 /unbind 随时解绑。",
+      "notifyExpiry": "到期前提醒",
+      "notifyQuota": "流量阈值提醒",
+      "unbind": "解除绑定",
+      "unbindDone": "已解除 Telegram 绑定",
+      "prefsSaved": "提醒偏好已更新",
+      "bindPending": "尚未检测到绑定，请先在 Telegram 中点击 Start 或发送绑定指令。",
+      "botNotReady": "管理员尚未在控制台「通知与告警」中启用并配置 Telegram 机器人 Token。"
+    }
   },
   "inactiveNotice": "账户状态：{{status}}。请联系分享者恢复订阅。",
   "subscribe": "一键导入客户端",
@@ -1755,7 +1820,9 @@
       "hiddify": "Hiddify"
     },
     "activeInbounds_one": "活跃入站",
-    "activeInbounds_other": "活跃入站"
+    "activeInbounds_other": "活跃入站",
+    "groupsCount": "用户组 {{count}}",
+    "ridersVsSeats": "在车人数 {{riders}} · 已占车位 {{seats}}"
   },
   "charts": {
     "total": "总流量",
@@ -2293,19 +2360,207 @@
   "portal_allow_token_reset": "允许用户自助重置订阅链接",
   "portal_announcement": "订阅门户公告",
   "policyGroups": {
-    "subtitle": "定义标准化套餐/权限预设组，支持新建用户自动套用及一键同步至组内全部成员。",
-    "create": "新建策略预设组",
-    "edit": "编辑策略预设组",
-    "empty": "暂无策略预设组",
-    "emptyHint": "创建如“标准版 / 专线版 / 家宽解锁版”等预设组，统一维护流量与节点权限。",
-    "namePlaceholder": "例如：旗舰专线套餐",
-    "descPlaceholder": "套餐说明与适用人群",
+    "subtitle": "通过用户组管理节点权限、车位容量、流量配额与多组成员关系，支持成员例外和按范围同步。",
+    "create": "新建用户组",
+    "edit": "编辑用户组",
+    "empty": "暂无用户组",
+    "emptyHint": "创建如“标准版 / 专线版 / 家宽拼车”等用户组，统一维护节点权限、配额与车位。",
+    "namePlaceholder": "例如：香港专线拼车组",
+    "descPlaceholder": "用户组说明与适用人群",
     "members": "{{count}} 位成员",
-    "confirmSync": "将“{{name}}”的访问策略应用到 {{count}} 位成员。",
-    "includeQuota": "同时覆盖个人流量额度（{{quota}}）和每月重置日（{{day}}）",
+    "seatsUsed": "{{occupied}} / {{max}} 车位",
+    "seatsRemaining": "余 {{count}} 位",
+    "maxMembers": "人数上限（0 = 不限）",
+    "graceDays": "宽限期（天，默认 0）",
+    "graceDaysBadge": "宽限 {{days}} 天",
+    "color": "组颜色",
+    "archived": "已归档",
+    "archive": "归档",
+    "unarchive": "取消归档",
+    "showArchived": "显示已归档",
+    "manageMembers": "成员",
+    "manageMembersTitle": "{{name}} · 成员管理",
+    "addExistingUser": "添加已有用户入组",
+    "selectUser": "选择用户",
+    "chooseUserPlaceholder": "选择要加入此组的已有用户",
+    "noAvailableUsers": "暂无可添加的用户",
+    "priority": "计量优先级（越小越优先）",
+    "priorityShort": "优先级 {{priority}}",
+    "personalAccessHandling": "已有个人授权处理",
+    "personalTransfer": "转入该组（停用原个人全量授权）",
+    "personalKeep": "保留个人授权（与该组权益并存）",
+    "transferUsage": "将原账户已用流量一并转入此组",
+    "previewAction": "预览权限差异",
+    "previewSample": "预览示例可见线路",
+    "sampleAccessResult": "示例成员可见 {{total}} 条线路（托管 {{managed}} · 外部 {{external}} · 中继 {{relays}}）",
+    "previewTitle": "变更影响预览",
+    "previewCount": "可见线路：{{before}} → {{after}}",
+    "groupFullHint": "当前用户组车位已满，无法继续添加成员。",
+    "sourcesAfter": "变更后生效来源",
+    "personalSource": "个人授权",
+    "duplicateRoutesHint": "检测到 {{count}} 条重复线路，流量将按确定优先级仅扣减一次：",
+    "attributedTo": "优先计入：{{source}}",
+    "confirmAddMember": "确认加入用户组",
+    "memberAdded": "已将用户加入该用户组",
+    "memberRemoved": "已将成员移出该用户组",
+    "showLeftHistory": "显示已退组历史",
+    "emptyMembers": "该组暂无成员",
+    "emptyMembersHint": "可从上方选择已有用户加入，或在创建用户时直接指定所属用户组。",
+    "compatBadge": "兼容迁移",
+    "customOverride": "自定义例外",
+    "editMemberTitle": "编辑成员关系 · {{name}}",
+    "memberStatus": "成员状态",
+    "holdSeat": "暂停期间保留车位",
+    "resetMemberTraffic": "重置本组已用流量（当前 {{used}}）",
+    "removeMember": "移出组",
+    "confirmRemoveMember": "确定将“{{user}}”移出“{{group}}”？将立即释放车位并保留历史记录。",
+    "confirmSync": "将“{{name}}”的最新配置同步到组内成员（当前共 {{count}} 位）。",
+    "syncScopeLabel": "同步范围",
+    "syncScopeInherited": "仅同步继承项（保留成员个人例外）",
+    "syncScopeAll": "覆盖全部成员（重置成员个人例外）",
+    "syncPreviewSummary": "预计更新 {{affected}} 位成员，跳过 {{skipped}} 位含自定义例外的成员。",
+    "includeQuota": "同时同步流量额度（{{quota}}）和每月重置日（{{day}}）",
     "syncMembers": "同步至成员",
-    "applied": "已将该预设组策略同步至 {{count}} 位成员",
-    "assignLabel": "归属策略预设组",
-    "none": "无（独立配置）"
+    "applied": "已将该用户组策略同步至 {{count}} 位成员",
+    "assignLabel": "归属用户组",
+    "none": "无（独立个人账户）",
+    "attentionCount": "{{count}} 组需处理"
+  },
+  "maintenance": {
+    "action": "维护模式",
+    "title": "维护模式 · {{name}}",
+    "impactTitle": "影响范围预览",
+    "impactSummary": "涉及 {{users}} 位去重用户，关联组：{{groups}}",
+    "reason": "维护原因",
+    "reasonPlaceholder": "例如：内核升级、机房割接",
+    "startsAt": "开始时间",
+    "endsAt": "结束时间",
+    "pauseAlerts": "维护期间暂停离线告警",
+    "pauseProbes": "维护期间暂停延迟/路由巡检",
+    "excludeFromSub": "维护期间暂时从订阅移除该主机",
+    "invalidRange": "结束时间必须晚于开始时间",
+    "save": "保存维护计划",
+    "saved": "维护计划已保存",
+    "endNow": "立即结束维护",
+    "ended": "已结束维护并恢复正常",
+    "status": {
+      "scheduled": "计划维护",
+      "active": "维护中",
+      "ended": "已结束"
+    }
+  },
+  "importConfig": {
+    "action": "导入内核配置",
+    "title": "导入配置 · {{name}}",
+    "kernel": "目标内核",
+    "configLabel": "粘贴 sing-box 或 Xray JSON 配置",
+    "preview": "预览变更",
+    "apply": "确认导入",
+    "supportedCount": "可导入 {{count}} 项",
+    "conflictCount": "冲突 {{count}} 项",
+    "ignoredCount": "已忽略 {{count}} 项",
+    "imported": "成功导入 {{count}} 个入站"
+  },
+  "tasks": {
+    "title": "任务中心",
+    "batches": "任务批次",
+    "autoUpdate": "自动更新",
+    "empty": "暂无后台任务",
+    "details": "详情",
+    "versions": "版本",
+    "detail": "结果说明",
+    "failedCount": "失败 {{count}}",
+    "pendingVerifyCount": "待核实 {{count}}",
+    "retryFailed": "仅重试失败项",
+    "cancelQueued": "取消排队项",
+    "retried": "已重新排队失败项",
+    "cancelledMsg": "已取消待派发项",
+    "autoEnable": "启用 Agent 自动更新（灰度试跑 → 并发扩大）",
+    "channel": "版本通道",
+    "channelStable": "最新稳定版",
+    "channelPinned": "指定版本",
+    "targetVersion": "目标版本",
+    "windowStart": "时间窗开始",
+    "windowEnd": "时间窗结束",
+    "canaryCount": "首批灰度主机数",
+    "concurrency": "后续并发主机数",
+    "pauseOnFailure": "首台异常或回滚时暂停扩大发布",
+    "type": {
+      "agent_upgrade": "Agent 升级",
+      "kernel_install": "内核安装",
+      "kernel_upgrade": "内核升级",
+      "kernel_sync": "配置同步",
+      "kernel_restart": "内核重启",
+      "tuning": "系统调优",
+      "blueprint": "批量套装",
+      "config_restore": "配置恢复"
+    },
+    "status": {
+      "queued": "排队中",
+      "running": "执行中",
+      "waiting_reconnect": "等待重连",
+      "pending_verify": "待核实",
+      "verified": "已验证",
+      "completed": "已完成",
+      "partial_failed": "部分失败",
+      "failed": "失败",
+      "rolled_back": "已回滚",
+      "skipped": "已跳过",
+      "cancelled": "已取消"
+    }
+  },
+  "metrics": {
+    "title": "历史监控与在线率",
+    "rawSla": "原始在线率",
+    "adjustedSla": "维护后可用率",
+    "coverage": "样本覆盖率",
+    "noData": "暂无数据",
+    "avgPeak": "均值 {{avg}}% · 峰值 {{peak}}%",
+    "peakRate": "峰值速率",
+    "kernelRestarts": "内核重启次数",
+    "eventsTitle": "主机事件时间轴",
+    "noEvents": "暂无记录的事件"
+  },
+  "revisions": {
+    "action": "历史版本",
+    "title": "配置历史与恢复 · {{name}}",
+    "empty": "暂无历史版本记录",
+    "diffPreview": "差异与恢复",
+    "noDiff": "与当前配置无差异",
+    "field": "字段",
+    "current": "当前值",
+    "target": "目标历史值",
+    "restore": "恢复此版本",
+    "restored": "已恢复历史版本并生成新修订"
+  },
+  "clone": {
+    "action": "克隆配置到其他主机",
+    "title": "克隆配置 · {{name}}",
+    "targetHost": "目标主机",
+    "selectTarget": "选择目标主机...",
+    "includeInbounds": "克隆入站配置",
+    "includeRouting": "克隆路由与分流规则",
+    "includeLatency": "克隆延迟探测目标",
+    "conflictMode": "端口冲突处理",
+    "conflictFail": "遇冲突中止（推荐，零残留）",
+    "conflictSkip": "跳过冲突端口",
+    "preview": "预检差异",
+    "apply": "确认克隆",
+    "applied": "克隆完成，新建 {{count}} 个入站",
+    "saveTemplatePlaceholder": "另存为主机模板名称...",
+    "saveTemplate": "保存为模板",
+    "templateSaved": "主机模板已保存"
+  },
+  "visualSub": {
+    "title": "可视化策略组与节点排序",
+    "addGroup": "添加策略组",
+    "orderMode": "节点排序方式",
+    "capDiff": "格式能力差异",
+    "order": {
+      "default": "默认顺序",
+      "region": "按地区分组排序",
+      "name": "按名称排序",
+      "self_hosted_first": "自建节点优先"
+    }
   }
 }

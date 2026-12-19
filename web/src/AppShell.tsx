@@ -1,6 +1,7 @@
 import {
   Files,
   LayoutDashboard,
+  ListChecks,
   LogOut,
   Menu,
   Network,
@@ -24,15 +25,17 @@ import { useTranslation } from "react-i18next";
 import { Link, NavLink, Navigate, Outlet, useLocation } from "react-router-dom";
 import {
   type Admin,
+  type BackgroundTask,
   type Dashboard,
   type Settings as HubSettings,
   logout,
   safeReturnPath,
   useResource,
 } from "./api";
-import { CommandPalette, isMacPlatform } from "./components/CommandPalette";
+import { CommandPalette } from "./components/CommandPalette";
 import { Controls } from "./components/Controls";
 import { Brand, ConfirmDialog } from "./components/common";
+import { TaskCenterDrawer } from "./features/tasks/TaskCenterDrawer";
 
 type NavLabelKey =
   | "home"
@@ -100,7 +103,8 @@ function Sidebar({
   username,
   settings,
   alerts,
-  onOpenSearch,
+  activeTasks = 0,
+  onOpenTasks,
   onToggle,
   onNavigate,
   onLogout,
@@ -109,7 +113,8 @@ function Sidebar({
   username: string;
   settings?: HubSettings;
   alerts: Partial<Record<string, RouteAlert>>;
-  onOpenSearch: () => void;
+  activeTasks?: number;
+  onOpenTasks: () => void;
   onToggle?: () => void;
   onLogout: () => void;
   onNavigate?: () => void;
@@ -119,35 +124,23 @@ function Sidebar({
   const ToggleIcon = collapsed ? PanelLeftOpen : PanelLeftClose;
   const version = settings?.version.replace(/^v/i, "");
   const accountLabel = t("sidebarUI.accountSecurity", { username });
-  const shortcut = isMacPlatform() ? "⌘K" : "Ctrl K";
-  const searchLabel = t("commandPalette.triggerHint", { shortcut });
 
   return (
     <>
       <div className="sidebarHead">
         <Brand />
-      </div>
-      <div className="sidebarSearchWrap">
-        <button
-          type="button"
-          className="sidebarSearchTrigger"
-          aria-label={searchLabel}
-          title={searchLabel}
-          onClick={() => {
-            onNavigate?.();
-            onOpenSearch();
-          }}
-        >
-          <Search size={14} strokeWidth={1.8} aria-hidden="true" />
-          {!collapsed && (
-            <>
-              <span className="sidebarSearchText">
-                {t("commandPalette.trigger")}
-              </span>
-              <kbd className="sidebarSearchKbd">{shortcut}</kbd>
-            </>
-          )}
-        </button>
+        {onToggle && (
+          <button
+            type="button"
+            className="shellIcon sidebarCollapseBtn"
+            aria-label={toggleLabel}
+            title={toggleLabel}
+            aria-expanded={!collapsed}
+            onClick={onToggle}
+          >
+            <ToggleIcon size={15} strokeWidth={1.75} aria-hidden="true" />
+          </button>
+        )}
       </div>
       <nav className="sidebarNav" aria-label={t("menu")}>
         {navSections.map((section, sectionIndex) => (
@@ -198,18 +191,21 @@ function Sidebar({
       <footer className="sidebarFooter">
         <div className="sidebarDock">
           <Controls defaultTheme={settings?.default_theme} />
-          {onToggle && (
-            <button
-              type="button"
-              className="shellIcon"
-              aria-label={toggleLabel}
-              title={toggleLabel}
-              aria-expanded={!collapsed}
-              onClick={onToggle}
-            >
-              <ToggleIcon size={16} strokeWidth={1.75} aria-hidden="true" />
-            </button>
-          )}
+          <button
+            type="button"
+            className="shellIcon sidebarTasksBtn"
+            aria-label={t("tasks.title")}
+            title={t("tasks.title")}
+            onClick={() => {
+              onNavigate?.();
+              onOpenTasks();
+            }}
+          >
+            <ListChecks size={16} strokeWidth={1.75} aria-hidden="true" />
+            {activeTasks > 0 && (
+              <span className="sidebarTaskDot" aria-hidden="true" />
+            )}
+          </button>
         </div>
         <div className="sidebarAccount">
           <Link
@@ -314,6 +310,14 @@ function Shell() {
   const [confirmLogout, setConfirmLogout] = useState(false);
   const [drawer, setDrawer] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [tasksOpen, setTasksOpen] = useState(false);
+  const tasksQ = useResource<BackgroundTask[]>("tasks?limit=15", {
+    staleTime: 10_000,
+    refetchInterval: 15_000,
+  });
+  const activeTaskCount = (tasksQ.data ?? []).filter(
+    (item) => item.status === "queued" || item.status === "running",
+  ).length;
   const mobile = useSyncExternalStore(
     subscribeViewport,
     () => mobileViewport.matches,
@@ -395,11 +399,12 @@ function Shell() {
         <aside className={collapsed ? "sidebar collapsed" : "sidebar"}>
           <Sidebar
             onLogout={() => setConfirmLogout(true)}
-            onOpenSearch={() => setPaletteOpen(true)}
             collapsed={collapsed}
             username={username}
             settings={settings.data}
             alerts={alerts}
+            activeTasks={activeTaskCount}
+            onOpenTasks={() => setTasksOpen(true)}
             onToggle={() => {
               localStorage.setItem("sidebarCollapsed", collapsed ? "0" : "1");
               setCollapsed(!collapsed);
@@ -427,6 +432,15 @@ function Shell() {
             <button
               type="button"
               className="shellIcon shellHeaderSearch"
+              aria-label={t("tasks.title")}
+              title={t("tasks.title")}
+              onClick={() => setTasksOpen(true)}
+            >
+              <ListChecks size={17} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="shellIcon shellHeaderSearch"
               aria-label={t("commandPalette.title")}
               title={t("commandPalette.title")}
               onClick={() => setPaletteOpen(true)}
@@ -445,7 +459,8 @@ function Shell() {
             username={username}
             settings={settings.data}
             alerts={alerts}
-            onOpenSearch={() => setPaletteOpen(true)}
+            activeTasks={activeTaskCount}
+            onOpenTasks={() => setTasksOpen(true)}
             onLogout={() => {
               setDrawer(false);
               setConfirmLogout(true);
@@ -458,6 +473,7 @@ function Shell() {
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
       />
+      {tasksOpen && <TaskCenterDrawer onClose={() => setTasksOpen(false)} />}
       {confirmLogout && (
         <ConfirmDialog
           title={t("logout")}

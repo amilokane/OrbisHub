@@ -60,6 +60,9 @@ type Server struct {
 	linkJobs              map[int64]*linkJob
 	linkResults           map[int64]*linkJob
 	notificationClient    *http.Client
+	tgBotMu               sync.Mutex
+	tgBotTokenCached      string
+	tgBotUsernameCached   string
 	externalSubClient     *http.Client
 	warpClient            *http.Client
 	ddnsClient            *http.Client
@@ -290,9 +293,17 @@ func NewServer(cfg config.HubConfig, store *db.Store, webFS fs.FS) *Server {
 	if err := store.InterruptTuning(); err != nil {
 		log.Printf("recover tuning history: %v", err)
 	}
+	if err := store.ReconcileTasksOnStartup(); err != nil {
+		log.Printf("reconcile tasks on startup: %v", err)
+	}
 	s.offlineGrace = 30 * time.Second
 	s.offline = make(map[int64]*offlineAlert)
 	s.WS.onDisconnect = s.scheduleOfflineLocked
+	if queued, err := store.QueuedTasks(); err != nil {
+		log.Printf("read queued tasks: %v", err)
+	} else if len(queued) > 0 {
+		s.goBackground(func() { s.resumeQueuedTasks(queued, 0) })
+	}
 	r.Use(middleware.Recoverer)
 	compressor := middleware.Compress(5,
 		"text/html",
@@ -337,7 +348,7 @@ func NewServer(cfg config.HubConfig, store *db.Store, webFS fs.FS) *Server {
 				if o != "" && o == strings.TrimSpace(allow) {
 					w.Header().Add("Vary", "Origin")
 					w.Header().Set("Access-Control-Allow-Origin", o)
-					w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Idempotency-Key, X-Backup-Passphrase, X-Backup-Passphrase-Base64")
+					w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Idempotency-Key, X-Rider-Session, X-Backup-Passphrase, X-Backup-Passphrase-Base64")
 					w.Header().Set("Access-Control-Expose-Headers", "Content-Disposition, X-Backup-Encrypted, X-Export-Count")
 					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 					if r.Method == "OPTIONS" {
@@ -367,6 +378,7 @@ func NewServer(cfg config.HubConfig, store *db.Store, webFS fs.FS) *Server {
 	s.issuer = issuer
 	r.Get("/.well-known/acme-challenge/{token}", issuer.ServeHTTP)
 	r.Get("/ws/agent", s.gateway)
+	r.Post("/api/agent/enroll", s.agentEnroll)
 	r.Post("/api/auth/login", s.login)
 	r.Post("/api/auth/login/2fa", s.login2FA)
 	a := r.With(s.auth, s.auditMiddleware)
@@ -402,6 +414,9 @@ func NewServer(cfg config.HubConfig, store *db.Store, webFS fs.FS) *Server {
 	s.templateRoutes(a)
 	r.Get("/api/public/sub/{token}", s.publicSubscription)
 	r.Post("/api/public/sub/{token}/reset-token", s.publicResetSubToken)
+	r.Post("/api/public/sub/{token}/tg-bind-code", s.publicCreateTGBindCode)
+	r.Put("/api/public/sub/{token}/tg-binding", s.publicUpdateTGBinding)
+	r.Delete("/api/public/sub/{token}/tg-binding", s.publicDeleteTGBinding)
 	a.Get("/api/traffic/summary", s.summary)
 	a.Get("/api/auth/me", func(w http.ResponseWriter, r *http.Request) { reply(w, 200, r.Context().Value(adminKey{})) })
 	a.Put("/api/auth/password", s.password)
@@ -422,6 +437,13 @@ func NewServer(cfg config.HubConfig, store *db.Store, webFS fs.FS) *Server {
 	a.Put("/api/nodes/{id}/latency-targets", s.nodeLatencyTargets)
 	a.Get("/api/nodes/{id}/latency/history", s.latencyHistory)
 	a.Get("/api/nodes/{id}/install", s.install)
+	s.enrollmentMaintenanceRoutes(a)
+	s.taskRoutes(a)
+	s.metricsPoolsRoutes(a)
+	s.revisionRoutes(a)
+	s.cloneAndHostTemplateRoutes(a)
+	s.portalInvitesRoutes(a, r)
+	s.financeForecastRoutes(a)
 	a.Get("/api/settings", s.settings)
 	a.Put("/api/settings", s.settings)
 	a.Get("/api/system/update", s.systemUpdateStatus)

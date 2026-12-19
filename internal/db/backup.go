@@ -21,6 +21,7 @@ import (
 )
 
 const (
+	BackupRevision     = 1
 	BackupFormat       = "orbishub-backup"
 	legacyBackupFormat = "nodahub-backup"
 )
@@ -28,12 +29,13 @@ const (
 var ErrInvalidBackup = errors.New("invalid backup")
 
 type Backup struct {
-	Format        string         `json:"format"`
-	SchemaVersion int            `json:"schema_version"`
-	AppVersion    string         `json:"app_version"`
-	ExportedAt    time.Time      `json:"exported_at"`
-	Counts        map[string]int `json:"counts"`
-	Data          *BackupData    `json:"data"`
+	FormatRevision int            `json:"format_revision"`
+	Format         string         `json:"format"`
+	SchemaVersion  int            `json:"schema_version"`
+	AppVersion     string         `json:"app_version"`
+	ExportedAt     time.Time      `json:"exported_at"`
+	Counts         map[string]int `json:"counts"`
+	Data           *BackupData    `json:"data"`
 }
 
 // Rows use SQLite column names and types. The decoder uses json.Number to
@@ -41,11 +43,23 @@ type Backup struct {
 type BackupRow map[string]any
 
 type BackupData struct {
-	Sequences             map[string]int64             `json:"sequences,omitempty"`
-	TrafficStreams        []backupTrafficStream        `json:"traffic_streams,omitempty"`
-	ExternalSubscriptions []model.ExternalSubscription `json:"external_subscriptions,omitempty"`
-	NodeDDNSSecrets       []backupNodeDDNSSecret       `json:"node_ddns_secrets,omitempty"`
-	PolicyGroups          []BackupRow                  `json:"policy_groups,omitempty"`
+	TrafficLedger         []BackupRow                  `json:"traffic_ledger"`
+	CycleTotals           []BackupRow                  `json:"traffic_cycle_totals"`
+	TrafficPacks          []BackupRow                  `json:"traffic_packs"`
+	ConfigRevisions       []BackupRow                  `json:"config_revisions"`
+	HostTemplates         []BackupRow                  `json:"host_templates"`
+	MaintenanceWindows    []BackupRow                  `json:"maintenance_windows"`
+	AutoUpdatePolicy      []BackupRow                  `json:"auto_update_policy"`
+	RiderBindings         []BackupRow                  `json:"rider_bindings"`
+	MembershipKeys        []BackupRow                  `json:"membership_idempotency_keys"`
+	CloneKeys             []BackupRow                  `json:"clone_idempotency_keys"`
+	Sequences             map[string]int64             `json:"sequences"`
+	TrafficStreams        []backupTrafficStream        `json:"traffic_streams"`
+	ExternalSubscriptions []model.ExternalSubscription `json:"external_subscriptions"`
+	NodeDDNSSecrets       []backupNodeDDNSSecret       `json:"node_ddns_secrets"`
+	PolicyGroups          []BackupRow                  `json:"policy_groups"`
+	GroupMemberships      []BackupRow                  `json:"group_memberships"`
+	EntitlementIntervals  []BackupRow                  `json:"entitlement_intervals"`
 	Settings              map[string]string            `json:"settings"`
 	Certificates          []BackupRow                  `json:"certificates"`
 	Nodes                 []BackupRow                  `json:"nodes"`
@@ -62,8 +76,7 @@ type backupNodeDDNSSecret struct {
 	DNSConfigJSON string `json:"dns_config_json"`
 }
 
-// Only configuration tables with AUTOINCREMENT travel in a backup.
-var backupSequenceTables = []string{"certificates", "nodes", "inbounds", "users", "sub_templates", "external_subscriptions", "external_nodes", "relays", "policy_groups"}
+const entitlementIntervalCols = `id,user_id,membership_id,group_id,node_id,inbound_id,priority,effective_from,effective_to,reason,created_at`
 
 // Watermarks belong to the quota snapshot: an unacknowledged batch can be
 // replayed after restoring a backup on another Hub.
@@ -75,32 +88,48 @@ type backupTrafficStream struct {
 type backupTable struct {
 	name, columns string
 	rows          *[]BackupRow
+	sequence      bool
 }
 
 // SQL identifiers always come from this allowlist, never from the upload.
 func (d *BackupData) tables() []backupTable {
 	return []backupTable{
-		{"certificates", "id,name,domain,san_domains,provider,acme_challenge,acme_email,dns_config_json,cert_pem,key_pem,not_after,auto_renew,last_error,created_at,updated_at", &d.Certificates},
-		{"nodes", nodeColumns, &d.Nodes},
-		{"node_routes", "node_id,result_json,checked_at", &d.NodeRoutes},
-		{"inbounds", inCols, &d.Inbounds},
-		{"users", userCols, &d.Users},
-		{"sub_templates", templateCols, &d.Templates},
-		{"external_nodes", externalNodeCols, &d.ExternalNodes},
-		{"relays", relayCols, &d.Relays},
+		{"certificates", "id,name,domain,san_domains,provider,acme_challenge,acme_email,dns_config_json,cert_pem,key_pem,not_after,auto_renew,last_error,created_at,updated_at", &d.Certificates, true},
+		{"nodes", nodeColumns, &d.Nodes, true},
+		{"node_routes", "node_id,result_json,checked_at", &d.NodeRoutes, false},
+		{"inbounds", inCols, &d.Inbounds, true},
+		{"policy_groups", policyGroupCols, &d.PolicyGroups, true},
+		{"users", userCols, &d.Users, true},
+		{"sub_templates", templateCols, &d.Templates, true},
+		{"external_nodes", externalNodeCols, &d.ExternalNodes, true},
+		{"relays", relayCols, &d.Relays, true},
+		{"group_memberships", membershipCols, &d.GroupMemberships, true},
+		{"entitlement_intervals", entitlementIntervalCols, &d.EntitlementIntervals, true},
+		{"traffic_ledger", "id,node_id,stream,sequence,entry_index,bucket_kind,user_id,membership_id,group_id,inbound_id,collected_at_ns,multiplier,raw_upload,raw_download,billed_upload,billed_download,switch_reason,reconcile_status,created_at", &d.TrafficLedger, true},
+		{"traffic_cycle_totals", "kind,account_id,day,upload,download", &d.CycleTotals, false},
+		{"traffic_packs", "id,membership_id,user_id,group_id,total_bytes,used_bytes,source,capacity_origin,expire_at,note,created_at", &d.TrafficPacks, true},
+		{"config_revisions", "id,object_type,object_id,revision,actor,source,summary,snapshot_json,affected_summary,created_at", &d.ConfigRevisions, true},
+		{"host_templates", "id,name,description,source_node_id,routing_json,inbounds_json,latency_targets_json,created_at,updated_at", &d.HostTemplates, true},
+		{"maintenance_windows", "id,node_id,reason,starts_at,ends_at,pause_alerts,pause_probes,exclude_from_sub,status,affected_groups_json,affected_user_count,ended_at,created_by,created_at,updated_at", &d.MaintenanceWindows, true},
+		{"auto_update_policy", "id,enabled,channel,target_version,window_start,window_end,timezone,target_tags,canary_count,concurrency,pause_on_failure,paused_reason,last_run_at,updated_at", &d.AutoUpdatePolicy, false},
+		{"rider_bindings", "id,user_id,channel,external_id,external_handle,notify_expiry,notify_quota,notify_maintenance,notify_requests,created_at", &d.RiderBindings, true},
+		{"membership_idempotency_keys", "key,fingerprint,membership_id,created_at", &d.MembershipKeys, false},
+		{"clone_idempotency_keys", "key,source_node_id,target_node_id,fingerprint,result_json,created_at", &d.CloneKeys, false},
 	}
 }
+func (d *BackupData) sequenceTables() []string {
+	names := []string{"external_subscriptions"}
+	for _, t := range d.tables() {
+		if t.sequence {
+			names = append(names, t.name)
+		}
+	}
+	return names
+}
 func (d *BackupData) Counts() map[string]int {
-	counts := make(map[string]int)
-	for _, table := range d.tables() {
-		counts[table.name] = len(*table.rows)
-	}
-	counts["external_subscriptions"] = len(d.ExternalSubscriptions)
-	if len(d.NodeDDNSSecrets) > 0 {
-		counts["node_ddns_secrets"] = len(d.NodeDDNSSecrets)
-	}
-	if len(d.PolicyGroups) > 0 {
-		counts["policy_groups"] = len(d.PolicyGroups)
+	counts := map[string]int{"external_subscriptions": len(d.ExternalSubscriptions), "node_ddns_secrets": len(d.NodeDDNSSecrets), "traffic_streams": len(d.TrafficStreams), "settings": len(d.Settings), "sequences": len(d.Sequences)}
+	for _, t := range d.tables() {
+		counts[t.name] = len(*t.rows)
 	}
 	return counts
 }
@@ -111,8 +140,11 @@ func (s *Store) ExportBackup(ctx context.Context) (*Backup, error) {
 	}
 	defer tx.Rollback()
 	data := BackupData{Settings: make(map[string]string)}
+	data.TrafficStreams = []backupTrafficStream{}
+	data.NodeDDNSSecrets = []backupNodeDDNSSecret{}
+	data.ExternalSubscriptions = []model.ExternalSubscription{}
 	data.Sequences = make(map[string]int64)
-	for _, table := range backupSequenceTables {
+	for _, table := range data.sequenceTables() {
 		var seq int64
 		err := tx.QueryRowContext(ctx, "SELECT seq FROM sqlite_sequence WHERE name=?", table).Scan(&seq)
 		if err == nil {
@@ -131,7 +163,9 @@ func (s *Store) ExportBackup(ctx context.Context) (*Backup, error) {
 		if err := rows.Scan(&key, &value); err != nil {
 			return nil, err
 		}
-		data.Settings[key] = value
+		if !retiredSetting(key) {
+			data.Settings[key] = value
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -178,21 +212,23 @@ func (s *Store) ExportBackup(ctx context.Context) (*Backup, error) {
 			return nil, err
 		}
 	}
-	var pgRows []BackupRow
-	if err := exportRows(ctx, tx, backupTable{"policy_groups", policyGroupCols, &pgRows}); err != nil {
-		return nil, err
-	}
-	if len(pgRows) > 0 {
-		data.PolicyGroups = pgRows
-	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	return &Backup{Format: BackupFormat, SchemaVersion: SchemaVersion, AppVersion: version.Version, ExportedAt: time.Now().UTC(), Counts: data.Counts(), Data: &data}, nil
+	return &Backup{FormatRevision: BackupRevision, Format: BackupFormat, SchemaVersion: SchemaVersion, AppVersion: version.Version, ExportedAt: time.Now().UTC(), Counts: data.Counts(), Data: &data}, nil
 }
 func exportRows(ctx context.Context, tx *sql.Tx, table backupTable) error {
 	// Each allowlisted projection begins with the table's primary key.
-	rows, err := tx.QueryContext(ctx, "SELECT "+table.columns+" FROM "+table.name+" ORDER BY 1")
+	query := "SELECT " + table.columns + " FROM " + table.name
+	switch table.name {
+	case "membership_idempotency_keys":
+		query += " WHERE membership_id IN (SELECT id FROM group_memberships)"
+	case "clone_idempotency_keys":
+		query += " WHERE source_node_id IN (SELECT id FROM nodes) AND target_node_id IN (SELECT id FROM nodes)"
+	case "traffic_cycle_totals":
+		query = cycleTotalsQuery
+	}
+	rows, err := tx.QueryContext(ctx, query+" ORDER BY 1")
 	if err != nil {
 		return err
 	}
@@ -236,24 +272,58 @@ func backupInteger(value any) (int64, bool) {
 
 // SQLite affinity permits arbitrary text in integer and datetime columns.
 // Validate every required column before binding it to an INSERT.
-func validBackupValue(col string, value any) bool {
+func legacyOptionalTable(name string, schema int) bool {
+	switch name {
+	case "certificates", "nodes", "users", "inbounds", "sub_templates", "external_nodes", "relays":
+		return false
+	case "node_routes":
+		return schema == 5
+	}
+	return true
+}
+func validBackupValue(table, col string, value any) bool {
 	if value == nil {
 		switch col {
-		case "cert_id", "exit_inbound_id", "exit_external_id", "subscription_id", "last_seen_at", "last_reset_at", "policy_group_id":
+		case "cert_id", "exit_inbound_id", "exit_external_id", "subscription_id", "last_seen_at", "last_reset_at", "policy_group_id", "membership_id", "group_id":
 			return true
 		default:
 			return false
 		}
 	}
 	n, integer := backupInteger(value)
+	if col == "created_at" && table == "membership_idempotency_keys" {
+		return integer && n >= 0
+	}
+	if col == "inbound_id" || col == "node_id" && table == "entitlement_intervals" {
+		return integer && n >= 0
+	}
 	switch col {
-	case "id", "node_id", "cert_id", "entry_inbound_id", "exit_inbound_id", "exit_external_id", "subscription_id", "policy_group_id":
+	case "multiplier":
+		var f float64
+		switch v := value.(type) {
+		case float64:
+			f = v
+		case json.Number:
+			var err error
+			f, err = v.Float64()
+			if err != nil {
+				return false
+			}
+		default:
+			return false
+		}
+		return f > 0 && !math.IsInf(f, 0)
+	case "sequence", "entry_index", "collected_at_ns", "raw_upload", "raw_download", "billed_upload", "billed_download", "source_node_id", "target_node_id", "object_id", "starts_at", "ends_at", "ended_at", "affected_user_count", "canary_count", "concurrency", "last_run_at", "total_bytes", "used_bytes", "account_id", "day", "upload", "download":
+		return integer && n >= 0
+	case "notify_expiry", "notify_quota", "notify_maintenance", "notify_requests", "pause_alerts", "pause_probes", "exclude_from_sub", "pause_on_failure":
+		return integer && (n == 0 || n == 1)
+	case "id", "node_id", "cert_id", "entry_inbound_id", "exit_inbound_id", "exit_external_id", "subscription_id", "policy_group_id", "user_id", "group_id", "membership_id", "inbound_id":
 		return integer && n > 0 && n < math.MaxInt64
 	case "port", "share_port":
 		return integer && n >= 0 && n <= 65535 && (n > 0 || col == "share_port")
-	case "auto_renew", "enabled", "is_default":
+	case "auto_renew", "enabled", "is_default", "personal_access_disabled", "archived", "occupies_seat", "hold_seat", "quota_unlimited", "policy_customized", "quota_customized":
 		return integer && (n == 0 || n == 1)
-	case "traffic_limit", "traffic_used", "upload_used", "download_used", "not_after", "expire_at", "reset_day", "checked_at", "suspended_until":
+	case "traffic_limit", "traffic_used", "upload_used", "download_used", "not_after", "expire_at", "reset_day", "checked_at", "suspended_until", "max_members", "grace_days", "revision", "priority", "started_at", "grace_until", "left_at", "effective_from", "effective_to":
 		return integer && n >= 0 && (col != "reset_day" || n <= 31)
 	case "sort_order":
 		return integer
@@ -269,7 +339,7 @@ func validBackupValue(col string, value any) bool {
 	case "uuid":
 		_, err := uuid.Parse(s)
 		return err == nil
-	case "token", "username", "sub_token", "password", "domain", "protocol", "kernel_type", "host", "mode", "exit_type":
+	case "token", "username", "sub_token", "password", "domain", "protocol", "kernel_type", "host", "mode", "exit_type", "source", "status", "traffic_mode", "quota_source", "quota_mode":
 		return strings.TrimSpace(s) != ""
 	case "config":
 		var node *model.Node
@@ -281,14 +351,21 @@ func validBackupValue(col string, value any) bool {
 	case "policy_json":
 		var policy *model.AccessPolicy
 		return json.Unmarshal([]byte(s), &policy) == nil && policy != nil && (policy.Mode == "all" || policy.Mode == "filtered") && model.ValidExternalMode(policy.ExternalMode)
-	case "san_domains", "tags":
+	case "rules_json":
+		_, err := sub.ParseVisualRules(s)
+		return err == nil
+	case "result_json", "snapshot_json", "inbounds_json", "affected_groups_json":
+		return json.Valid([]byte(s))
+	case "routing_json", "latency_targets_json":
+		return s == "" || json.Valid([]byte(s))
+	case "san_domains", "tags", "target_tags":
 		var tags []string
 		return json.Unmarshal([]byte(s), &tags) == nil && tags != nil
 	case "dns_config_json":
 		// Certificates created without DNS credentials can use an empty string.
 		var credentials map[string]string
 		return s == "" || json.Unmarshal([]byte(s), &credentials) == nil && credentials != nil
-	case "config_json", "extra_json":
+	case "config_json", "extra_json", "price_snapshot_json":
 		var obj map[string]json.RawMessage
 		return json.Unmarshal([]byte(s), &obj) == nil && obj != nil
 	}
@@ -313,6 +390,12 @@ func validateBackupRow(table string, row BackupRow) error {
 		checkedAt, _ := backupInteger(row["checked_at"])
 		if json.Unmarshal([]byte(row["result_json"].(string)), &route) != nil || route.Points == nil || route.CheckedAt != checkedAt {
 			return invalidField(table, "result_json")
+		}
+	case "traffic_packs":
+		total, _ := backupInteger(row["total_bytes"])
+		used, _ := backupInteger(row["used_bytes"])
+		if used > total {
+			return invalidField(table, "used_bytes")
 		}
 	case "sub_templates":
 		if err := sub.ValidateTemplate(row["format"].(string), row["content"].(string)); err != nil {
@@ -357,28 +440,20 @@ func (b *Backup) Validate() error {
 	if b == nil || (b.Format != BackupFormat && b.Format != legacyBackupFormat) || b.SchemaVersion < 5 || b.SchemaVersion > SchemaVersion || b.Data == nil || b.Data.Settings == nil {
 		return ErrInvalidBackup
 	}
-	// Older backups omit both the optional subscription list and its count.
-	if b.Counts != nil && b.Counts["external_subscriptions"] != len(b.Data.ExternalSubscriptions) {
-		return invalidField("counts", "external_subscriptions")
+	if b.FormatRevision < 0 || b.FormatRevision > BackupRevision || b.SchemaVersion >= 18 && b.FormatRevision == 0 {
+		return invalidField("backup", "format_revision")
 	}
-	if b.Counts != nil && b.Counts["node_ddns_secrets"] != len(b.Data.NodeDDNSSecrets) {
-		return invalidField("counts", "node_ddns_secrets")
+	strict := b.FormatRevision > 0
+	if strict && (b.Data.Sequences == nil || b.Data.NodeDDNSSecrets == nil || b.Data.ExternalSubscriptions == nil || b.Data.TrafficStreams == nil) {
+		return invalidField("data", "collections")
 	}
-	if b.Counts != nil && b.Counts["policy_groups"] != len(b.Data.PolicyGroups) {
-		return invalidField("counts", "policy_groups")
-	}
-	if len(b.Data.PolicyGroups) > 0 {
-		pgCols := strings.Split(policyGroupCols, ",")
-		for _, row := range b.Data.PolicyGroups {
-			if len(row) != len(pgCols) {
-				return invalidField("policy_groups", "row")
-			}
-			for _, col := range pgCols {
-				v, ok := row[col]
-				if !ok || !validBackupValue(col, v) {
-					return invalidField("policy_groups", col)
-				}
-			}
+	for name, n := range b.Data.Counts() {
+		if !strict && (name == "sequences" || name == "settings" || name == "traffic_streams" || name == "node_routes" && b.SchemaVersion == 5 && b.Data.NodeRoutes == nil) {
+			continue
+		}
+		count, ok := b.Counts[name]
+		if strict && !ok || ok && n != count {
+			return invalidField("counts", name)
 		}
 	}
 	for _, sec := range b.Data.NodeDDNSSecrets {
@@ -401,7 +476,7 @@ func (b *Backup) Validate() error {
 		}
 	}
 	for table, seq := range b.Data.Sequences {
-		if !slices.Contains(backupSequenceTables, table) || seq < 0 || seq == math.MaxInt64 {
+		if !slices.Contains(b.Data.sequenceTables(), table) || seq < 0 || seq == math.MaxInt64 {
 			return invalidField("sequences", table)
 		}
 	}
@@ -411,18 +486,11 @@ func (b *Backup) Validate() error {
 		}
 	}
 	for _, table := range b.Data.tables() {
-		// Version 5 backups predate route snapshots. Their absence restores
-		// an empty table together with the rest of the configuration.
-		if b.SchemaVersion == 5 && table.name == "node_routes" && *table.rows == nil {
-			continue
-		}
 		if *table.rows == nil {
-			return invalidField("data", table.name)
-		}
-		if b.Counts != nil {
-			if n, ok := b.Counts[table.name]; !ok || n != len(*table.rows) {
-				return invalidField("counts", table.name)
+			if !strict && legacyOptionalTable(table.name, b.SchemaVersion) {
+				continue
 			}
+			return invalidField("data", table.name)
 		}
 		cols := strings.Split(table.columns, ",")
 		colSet := make(map[string]bool, len(cols))
@@ -430,8 +498,14 @@ func (b *Backup) Validate() error {
 			colSet[col] = true
 		}
 		isOptionalCol := func(tbl, col string) bool {
-			return (tbl == "external_nodes" && col == "subscription_id") ||
-				(tbl == "users" && (col == "suspended_until" || col == "policy_group_id")) ||
+			if strict {
+				return false
+			}
+			if tbl == "policy_groups" {
+				return slices.Contains([]string{"color", "max_members", "grace_days", "quota_mode", "archived", "revision"}, col)
+			}
+			return tbl == "sub_templates" && (col == "revision" || col == "rules_json") || (tbl == "external_nodes" && col == "subscription_id") ||
+				(tbl == "users" && (col == "suspended_until" || col == "policy_group_id" || col == "personal_access_disabled")) ||
 				(tbl == "relays" && col == "extra_json")
 		}
 		for _, row := range *table.rows {
@@ -449,7 +523,7 @@ func (b *Backup) Validate() error {
 					}
 					return fmt.Errorf("%s row %d: %w", table.name, id, invalidField(table.name, col))
 				}
-				if !validBackupValue(col, v) {
+				if !validBackupValue(table.name, col, v) {
 					return fmt.Errorf("%s row %d: %w", table.name, id, invalidField(table.name, col))
 				}
 			}
@@ -485,6 +559,9 @@ func (s *Store) RestoreBackup(ctx context.Context, b *Backup, connectedTokens ..
 	if err := b.Validate(); err != nil {
 		return err
 	}
+	if err := s.snapshot(ctx, "restore"); err != nil {
+		return err
+	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -493,12 +570,13 @@ func (s *Store) RestoreBackup(ctx context.Context, b *Backup, connectedTokens ..
 	if err := retainStopTokens(ctx, tx, b.Data.Nodes, connectedTokens); err != nil {
 		return err
 	}
-	for _, name := range []string{"relays", "external_nodes", "external_subscriptions", "inbounds", "node_kernels", "node_latency_latest", "node_latency_history", "node_routes", "node_unlock_probes", "node_ddns_secrets", "traffic_hourly", "sub_pull_logs", "user_activity_logs", "user_access_logs", "nodes", "certificates", "users", "policy_groups", "sub_templates", "settings"} {
-		if _, err := tx.ExecContext(ctx, "DELETE FROM "+name); err != nil {
-			return err
-		}
+	if err := clearForRestore(ctx, tx, b.Data); err != nil {
+		return err
 	}
 	for k, v := range b.Data.Settings {
+		if retiredSetting(k) {
+			continue
+		}
 		if _, err := tx.ExecContext(ctx, "INSERT INTO settings(key,value) VALUES(?,?)", k, v); err != nil {
 			return err
 		}
@@ -518,14 +596,13 @@ func (s *Store) RestoreBackup(ctx context.Context, b *Backup, connectedTokens ..
 			return err
 		}
 	}
-	if len(b.Data.PolicyGroups) > 0 {
-		pgRows := b.Data.PolicyGroups
-		if err := restoreRows(ctx, tx, backupTable{"policy_groups", policyGroupCols, &pgRows}); err != nil {
+	for _, table := range b.Data.tables() {
+		if err := restoreRows(ctx, tx, table); err != nil {
 			return err
 		}
 	}
-	for _, table := range b.Data.tables() {
-		if err := restoreRows(ctx, tx, table); err != nil {
+	if b.FormatRevision == 0 && len(b.Data.GroupMemberships) == 0 {
+		if err := backfillLegacyMemberships(ctx, tx); err != nil {
 			return err
 		}
 	}
@@ -550,10 +627,19 @@ func (s *Store) RestoreBackup(ctx context.Context, b *Backup, connectedTokens ..
 			return err
 		}
 	}
+	if err := normalizeFixedQuotas(tx); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("UPDATE maintenance_windows SET status=CASE WHEN ends_at>0 AND ends_at<=unixepoch() THEN 'ended' WHEN starts_at>unixepoch() THEN 'scheduled' ELSE 'active' END WHERE status IN ('scheduled','active')"); err != nil {
+		return err
+	}
 	if err := migrateSharedPasswords(tx); err != nil {
 		return err
 	}
 	if err := pruneUserPolicies(ctx, tx); err != nil {
+		return err
+	}
+	if err := rebuildEntitlements(ctx, tx); err != nil {
 		return err
 	}
 	// DELETE leaves the destination high-water mark intact. Explicit ID
@@ -588,15 +674,25 @@ func restoreRows(ctx context.Context, tx *sql.Tx, table backupTable) error {
 			v, exists := row[col]
 			if !exists {
 				switch col {
-				case "suspended_until":
+				case "suspended_until", "personal_access_disabled", "max_members", "grace_days", "archived":
 					v = int64(0)
+				case "revision":
+					v = int64(1)
+				case "color", "rules_json":
+					v = ""
+				case "quota_mode":
+					v = model.TrafficModeFixed
 				case "extra_json":
 					v = "{}"
 				}
 			}
 			args[i] = v
 			if n, ok := args[i].(json.Number); ok {
-				args[i], _ = n.Int64()
+				if col == "multiplier" {
+					args[i], _ = n.Float64()
+				} else {
+					args[i], _ = n.Int64()
+				}
 			}
 		}
 		if _, err := stmt.ExecContext(ctx, args...); err != nil {

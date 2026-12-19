@@ -1,4 +1,4 @@
-import { CopyPlus, Pencil, Plus, Star, Trash2 } from "lucide-react";
+import { CopyPlus, History, Pencil, Plus, Star, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { type SubTemplate, useResource } from "../api";
@@ -10,6 +10,7 @@ import {
 } from "../components/common";
 import { SearchBox } from "../components/common/ManagementTools";
 import { Badge, Button, Card, Skeleton } from "../components/ui";
+import { ConfigHistoryModal } from "../features/revisions/ConfigHistoryModal";
 import { Confirm, useWrite } from "../features/subscription";
 import TemplateForm, {
   type TemplateDraft,
@@ -33,6 +34,7 @@ export default function TemplatesPage() {
   );
   const [editor, edit] = useState<EditorState>();
   const [pending, confirm] = useState<SubTemplate>();
+  const [historyItem, setHistoryItem] = useState<SubTemplate | null>(null);
   const write = useWrite("templates", () => confirm(undefined));
   const [search, setSearch] = useState("");
   const term = search.trim().toLowerCase();
@@ -133,6 +135,10 @@ export default function TemplatesPage() {
                   <Pencil size={13} aria-hidden="true" />
                   {t("editTemplate")}
                 </Button>
+                <Button className="sm" onClick={() => setHistoryItem(x)}>
+                  <History size={13} aria-hidden="true" />
+                  {t("revisions.action")}
+                </Button>
                 {!x.is_default && (
                   <Button
                     className="sm subtle"
@@ -198,6 +204,15 @@ export default function TemplatesPage() {
           item={editor.kind === "edit" ? editor.item : undefined}
           draft={editor.kind === "new" ? editor.draft : undefined}
           onClose={() => edit(undefined)}
+        />
+      )}
+      {historyItem && (
+        <ConfigHistoryModal
+          objectType="sub_template"
+          objectId={historyItem.id}
+          title={historyItem.name}
+          invalidateKeys={["templates"]}
+          onClose={() => setHistoryItem(null)}
         />
       )}
       {pending && (

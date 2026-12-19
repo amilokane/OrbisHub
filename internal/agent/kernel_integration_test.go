@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -102,7 +103,15 @@ func TestLiveKernelAccounting(t *testing.T) {
 			}
 			t.Cleanup(func() { cancel(); cmd.Wait() })
 			body := bytes.Repeat([]byte("payload"), 4096)
-			dst := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write(body) }))
+			dst := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/stream" {
+					w.Write([]byte("a"))
+					w.(http.Flusher).Flush()
+					<-r.Context().Done()
+					return
+				}
+				w.Write(body)
+			}))
 			defer dst.Close()
 			proxyURL, _ := url.Parse(fmt.Sprintf("socks5://127.0.0.1:%d", port))
 			client := http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL), DisableKeepAlives: true}, Timeout: 3 * time.Second}
@@ -134,6 +143,42 @@ func TestLiveKernelAccounting(t *testing.T) {
 					t.Fatalf("missing user and inbound attribution; last count %+v", counter)
 				}
 				time.Sleep(100 * time.Millisecond)
+			}
+			// Keep an existing connection open across an authorization change.
+			stream, err := client.Get(dst.URL + "/stream")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stream.Body.Close()
+			if _, err := io.ReadFull(stream.Body, make([]byte, 1)); err != nil {
+				t.Fatal(err)
+			}
+			revoked := bytes.ReplaceAll(raw, []byte(user.UUID), []byte("e720fb9e-6464-4624-a40a-fd7836e13222"))
+			if bytes.Equal(raw, revoked) {
+				t.Fatal("test credential missing")
+			}
+			apply := func(config []byte, hash string) {
+				t.Helper()
+				if err := s.ApplyConfig(t.Context(), p.PushKernelConfigPayload{KernelType: kind, Config: config, ConfigHash: hash}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			apply(revoked, "revoked")
+			if _, err := stream.Body.Read(make([]byte, 1)); err == nil || errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("stream did not close on revocation: %v", err)
+			}
+			if resp, err := client.Get(dst.URL); err == nil {
+				resp.Body.Close()
+				t.Fatal("revoked credential was accepted")
+			}
+			apply(raw, "reinstated")
+			resp, err := client.Get(dst.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if got, err := io.ReadAll(resp.Body); err != nil || !bytes.Equal(got, body) {
+				t.Fatalf("reconnect after reinstatement: %v", err)
 			}
 		})
 	}

@@ -84,7 +84,10 @@ type BatchResult = {
   succeeded: number[];
   failed: number[];
   skipped?: number[];
-  skip_reasons?: Record<number, "permanent" | "unlimited_traffic">;
+  skip_reasons?: Record<
+    number,
+    "permanent" | "unlimited_traffic" | "multiple_groups"
+  >;
 };
 
 function compareUsers(a: User, b: User, sort: Sort) {
@@ -209,7 +212,9 @@ export default function UsersPage() {
         ? "usersUI.batch.skippedPermanent"
         : reason === "unlimited_traffic"
           ? "usersUI.batch.skippedUnlimited"
-          : "usersUI.batch.skipped",
+          : reason === "multiple_groups"
+            ? "usersUI.batch.skippedMultiGroup"
+            : "usersUI.batch.skipped",
       { count: skipped.length },
     );
   }
@@ -306,7 +311,7 @@ export default function UsersPage() {
     if (tab === "logs") {
       next.set("tab", "logs");
     } else if (tab === "groups") {
-      next.set("tab", "groups");
+      next.set("tab", tab);
       next.delete("log_view");
       next.delete("user_id");
     } else {

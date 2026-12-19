@@ -102,12 +102,12 @@ func TestBackupRoundTrip(t *testing.T) {
 	if original.Format != "orbishub-backup" || original.SchemaVersion != db.SchemaVersion || original.AppVersion != version.Version || original.ExportedAt.IsZero() || original.ExportedAt.Location() != time.UTC {
 		t.Fatal("invalid backup metadata")
 	}
-	if n, ok := original.Counts["external_subscriptions"]; !ok || n != 0 || len(original.Counts) != 9 {
+	if original.FormatRevision != db.BackupRevision || !reflect.DeepEqual(original.Counts, original.Data.Counts()) {
 		t.Fatal(original.Counts)
 	}
-	for table, n := range original.Counts {
-		if table != "external_subscriptions" && n != 1 {
-			t.Fatalf("count %s = %d", table, n)
+	for _, name := range []string{"certificates", "nodes", "node_routes", "inbounds", "users", "sub_templates", "external_nodes", "relays"} {
+		if original.Counts[name] != 1 {
+			t.Fatal(name, original.Counts)
 		}
 	}
 	c := original.Data.Certificates[0]

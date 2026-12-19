@@ -18,7 +18,6 @@ import {
   bytes,
 } from "../../api";
 import { TrafficBar } from "../../components/common";
-import { Card } from "../../components/ui";
 import { clusterQuotaPool, kernelIssues, kernelTotals } from "./health";
 
 export function formatRate(bytesPerSecond: number) {
@@ -225,13 +224,13 @@ export function OverviewStats({
   return (
     <section className="bentoKpiGrid" aria-label={t("home")}>
       {/* 1. Live Network Throughput */}
-      <Card className="kpiCard">
+      <div className="kpiCard">
         <div className="kpiHead">
           <span className="kpiTitle">
             <Zap size={13} aria-hidden="true" />
             {t("dashboard.rate")}
           </span>
-          <span className="kpiPill" data-tone="neutral">
+          <span className="kpiTag">
             {data.connections_unavailable
               ? t("dashboard.connectionsUnavailable")
               : t("dashboard.connections", { count: data.active_connections })}
@@ -255,10 +254,10 @@ export function OverviewStats({
             downNow={data.total_down_rate}
           />
         </div>
-      </Card>
+      </div>
 
       {/* 2. Period Traffic & Monthly Quota Pool */}
-      <Card className="kpiCard">
+      <div className="kpiCard">
         <div className="kpiHead">
           <span className="kpiTitle">
             <Activity size={13} aria-hidden="true" />
@@ -266,9 +265,7 @@ export function OverviewStats({
           </span>
           <div className="kpiHeadRight">
             <PeriodDelta summary={summary} range={range} />
-            <span className="kpiPeriodTag">
-              {t(`dashboard.ranges.${range}`)}
-            </span>
+            <span className="kpiTag">{t(`dashboard.ranges.${range}`)}</span>
           </div>
         </div>
         <div className="kpiStackBody">
@@ -288,6 +285,14 @@ export function OverviewStats({
             />
           </div>
           <div className="kpiMeterBlock">
+            {quotaPool.limit > 0 && (
+              <TrafficBar
+                size="sm"
+                label={t("dashboard.monthlyQuota")}
+                value={quotaPool.used}
+                max={quotaPool.limit}
+              />
+            )}
             <div className="kpiMeterLabels">
               <span>
                 {quotaPool.limit > 0
@@ -307,18 +312,12 @@ export function OverviewStats({
                 </strong>
               )}
             </div>
-            <TrafficBar
-              size="sm"
-              label={t("dashboard.monthlyQuota")}
-              value={quotaPool.limit > 0 ? quotaPool.used : 0}
-              max={quotaPool.limit > 0 ? quotaPool.limit : 100}
-            />
           </div>
         </div>
-      </Card>
+      </div>
 
       {/* 3. Infrastructure, Kernels & Topology */}
-      <Card className="kpiCard">
+      <div className="kpiCard">
         <div className="kpiHead">
           <Link to="/hosts" className="kpiTitle kpiTitleLink">
             <Layers size={13} aria-hidden="true" />
@@ -326,8 +325,8 @@ export function OverviewStats({
           </Link>
           <Link
             to="/hosts?tab=kernels"
-            className="kpiPill"
-            data-tone={kernelErrCount > 0 ? "critical" : "healthy"}
+            className="kpiTag"
+            data-tone={kernelErrCount > 0 ? "critical" : undefined}
             title={t("dashboard.kernelRatioTitle")}
           >
             {t("dashboard.kernelRatio", kernels)}
@@ -406,21 +405,21 @@ export function OverviewStats({
             </Link>
           </div>
         </div>
-      </Card>
+      </div>
 
       {/* 4. Active Users & Subscription Delivery */}
-      <Card className="kpiCard">
+      <div className="kpiCard">
         <div className="kpiHead">
           <Link to="/users" className="kpiTitle kpiTitleLink">
             <Users size={13} aria-hidden="true" />
             {t("dashboard.usersDelivery")}
           </Link>
           {userAttention > 0 ? (
-            <span className="kpiPill" data-tone="warning">
+            <span className="kpiTag" data-tone="warning">
               {t("dashboard.needsAttention", { count: userAttention })}
             </span>
           ) : (
-            <span className="kpiPill" data-tone="healthy">
+            <span className="kpiTag" data-tone="healthy">
               {data.users_total > 0 ? percent.format(userRatio) : "—"}
             </span>
           )}
@@ -461,7 +460,7 @@ export function OverviewStats({
             )}
           </div>
         </div>
-      </Card>
+      </div>
     </section>
   );
 }

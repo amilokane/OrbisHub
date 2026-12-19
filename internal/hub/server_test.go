@@ -132,13 +132,13 @@ func TestAPI(t *testing.T) {
 	}
 	var defaults model.SystemSettings
 	f.request("GET", "/api/settings", "", 200, &defaults)
-	if !reflect.DeepEqual(defaults, model.SystemSettings{BackupPassphraseBase64: true, Telegram: model.DefaultTelegramConfig(), Bark: model.DefaultBarkConfig(), BackupSchedule: model.DefaultBackupScheduleConfig(), SubPath: "sub", DefaultTheme: "system", TrafficRetentionDays: 365, LatencyTargets: []model.LatencyTarget{}, Version: version.Version}) {
+	if !reflect.DeepEqual(defaults, model.SystemSettings{BackupPassphraseBase64: true, Telegram: model.DefaultTelegramConfig(), Bark: model.DefaultBarkConfig(), BackupSchedule: model.DefaultBackupScheduleConfig(), SubPath: "sub", DefaultTheme: "system", TrafficRetentionDays: 365, LatencyTargets: []model.LatencyTarget{}, FeaturePortal: true, Version: version.Version}) {
 		t.Fatal(defaults)
 	}
 	for _, bad := range []string{`{"traffic_retention_days":null}`, `{"traffic_retention_days":-1}`, `{"traffic_retention_days":"7"}`, `{"default_theme":"auto"}`, `{"github_proxy":"http://mirror.test"}`, `{"github_proxy":"https://u:p@mirror.test"}`, `{"github_proxy":"https://mirror.test/?token=test"}`} {
 		f.request("PUT", "/api/settings", bad, 400, nil)
 	}
-	want := model.SystemSettings{BackupPassphraseBase64: true, Telegram: model.DefaultTelegramConfig(), Bark: model.DefaultBarkConfig(), BackupSchedule: model.DefaultBackupScheduleConfig(), SubPath: "apix/user-sub", TrafficRetentionDays: 7, DefaultTheme: "dark", LatencyTargets: []model.LatencyTarget{}, Version: version.Version, HubPublicURL: "https://example.org/hub/"}
+	want := model.SystemSettings{BackupPassphraseBase64: true, Telegram: model.DefaultTelegramConfig(), Bark: model.DefaultBarkConfig(), BackupSchedule: model.DefaultBackupScheduleConfig(), SubPath: "apix/user-sub", TrafficRetentionDays: 7, DefaultTheme: "dark", LatencyTargets: []model.LatencyTarget{}, FeaturePortal: true, Version: version.Version, HubPublicURL: "https://example.org/hub/"}
 	var updated, stored model.SystemSettings
 	f.request("PUT", "/api/settings", `{"sub_path":"/apix/user-sub/","traffic_retention_days":7,"default_theme":"dark","version":"ignored","hub_public_url":"https://example.org/hub/"}`, 200, &updated)
 	f.request("GET", "/api/settings", "", 200, &stored)

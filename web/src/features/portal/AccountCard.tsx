@@ -53,6 +53,9 @@ export function AccountCard({
   const days =
     expires && Math.ceil((expires.getTime() - Date.now()) / 86400000);
   const limited = traffic_limit > 0;
+  const hasDaily = Boolean(
+    info.daily_traffic?.some((d) => d.upload + d.download > 0),
+  );
   return (
     <Card className="portalAccount" aria-labelledby="portal-account">
       <header className="portalAccountHead">
@@ -63,40 +66,41 @@ export function AccountCard({
           <h1 id="portal-account">{username}</h1>
           <AccountBadge value={status} />
         </div>
-        {status === "active" ? (
-          <Badge className="portalAvailability">
-            <Radio size={14} aria-hidden="true" />
-            {total
-              ? t("portalUI.onlineTotal", { online, total })
-              : t("portalUI.noMonitored")}
-          </Badge>
-        ) : (
-          <Badge className="portalAvailability warning">
-            <CirclePause size={14} aria-hidden="true" />
-            {t("portalUI.servicePaused", "Service paused")}
-          </Badge>
-        )}
+        <div className="portalHeadTools">
+          {status === "active" ? (
+            <Badge className="portalAvailability">
+              <Radio size={13} aria-hidden="true" />
+              {total
+                ? t("portalUI.onlineTotal", { online, total })
+                : t("portalUI.noMonitored")}
+            </Badge>
+          ) : (
+            <Badge className="portalAvailability warning">
+              <CirclePause size={13} aria-hidden="true" />
+              {t("portalUI.servicePaused", "Service paused")}
+            </Badge>
+          )}
+          {onResetToken && (
+            <Button className="subtle sm" onClick={onResetToken}>
+              <KeyRound size={13} aria-hidden="true" />
+              {t("portalUI.resetTokenButton")}
+            </Button>
+          )}
+        </div>
       </header>
       {status !== "active" && (
         <p className="portalAccountNotice">
-          <CircleAlert size={16} aria-hidden="true" />
+          <CircleAlert size={15} aria-hidden="true" />
           {t(
             `portalUI.inactiveReasons.${status}`,
             t("inactiveNotice", { status: t(status) }),
           )}
         </p>
       )}
-      <div className="portalAccountMetrics">
-        <section className="portalTraffic" aria-labelledby="portal-traffic">
-          <h2 id="portal-traffic">{t("quota")}</h2>
-          <div className="portalUsage">
-            <span title={t("exactBytes", { n: traffic_used })}>
-              <strong>{bytes(traffic_used)}</strong>
-              <span className="portalLimit">
-                {" "}
-                / {limited ? bytes(traffic_limit) : t("unlimited")}
-              </span>
-            </span>
+      <div className={`portalAccountMetrics${hasDaily ? " hasDaily" : ""}`}>
+        <section className="portalMetricCell" aria-labelledby="portal-traffic">
+          <div className="portalMetricHead">
+            <h2 id="portal-traffic">{t("quota")}</h2>
             {limited && (
               <span className="portalPercent">
                 {(traffic_used / traffic_limit).toLocaleString(i18n.language, {
@@ -106,108 +110,117 @@ export function AccountCard({
               </span>
             )}
           </div>
-          <TrafficBar
-            value={traffic_used}
-            max={traffic_limit}
-            label={t("quota")}
-          />
+          <div className="portalUsage">
+            <span title={t("exactBytes", { n: traffic_used })}>
+              <strong>{bytes(traffic_used)}</strong>
+              <span className="portalLimit">
+                {" "}
+                / {limited ? bytes(traffic_limit) : t("unlimited")}
+              </span>
+            </span>
+          </div>
+          {limited && (
+            <TrafficBar
+              size="sm"
+              value={traffic_used}
+              max={traffic_limit}
+              label={t("quota")}
+            />
+          )}
           <div className="portalTransfers">
             <span>
-              <ArrowUp />
+              <ArrowUp size={12} aria-hidden="true" />
               {t("upload")} <b>{bytes(info.upload_used)}</b>
             </span>
             <span>
-              <ArrowDown />
+              <ArrowDown size={12} aria-hidden="true" />
               {t("download")} <b>{bytes(info.download_used)}</b>
             </span>
           </div>
         </section>
-        <div className="portalSchedule">
-          <div className="portalMetricLabel">
-            <CalendarDays />
-            {t("expire_at")}
+        <section className="portalMetricCell">
+          <div className="portalMetricHead">
+            <div className="portalMetricLabel">
+              <CalendarDays size={13} aria-hidden="true" />
+              {t("expire_at")}
+            </div>
+            {expires && days !== null && (
+              <Badge
+                className={days <= 0 ? "danger" : days <= 14 ? "warning" : ""}
+              >
+                {days <= 0
+                  ? t("expired")
+                  : t("usersUI.display.daysLeft", { count: days })}
+              </Badge>
+            )}
           </div>
           <div className="portalExpiry">
             {expires && days !== null ? (
-              <>
-                <time dateTime={expires.toISOString()}>
-                  {expires.toLocaleDateString(i18n.language, {
-                    year: "numeric",
-                    month: "short",
-                    day: "numeric",
-                  })}
-                </time>
-                <Badge
-                  className={days <= 0 ? "danger" : days <= 14 ? "warning" : ""}
-                >
-                  {days <= 0
-                    ? t("expired")
-                    : t("usersUI.display.daysLeft", { count: days })}
-                </Badge>
-              </>
+              <time dateTime={expires.toISOString()}>
+                {expires.toLocaleDateString(i18n.language, {
+                  year: "numeric",
+                  month: "short",
+                  day: "numeric",
+                })}
+              </time>
             ) : (
               <strong>{t("never")}</strong>
             )}
           </div>
           {reset_day > 0 && (
             <div className="portalReset">
-              <RotateCcw />
+              <RotateCcw size={12} aria-hidden="true" />
               <span>{t("monthly", { day: reset_day })}</span>
-              <Badge>
+              <span className="mono">
+                ·{" "}
                 {t("usersUI.display.daysLeft", {
                   count: daysUntilReset(reset_day, new Date()),
                 })}
-              </Badge>
+              </span>
             </div>
           )}
-          {onResetToken && (
-            <div className="portalSelfReset">
-              <Button className="subtle sm" onClick={onResetToken}>
-                <KeyRound size={13} aria-hidden="true" />
-                {t("portalUI.resetTokenButton")}
-              </Button>
+        </section>
+        {hasDaily && (
+          <section className="portalMetricCell portalDailyCell">
+            <div className="portalMetricHead">
+              <span className="portalMetricLabel">
+                {t("portalUI.dailyTraffic7d")}
+              </span>
             </div>
-          )}
-        </div>
-      </div>
-      {info.daily_traffic?.some((d) => d.upload + d.download > 0) && (
-        <div className="portalDailyChart">
-          <div className="row spread">
-            <small className="muted">{t("portalUI.dailyTraffic7d")}</small>
-          </div>
-          <div className="portalDailyBars">
-            {(() => {
-              const daysList = info.daily_traffic ?? [];
-              const maxVal = Math.max(
-                1,
-                ...daysList.map((d) => d.upload + d.download),
-              );
-              return daysList.map((d) => {
-                const totalDay = d.upload + d.download;
-                const pct = Math.max(
-                  totalDay > 0 ? 6 : 2,
-                  Math.round((totalDay / maxVal) * 100),
+            <div className="portalDailyBars">
+              {(() => {
+                const daysList = info.daily_traffic ?? [];
+                const maxVal = Math.max(
+                  1,
+                  ...daysList.map((d) => d.upload + d.download),
                 );
-                return (
-                  <div
-                    key={d.day}
-                    className="portalDailyBarCol"
-                    title={`${d.day}: ${bytes(totalDay)}`}
-                  >
-                    <div className="portalDailyBarTrack">
-                      <div
-                        className="portalDailyBarFill"
-                        style={{ height: `${pct}%` }}
-                      />
+                return daysList.map((d) => {
+                  const totalDay = d.upload + d.download;
+                  const pct = Math.max(
+                    totalDay > 0 ? 8 : 3,
+                    Math.round((totalDay / maxVal) * 100),
+                  );
+                  return (
+                    <div
+                      key={d.day}
+                      className="portalDailyBarCol"
+                      title={`${d.day}: ${bytes(totalDay)}`}
+                    >
+                      <div className="portalDailyBarTrack">
+                        <div
+                          className="portalDailyBarFill"
+                          style={{ height: `${pct}%` }}
+                        />
+                      </div>
+                      <small>{d.day.slice(8)}</small>
                     </div>
-                    <small>{d.day.slice(5)}</small>
-                  </div>
-                );
-              });
-            })()}
-          </div>
-        </div>
-      )}
+                  );
+                });
+              })()}
+            </div>
+          </section>
+        )}
+      </div>
     </Card>
   );
 }

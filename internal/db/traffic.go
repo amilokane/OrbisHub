@@ -2,15 +2,17 @@ package db
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/google/uuid"
-	"github.com/orbishub/orbishub/internal/model"
-	p "github.com/orbishub/orbishub/internal/protocol"
 	"math"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
+	"github.com/orbishub/orbishub/internal/model"
+	p "github.com/orbishub/orbishub/internal/protocol"
 )
 
 type Crossing struct {
@@ -18,6 +20,7 @@ type Crossing struct {
 	Users         []string
 	UserIDs       []int64
 	QuotaRestored bool
+	Before        map[int64]model.User
 }
 
 func (s *Store) BookTraffic(node int64, entries []p.TrafficReportPayload, now time.Time) (cross Crossing, err error) {
@@ -63,18 +66,18 @@ func (s *Store) bookTraffic(node int64, stream string, sequence int64, entries [
 		n.UploadUsed, n.DownloadUsed, n.TrafficUsed = used.up, used.down, used.up+used.down
 		nodeReset = boundary
 	}
-	// Preload valid inbound IDs for this node once per batch.
-	inboundExists := make(map[int64]bool)
-	if rows, err := tx.Query(`SELECT id FROM inbounds WHERE node_id=?`, node); err != nil {
+	// Preload valid inbounds for this node once per batch.
+	inboundsByID := make(map[int64]model.Inbound)
+	if rows, err := tx.Query(`SELECT `+inCols+` FROM inbounds WHERE node_id=?`, node); err != nil {
 		return cross, err
 	} else {
 		for rows.Next() {
-			var inID int64
-			if err := rows.Scan(&inID); err != nil {
+			in, err := scanInbound(rows)
+			if err != nil {
 				rows.Close()
 				return cross, err
 			}
-			inboundExists[inID] = true
+			inboundsByID[in.ID] = in
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
@@ -83,16 +86,25 @@ func (s *Store) bookTraffic(node int64, stream string, sequence int64, entries [
 		rows.Close()
 	}
 
-	type userTrafficState struct {
-		id        int64
-		username  string
-		used      int64
-		limit     int64
-		userReset *time.Time
-		created   time.Time
-		day       int
+	type membershipTrafficState struct {
+		m         *model.GroupMembership
 		deltaUp   int64
 		deltaDown int64
+		packs     []model.TrafficPack
+	}
+	type userTrafficState struct {
+		user               model.User
+		used               int64
+		limit              int64
+		userReset          *time.Time
+		created            time.Time
+		day                int
+		deltaUp            int64
+		deltaDown          int64
+		memberships        []*membershipTrafficState
+		hasIndepMembership bool
+		byID               map[int64]*membershipTrafficState
+		before             model.User
 	}
 	type hourlyKey struct {
 		bucket    int64
@@ -102,13 +114,52 @@ func (s *Store) bookTraffic(node int64, stream string, sequence int64, entries [
 	type hourlyDelta struct {
 		up, down int64
 	}
+	type ledgerInsert struct {
+		entryIndex      int
+		bucketKind      string
+		userID          int64
+		membershipID    *int64
+		groupID         *int64
+		inboundID       int64
+		collectedNs     int64
+		rawUp           int64
+		rawDown         int64
+		billedUp        int64
+		billedDown      int64
+		switchReason    string
+		reconcileStatus string
+	}
+	type exhaustionEvent struct {
+		userID    int64
+		username  string
+		groupName string
+		used      int64
+		limit     int64
+	}
 
-	const userQuery = `SELECT id,username,traffic_used,traffic_limit,last_reset_at,created_at,reset_day FROM users WHERE `
+	const userQuery = `SELECT id,username,uuid,password,enabled,traffic_used,upload_used,download_used,traffic_limit,last_reset_at,created_at,reset_day,expire_at,suspended_until,personal_access_disabled,policy_json FROM users WHERE `
 	usersByID := make(map[int64]*userTrafficState)
 	usersByName := make(map[string]*userTrafficState)
 	var touchedUsers []*userTrafficState
 	touchedSet := make(map[int64]bool)
+	var touchedMemberships []*membershipTrafficState
+	touchedMemSet := make(map[int64]bool)
 	hourly := make(map[hourlyKey]hourlyDelta)
+	var ledgers []ledgerInsert
+	var exhaustions []exhaustionEvent
+	crossedUserSet := make(map[int64]bool)
+
+	addCrossedUser := func(uid int64, uname string) {
+		if cross.Before == nil {
+			cross.Before = make(map[int64]model.User)
+		}
+		cross.Before[uid] = usersByID[uid].before
+		if !crossedUserSet[uid] {
+			crossedUserSet[uid] = true
+			cross.Users = append(cross.Users, uname)
+			cross.UserIDs = append(cross.UserIDs, uid)
+		}
+	}
 
 	loadUser := func(uid int64, ident string) (*userTrafficState, error) {
 		var row *sql.Row
@@ -128,7 +179,8 @@ func (s *Store) bookTraffic(node int64, stream string, sequence int64, entries [
 			row = tx.QueryRow(userQuery+"username=?", ident)
 		}
 		var st userTrafficState
-		err := row.Scan(&st.id, &st.username, &st.used, &st.limit, &st.userReset, &st.created, &st.day)
+		var policyRaw string
+		err := row.Scan(&st.user.ID, &st.user.Username, &st.user.UUID, &st.user.Password, &st.user.Enabled, &st.used, &st.user.UploadUsed, &st.user.DownloadUsed, &st.limit, &st.userReset, &st.created, &st.day, &st.user.ExpireAt, &st.user.SuspendedUntil, &st.user.PersonalAccessDisabled, &policyRaw)
 		if errors.Is(err, sql.ErrNoRows) {
 			if uid != 0 {
 				usersByID[uid] = nil
@@ -140,25 +192,115 @@ func (s *Store) bookTraffic(node int64, stream string, sequence int64, entries [
 		if err != nil {
 			return nil, err
 		}
+		_ = json.Unmarshal([]byte(policyRaw), &st.user.Policy)
+		st.user.TrafficLimit = st.limit
+		st.user.TrafficUsed = st.used
+		st.user.ResetDay = st.day
+		st.user.LastResetAt = st.userReset
+		st.user.CreatedAt = st.created
+
 		if boundary := monthlyBoundary(now, st.day); st.created.Before(boundary) && (st.userReset == nil || boundary.After(*st.userReset)) {
-			usage, err := resetMonthlyAccount(tx, false, st.id, boundary)
+			usage, err := resetMonthlyAccount(tx, false, st.user.ID, boundary)
 			if err != nil {
 				return nil, err
 			}
 			cross.QuotaRestored = cross.QuotaRestored || st.limit > 0 && st.used >= st.limit && usage.up+usage.down < st.limit
 			st.used = usage.up + usage.down
+			st.user.UploadUsed, st.user.DownloadUsed, st.user.TrafficUsed = usage.up, usage.down, st.used
 			st.userReset = &boundary
+			st.user.LastResetAt = &boundary
 		}
-		usersByID[st.id] = &st
-		usersByName[st.username] = &st
+
+		// Load current memberships for this user inside the same transaction.
+		mRows, err := tx.Query(membershipSelectColumns+"0"+membershipFrom+` WHERE gm.user_id=? ORDER BY gm.priority, gm.id`, st.user.ID)
+		if err != nil {
+			return nil, err
+		}
+		for mRows.Next() {
+			gm, err := scanMembership(mRows, true)
+			if err != nil {
+				mRows.Close()
+				return nil, err
+			}
+			if gm.QuotaSource == model.QuotaSourceMembership {
+				st.hasIndepMembership = true
+			}
+			st.user.Memberships = append(st.user.Memberships, gm)
+		}
+		if err := mRows.Err(); err != nil {
+			mRows.Close()
+			return nil, err
+		}
+		mRows.Close()
+
+		if len(st.user.Memberships) > 0 {
+
+			st.byID = make(map[int64]*membershipTrafficState, len(st.user.Memberships))
+			for i := range st.user.Memberships {
+				gm := &st.user.Memberships[i]
+				ms := &membershipTrafficState{m: gm}
+				st.byID[gm.ID] = ms
+				st.memberships = append(st.memberships, ms)
+			}
+		}
+		// Roll over any due independent memberships once on load.
+		for _, ms := range st.memberships {
+			if ms.m.Status == model.MembershipStatusLeft || ms.m.QuotaSource != model.QuotaSourceMembership || ms.m.ResetDay < 1 || ms.m.ResetDay > 31 {
+				continue
+			}
+			if boundary := monthlyBoundary(now, ms.m.ResetDay); ms.m.CreatedAt.Before(boundary) && (ms.m.LastResetAt == nil || boundary.After(*ms.m.LastResetAt)) {
+				usage, err := resetMonthlyMembership(tx, ms.m.ID, boundary)
+				if err != nil {
+					return nil, err
+				}
+				wasExhausted := !ms.m.QuotaUnlimited && ms.m.TrafficLimit > 0 && ms.m.TrafficUsed >= ms.m.TrafficLimit
+				nextUsed := usage.up + usage.down
+				cross.QuotaRestored = cross.QuotaRestored || (wasExhausted && nextUsed < ms.m.TrafficLimit)
+				ms.m.UploadUsed, ms.m.DownloadUsed, ms.m.TrafficUsed = usage.up, usage.down, nextUsed
+				ms.m.LastResetAt = &boundary
+			}
+		}
+
+		if st.hasIndepMembership {
+			rows, err := tx.Query(`SELECT id,membership_id,total_bytes,used_bytes,expire_at FROM traffic_packs WHERE user_id=? AND used_bytes<total_bytes AND (expire_at=0 OR expire_at>?) ORDER BY expire_at=0,expire_at,id`, st.user.ID, now.Unix())
+			if err != nil {
+				return nil, err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var pack model.TrafficPack
+				if err := rows.Scan(&pack.ID, &pack.MembershipID, &pack.TotalBytes, &pack.UsedBytes, &pack.ExpireAt); err != nil {
+					return nil, err
+				}
+				if ms := st.byID[pack.MembershipID]; ms != nil {
+					remaining := pack.TotalBytes - pack.UsedBytes
+					if remaining > math.MaxInt64-ms.m.PackRemaining {
+						return nil, errors.New("traffic pack overflow")
+					}
+					ms.m.PackRemaining += remaining
+
+					ms.packs = append(ms.packs, pack)
+				}
+			}
+			if err = rows.Err(); err != nil {
+				return nil, err
+			}
+		}
+		st.before = st.user
+		st.before.Memberships = append([]model.GroupMembership(nil), st.user.Memberships...)
+		usersByID[st.user.ID] = &st
+		usersByName[st.user.Username] = &st
 		return &st, nil
 	}
+
 	var up, down int64
-	for _, v := range entries {
+	packDeltas := make(map[int64]int64)
+	for entryIdx, v := range entries {
 		collected := now
 		if v.CollectedAt != 0 {
 			collected = time.Unix(0, v.CollectedAt)
 		}
+		collectedNs := collected.UTC().UnixNano()
 		bucket := collected.UTC().Truncate(time.Hour).Unix()
 		if v.Upload < 0 || v.Download < 0 {
 			return cross, errors.New("negative traffic")
@@ -181,49 +323,258 @@ func (s *Store) bookTraffic(node int64, stream string, sequence int64, entries [
 				}
 			}
 		}
+		var inID int64
+		var inObj model.Inbound
+		hasInbound := false
+		if tag, ok := strings.CutPrefix(v.InboundTag, "in-"); ok {
+			id, _ := strconv.ParseInt(tag, 10, 64)
+			if id > 0 {
+				inID = id
+			}
+			if found, exists := inboundsByID[id]; exists {
+				inID = id
+				inObj = found
+				hasInbound = true
+			}
+		}
+
 		st, err := loadUser(v.UserID, v.UserIdentifier)
 		if err != nil {
 			return cross, err
 		}
 		var uid int64
 		if st != nil {
-			uid = st.id
-			if st.userReset == nil || !collected.Before(*st.userReset) {
-				if st.used > math.MaxInt64-(u+d) || st.deltaUp > math.MaxInt64-u || st.deltaDown > math.MaxInt64-d {
-					return cross, errors.New("user traffic overflow")
+			uid = st.user.ID
+			if !st.hasIndepMembership {
+				// Pure personal or single legacy_compat user: single-source metering on users table.
+				if st.userReset == nil || !collected.Before(*st.userReset) {
+					if st.used > math.MaxInt64-(u+d) || st.deltaUp > math.MaxInt64-u || st.deltaDown > math.MaxInt64-d {
+						return cross, errors.New("user traffic overflow")
+					}
+					if st.limit > 0 && st.used < st.limit && st.used+u+d >= st.limit {
+						addCrossedUser(st.user.ID, st.user.Username)
+						exhaustions = append(exhaustions, exhaustionEvent{
+							userID: st.user.ID, username: st.user.Username,
+							used: st.used + u + d, limit: st.limit,
+						})
+					}
+					st.used += u + d
+					st.user.TrafficUsed = st.used
+					st.deltaUp += u
+					st.deltaDown += d
+					if !touchedSet[st.user.ID] {
+						touchedSet[st.user.ID] = true
+						touchedUsers = append(touchedUsers, st)
+					}
 				}
-				if st.used < st.limit && st.used+u+d >= st.limit {
-					cross.Users = append(cross.Users, st.username)
-					cross.UserIDs = append(cross.UserIDs, st.id)
+			} else {
+				// Independent membership attribution: each entry is attributed to AT MOST ONE source.
+				curMembers := st.user.Memberships
+				msByID := st.byID
+				collectedSec := collected.Unix()
+				var chosenMS *membershipTrafficState
+				chosenPersonal := false
+				switchReason := ""
+				reconcileStatus := "attributed"
+				// Closed intervals own delayed reports even when the member has since left.
+				if inID > 0 {
+					var member sql.NullInt64
+					var end int64
+					err := tx.QueryRow(`SELECT membership_id,effective_to FROM entitlement_intervals WHERE user_id=? AND node_id=? AND inbound_id=? AND effective_from<=? AND (effective_to=0 OR effective_to>?) ORDER BY effective_from DESC,id DESC LIMIT 1`, uid, node, inID, collectedNs, collectedNs).Scan(&member, &end)
+					if err != nil && !errors.Is(err, sql.ErrNoRows) {
+						return cross, err
+					}
+					if err == nil {
+						if member.Valid {
+							chosenMS = msByID[member.Int64]
+							if chosenMS == nil {
+								reconcileStatus = "pending_review"
+							}
+						} else {
+							chosenPersonal = true
+						}
+						if end == 0 && hasInbound && (chosenMS != nil && model.MembershipEffectiveStatus(st.user, *chosenMS.m, collectedSec) == model.MembershipStatusExhausted || chosenPersonal && st.user.Status(collectedSec) == model.MembershipStatusExhausted) {
+							if matched := model.MatchingSourcesForInbound(st.user, curMembers, n, inObj, collectedSec); len(matched) > 0 {
+								chosenMS = msByID[matched[0].MembershipID]
+								chosenPersonal = matched[0].MembershipID == 0
+								switchReason = "prior_source_exhausted"
+							}
+						}
+					}
 				}
-				st.used += u + d
-				st.deltaUp += u
-				st.deltaDown += d
-				if !touchedSet[st.id] {
-					touchedSet[st.id] = true
-					touchedUsers = append(touchedUsers, st)
+				// 2) Live rule resolution fallback.
+				if chosenMS == nil && !chosenPersonal && reconcileStatus != "pending_review" {
+					if hasInbound {
+						matched := model.MatchingSourcesForInbound(st.user, curMembers, n, inObj, collectedSec)
+						if len(matched) > 0 {
+							if matched[0].MembershipID > 0 {
+								chosenMS = msByID[matched[0].MembershipID]
+							} else {
+								chosenPersonal = true
+							}
+						} else {
+							// Check all sources (even if exhausted) matching the policy so overage is recorded cleanly.
+							for _, src := range model.UserEntitlementSources(st.user, curMembers, collectedSec) {
+								if model.PolicyAllows(src.Policy, n, inObj) {
+									if src.MembershipID > 0 {
+										chosenMS = msByID[src.MembershipID]
+									} else {
+										chosenPersonal = true
+									}
+									break
+								}
+							}
+						}
+					} else if v.InboundTag == "" {
+						// Legacy report without inbound tag: only attribute automatically when unique.
+						usable := make([]model.EntitlementSource, 0)
+						for _, src := range model.UserEntitlementSources(st.user, curMembers, collectedSec) {
+							if src.Usable {
+								usable = append(usable, src)
+							}
+						}
+						if len(usable) == 1 {
+							if usable[0].MembershipID > 0 {
+								chosenMS = msByID[usable[0].MembershipID]
+							} else {
+								chosenPersonal = true
+							}
+						} else {
+							reconcileStatus = "pending_review"
+						}
+					}
+				}
+
+				if chosenMS != nil {
+					gm := chosenMS.m
+					_, limitBefore, _, _, _ := gm.EffectiveQuota(st.user)
+					late := gm.LastResetAt != nil && collected.Before(*gm.LastResetAt) || gm.Status == model.MembershipStatusLeft && collected.Before(monthlyBoundary(now, gm.ResetDay))
+					if !late {
+						if chosenMS.m.TrafficUsed > math.MaxInt64-(u+d) || chosenMS.deltaUp > math.MaxInt64-u || chosenMS.deltaDown > math.MaxInt64-d {
+							return cross, errors.New("membership traffic overflow")
+						}
+						prevUsed := chosenMS.m.TrafficUsed
+						nextUsed := prevUsed + u + d
+						limit := limitBefore
+						if gm.Status != model.MembershipStatusLeft && !gm.QuotaUnlimited && gm.TrafficLimit > 0 && nextUsed > gm.TrafficLimit {
+							need := min(u+d, nextUsed-gm.TrafficLimit)
+							for i := range chosenMS.packs {
+								if need == 0 {
+									break
+								}
+								pack := &chosenMS.packs[i]
+								take := min(need, pack.TotalBytes-pack.UsedBytes)
+								if take <= 0 {
+									continue
+								}
+								packDeltas[pack.ID] += take
+								need -= take
+								gm.PackRemaining -= take
+								pack.UsedBytes += take
+							}
+						}
+						if gm.Status != model.MembershipStatusLeft && !gm.QuotaUnlimited && limit > 0 && prevUsed < limit && nextUsed >= limit {
+							addCrossedUser(st.user.ID, st.user.Username)
+							exhaustions = append(exhaustions, exhaustionEvent{
+								userID: st.user.ID, username: st.user.Username,
+								groupName: chosenMS.m.GroupName, used: nextUsed, limit: chosenMS.m.TrafficLimit,
+							})
+						}
+						chosenMS.m.TrafficUsed = nextUsed
+						chosenMS.m.UploadUsed += u
+						chosenMS.m.DownloadUsed += d
+						chosenMS.deltaUp += u
+						chosenMS.deltaDown += d
+						if !touchedMemSet[chosenMS.m.ID] {
+							touchedMemSet[chosenMS.m.ID] = true
+							touchedMemberships = append(touchedMemberships, chosenMS)
+						}
+					}
+					mid := chosenMS.m.ID
+					gid := chosenMS.m.GroupID
+					bucketKind := "fixed"
+					if late {
+						bucketKind = "late_cycle_adjustment"
+					} else if !gm.QuotaUnlimited && gm.TrafficLimit > 0 && gm.TrafficUsed > gm.TrafficLimit {
+						bucketKind = "pack"
+						if gm.PackRemaining == 0 && gm.TrafficUsed > limitBefore {
+							bucketKind = "overage"
+						}
+					}
+					ledgers = append(ledgers, ledgerInsert{
+						entryIndex: entryIdx, bucketKind: bucketKind, userID: st.user.ID,
+						membershipID: &mid, groupID: &gid, inboundID: inID,
+						collectedNs: collectedNs, rawUp: v.Upload, rawDown: v.Download,
+						billedUp: u, billedDown: d, switchReason: switchReason, reconcileStatus: reconcileStatus,
+					})
+					// If account has no concurrent personal grant, mirror aggregate traffic on users for dashboard display.
+					if st.user.PersonalAccessDisabled && gm.Status != model.MembershipStatusLeft && (gm.LastResetAt == nil || !collected.Before(*gm.LastResetAt)) {
+						if st.used <= math.MaxInt64-(u+d) && st.deltaUp <= math.MaxInt64-u && st.deltaDown <= math.MaxInt64-d {
+							st.used += u + d
+							st.user.TrafficUsed = st.used
+							st.deltaUp += u
+							st.deltaDown += d
+							if !touchedSet[st.user.ID] {
+								touchedSet[st.user.ID] = true
+								touchedUsers = append(touchedUsers, st)
+							}
+						}
+					}
+				} else if chosenPersonal {
+					if st.userReset == nil || !collected.Before(*st.userReset) {
+						if st.used > math.MaxInt64-(u+d) || st.deltaUp > math.MaxInt64-u || st.deltaDown > math.MaxInt64-d {
+							return cross, errors.New("user traffic overflow")
+						}
+						if st.limit > 0 && st.used < st.limit && st.used+u+d >= st.limit {
+							addCrossedUser(st.user.ID, st.user.Username)
+							exhaustions = append(exhaustions, exhaustionEvent{
+								userID: st.user.ID, username: st.user.Username,
+								used: st.used + u + d, limit: st.limit,
+							})
+						}
+						st.used += u + d
+						st.user.TrafficUsed = st.used
+						st.deltaUp += u
+						st.deltaDown += d
+						if !touchedSet[st.user.ID] {
+							touchedSet[st.user.ID] = true
+							touchedUsers = append(touchedUsers, st)
+						}
+					}
+					ledgers = append(ledgers, ledgerInsert{
+						entryIndex: entryIdx, bucketKind: "personal", userID: st.user.ID,
+						inboundID: inID, collectedNs: collectedNs, rawUp: v.Upload, rawDown: v.Download,
+						billedUp: u, billedDown: d, switchReason: switchReason, reconcileStatus: reconcileStatus,
+					})
+				} else {
+					// Ambiguous or unmatched entry: retain account stats and mark pending_review in ledger.
+					ledgers = append(ledgers, ledgerInsert{
+						entryIndex: entryIdx, bucketKind: "unassigned", userID: st.user.ID,
+						inboundID: inID, collectedNs: collectedNs, rawUp: v.Upload, rawDown: v.Download,
+						billedUp: u, billedDown: d, reconcileStatus: "pending_review",
+					})
 				}
 			}
 		}
-		var in int64
-		if tag, ok := strings.CutPrefix(v.InboundTag, "in-"); ok {
-			id, _ := strconv.ParseInt(tag, 10, 64)
-			if inboundExists[id] {
-				in = id
-			}
-		}
+
 		// History can outlive a user row. A delayed report for a deleted
 		// account retains its identity just like bytes booked before deletion.
 		historyUser := uid
 		if v.UserID > 0 {
 			historyUser = v.UserID
 		}
-		hk := hourlyKey{bucket: bucket, userID: historyUser, inboundID: in}
+		hk := hourlyKey{bucket: bucket, userID: historyUser, inboundID: inID}
 		cur := hourly[hk]
 		if cur.up > math.MaxInt64-u || cur.down > math.MaxInt64-d {
 			return cross, errors.New("traffic overflow")
 		}
 		hourly[hk] = hourlyDelta{up: cur.up + u, down: cur.down + d}
+	}
+
+	for id, delta := range packDeltas {
+		if _, err := tx.Exec("UPDATE traffic_packs SET used_bytes=used_bytes+? WHERE id=?", delta, id); err != nil {
+			return cross, err
+		}
 	}
 	if len(touchedUsers) > 0 {
 		userStmt, err := tx.Prepare(`UPDATE users SET upload_used=upload_used+?,download_used=download_used+?,traffic_used=traffic_used+? WHERE id=?`)
@@ -235,16 +586,57 @@ func (s *Store) bookTraffic(node int64, stream string, sequence int64, entries [
 			if st.deltaUp == 0 && st.deltaDown == 0 {
 				continue
 			}
-			if _, e = userStmt.Exec(st.deltaUp, st.deltaDown, st.deltaUp+st.deltaDown, st.id); e != nil {
+			if _, e = userStmt.Exec(st.deltaUp, st.deltaDown, st.deltaUp+st.deltaDown, st.user.ID); e != nil {
 				return cross, e
 			}
 		}
 	}
-	// The stream watermark, counters and one exhaustion event commit together.
+	if len(touchedMemberships) > 0 {
+		memStmt, err := tx.Prepare(`UPDATE group_memberships SET upload_used=upload_used+?,download_used=download_used+?,traffic_used=traffic_used+? WHERE id=?`)
+		if err != nil {
+			return cross, err
+		}
+		defer memStmt.Close()
+		for _, ms := range touchedMemberships {
+			if ms.deltaUp == 0 && ms.deltaDown == 0 {
+				continue
+			}
+			if _, e = memStmt.Exec(ms.deltaUp, ms.deltaDown, ms.deltaUp+ms.deltaDown, ms.m.ID); e != nil {
+				return cross, e
+			}
+		}
+	}
+	if len(ledgers) > 0 {
+		ledgerStmt, err := tx.Prepare(`
+			INSERT INTO traffic_ledger(
+				node_id,stream,sequence,entry_index,bucket_kind,user_id,membership_id,group_id,inbound_id,
+				collected_at_ns,multiplier,raw_upload,raw_download,billed_upload,billed_download,switch_reason,reconcile_status,created_at
+			) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+		if err != nil {
+			return cross, err
+		}
+		defer ledgerStmt.Close()
+		nowUTC := now.UTC()
+		for _, l := range ledgers {
+			if _, e = ledgerStmt.Exec(node, stream, sequence, l.entryIndex, l.bucketKind, l.userID,
+				l.membershipID, l.groupID, l.inboundID, l.collectedNs, m,
+				l.rawUp, l.rawDown, l.billedUp, l.billedDown, l.switchReason, l.reconcileStatus, nowUTC); e != nil {
+				return cross, e
+			}
+		}
+	}
 	for _, uid := range cross.UserIDs {
-		st := usersByID[uid]
-		detail := fmt.Sprintf("quota exhausted (%s / %s); proxy access suspended", formatBytesShort(st.used), formatBytesShort(st.limit))
-		if _, err := tx.Exec(`INSERT INTO user_activity_logs(user_id,username,category,action,actor,client_ip,detail,created_at) VALUES(?,?,'system','quota_exhausted','system','',?,?)`, uid, st.username, detail, now.Unix()); err != nil {
+		if err := syncUserEntitlementIntervalsTx(tx, uid, now.UnixNano(), "quota_exhausted"); err != nil {
+			return cross, err
+		}
+	}
+	// The stream watermark, counters and exhaustion events commit together.
+	for _, ev := range exhaustions {
+		detail := fmt.Sprintf("quota exhausted (%s / %s); proxy access suspended", formatBytesShort(ev.used), formatBytesShort(ev.limit))
+		if ev.groupName != "" {
+			detail = fmt.Sprintf("group %s quota exhausted (%s / %s); group access suspended", ev.groupName, formatBytesShort(ev.used), formatBytesShort(ev.limit))
+		}
+		if _, err := tx.Exec(`INSERT INTO user_activity_logs(user_id,username,category,action,actor,client_ip,detail,created_at) VALUES(?,?,'system','quota_exhausted','system','',?,?)`, ev.userID, ev.username, detail, now.Unix()); err != nil {
 			return cross, err
 		}
 	}

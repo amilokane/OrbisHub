@@ -108,6 +108,16 @@ func TestMissedMonthlyResetAfterShortMonth(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Two successive restores must carry the new cycle exactly once, with no hourly chart data.
+	for range 2 {
+		backup, err := s.ExportBackup(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = s.RestoreBackup(t.Context(), backup); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if changed, err := s.ResetMonthlyTraffic(tick); err != nil || !changed {
 		t.Fatal(changed, err)
 	}

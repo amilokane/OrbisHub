@@ -3,7 +3,8 @@
   flex-direction: column;
   min-width: 0;
   padding: 0;
-  border-radius: var(--radius-lg, 12px);
+  border-radius: 10px;
+  overflow: hidden;
 }
 
 .card.sectionCard.isEmbedded {
@@ -16,31 +17,31 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: var(--space-2, 8px) var(--space-3, 12px);
-  padding: var(--space-4, 16px);
+  gap: 8px 10px;
+  padding: 13px 18px;
   min-width: 0;
+  background: var(--surface-header);
 }
 
 .sectionCard.isCompact .sectionCardHead {
-  padding: var(--space-3, 12px) var(--space-4, 16px);
+  padding: 11px 16px;
 }
 
 .sectionCardIcon {
   display: grid;
   flex: none;
-  width: 32px;
-  height: 32px;
+  width: 22px;
+  height: 22px;
   place-items: center;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md, 9px);
-  color: color-mix(in oklch, var(--foreground) 75%, var(--card));
-  background: color-mix(in oklch, var(--muted) 70%, var(--card));
+  border: 0;
+  border-radius: 5px;
+  color: var(--muted-foreground);
+  background: transparent;
 }
 
 .sectionCard.isCompact .sectionCardIcon {
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-sm, 6px);
+  width: 20px;
+  height: 20px;
 }
 
 .sectionCardTitleGroup {
@@ -54,8 +55,8 @@
 .sectionCardTitleGroup h2,
 .sectionCardTitleGroup h2 label {
   margin: 0;
-  font: 620 14.5px / 1.35 var(--font-sans);
-  letter-spacing: -.015em;
+  font: 600 14px / 1.35 var(--font-sans);
+  letter-spacing: -0.015em;
   color: var(--foreground);
 }
 
@@ -67,14 +68,14 @@
   margin: 0;
   font-size: 12px;
   line-height: 1.45;
-  color: var(--muted-foreground);
+  color: var(--text-3);
 }
 
 .sectionCardActions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: var(--space-2, 8px);
+  gap: 8px;
   flex: none;
   margin-inline-start: auto;
 }
@@ -83,14 +84,14 @@
   display: grid;
   flex: 1;
   align-content: start;
-  gap: var(--space-3, 12px);
+  gap: 14px;
   min-width: 0;
-  padding: var(--space-4, 16px);
+  padding: 16px 18px;
   border-top: 1px solid var(--border);
 }
 
 .sectionCard.isCompact .sectionCardBody {
-  padding: var(--space-3, 12px) var(--space-4, 16px) var(--space-4, 16px);
+  padding: 12px 16px 16px;
 }
 
 .sectionCardBody.isFlush {

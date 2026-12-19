@@ -1,11 +1,14 @@
 import {
+  Copy,
   ExternalLink,
+  FileUp,
   MapPin,
   Pencil,
   Radio,
   RotateCcw,
   Terminal,
   Trash2,
+  Wrench,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { Node } from "../../api";
@@ -22,7 +25,10 @@ export type HostAction =
   | "remove"
   | "deploy"
   | "check"
-  | "targets";
+  | "targets"
+  | "maintenance"
+  | "importConfig"
+  | "clone";
 
 export function HostActions({
   node,
@@ -67,6 +73,26 @@ export function HostActions({
       },
     );
   }
+  actions.push(
+    {
+      id: "maintenance",
+      label: t("maintenance.action"),
+      icon: <Wrench size={14} />,
+      onSelect: () => onAction("maintenance", node.id),
+    },
+    {
+      id: "importConfig",
+      label: t("importConfig.action"),
+      icon: <FileUp size={14} />,
+      onSelect: () => onAction("importConfig", node.id),
+    },
+    {
+      id: "clone",
+      label: t("clone.action"),
+      icon: <Copy size={14} />,
+      onSelect: () => onAction("clone", node.id),
+    },
+  );
   return (
     <div
       className={detail ? "detailHeaderActions" : "compactActions hostActions"}

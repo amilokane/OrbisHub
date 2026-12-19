@@ -152,10 +152,7 @@ func (s *Server) user(w http.ResponseWriter, r *http.Request) {
 		result(w, u, e)
 		return
 	case strings.HasSuffix(r.URL.Path, "/reset-traffic"):
-		e = s.store.ResetUserTraffic(u.ID)
-		if e == nil {
-			u, e = s.store.GetUser(u.ID)
-		}
+		u, e = resetAccountTraffic(s.store, u)
 		if e == nil {
 			s.recordUserActivity(r, u.ID, u.Username, "admin", "reset_traffic", fmt.Sprintf("manual traffic reset (prev %s)", notify.FormatBytes(old.TrafficUsed)))
 		}
@@ -190,6 +187,14 @@ func (s *Server) user(w http.ResponseWriter, r *http.Request) {
 		} else if req.PolicyGroupID != nil && *req.PolicyGroupID > 0 {
 			if _, err := s.store.GetPolicyGroup(*req.PolicyGroupID); err != nil {
 				fail(w, http.StatusBadRequest, "policy group not found")
+				return
+			}
+		}
+		// Guard against ambiguous legacy single-group / quota / expiry mutations on multi-group users.
+		if u.ID != 0 {
+			ambiguousField := req.ClearGroup || req.PolicyGroupID != nil || req.ExpireAt != nil || req.TrafficLimit != nil || req.ResetDay != nil || req.Policy != nil
+			if ambiguousField && old.PersonalAccessDisabled && ambiguousAccountTarget(old) && (req.PersonalAccessDisabled == nil || *req.PersonalAccessDisabled) {
+				mapMembershipError(w, db.ErrMultiGroupAmbiguous)
 				return
 			}
 		}
@@ -228,13 +233,18 @@ func (s *Server) user(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if e != nil {
+		if mapMembershipError(w, e) {
+			return
+		}
 		result(w, nil, e)
 		return
 	}
 	now := time.Now().Unix()
 	identityChanged := old.Username != u.Username || old.UUID != u.UUID || old.Password != u.Password
-	if old.ID == 0 || identityChanged || old.Status(now) != u.Status(now) || !reflect.DeepEqual(old.Policy, u.Policy) {
-		kick := u.Status(now) != "active" || identityChanged
+	oldStatus := model.UserEffectiveStatus(old, old.Memberships, now)
+	newStatus := model.UserEffectiveStatus(u, u.Memberships, now)
+	if old.ID == 0 || identityChanged || oldStatus != newStatus || old.Status(now) != u.Status(now) || !reflect.DeepEqual(old.Policy, u.Policy) || !reflect.DeepEqual(old.Memberships, u.Memberships) || old.PersonalAccessDisabled != u.PersonalAccessDisabled {
+		kick := newStatus != model.MembershipStatusActive || identityChanged
 		s.goBackground(func() { s.syncUser(old, u, kick, epoch) })
 	}
 	reply(w, code, u)
@@ -317,7 +327,30 @@ func (req *batchUsersRequest) validate() error {
 	return nil
 }
 
+func ambiguousAccountTarget(u model.User) bool {
+	return len(u.Memberships) > 1 || len(u.Memberships) == 1 && !u.PersonalAccessDisabled && u.Memberships[0].QuotaSource == model.QuotaSourceMembership
+}
+func resetAccountTraffic(store *db.Store, u model.User) (model.User, error) {
+	if ambiguousAccountTarget(u) {
+		return u, db.ErrMultiGroupAmbiguous
+	}
+	if u.PersonalAccessDisabled && len(u.Memberships) == 1 {
+		m := u.Memberships[0]
+		if _, err := store.UpdateGroupMembership(m.ID, db.MembershipPatch{ResetTraffic: true, ExpectedRevision: &m.Revision}, model.UserActivityLog{}); err != nil {
+			return u, err
+		}
+	} else if err := store.ResetUserTraffic(u.ID); err != nil {
+		return u, err
+	}
+	return store.GetUser(u.ID)
+}
 func (req batchUsersRequest) skipReason(u model.User) string {
+	if ambiguousAccountTarget(u) {
+		switch req.Action {
+		case "renew", "add_traffic", "reset_traffic", "policy":
+			return "multiple_groups"
+		}
+	}
 	if req.Action == "renew" && u.ExpireAt == 0 {
 		return "permanent"
 	}
@@ -382,9 +415,10 @@ func (s *Server) batchUsers(w http.ResponseWriter, r *http.Request) {
 				uname = old.Username
 			}
 			s.recordUserActivity(r, old.ID, uname, "admin", act, det)
-			status := next.Status(now)
-			if req.Action == "delete" || old.Status(now) != status || !reflect.DeepEqual(old.Policy, next.Policy) {
-				changes = append(changes, userSyncChange{old: old, next: next, kick: req.Action == "delete" || status != "active"})
+			oldStatus := model.UserEffectiveStatus(old, old.Memberships, now)
+			status := model.UserEffectiveStatus(next, next.Memberships, now)
+			if req.Action == "delete" || oldStatus != status || old.Status(now) != next.Status(now) || !reflect.DeepEqual(old.Policy, next.Policy) || !reflect.DeepEqual(old.Memberships, next.Memberships) {
+				changes = append(changes, userSyncChange{old: old, next: next, kick: req.Action == "delete" || status != model.MembershipStatusActive})
 			}
 		}
 		s.gate.Unlock()
@@ -425,11 +459,7 @@ func (req batchUsersRequest) apply(store *db.Store, old model.User, now int64) (
 		}
 		patch.ExpireAt = &expireAt
 	case "reset_traffic":
-		if err := store.ResetUserTraffic(old.ID); err != nil {
-			return model.User{}, err
-		}
-		old.UploadUsed, old.DownloadUsed, old.TrafficUsed = 0, 0, 0
-		return old, nil
+		return resetAccountTraffic(store, old)
 	case "add_traffic":
 		if old.TrafficLimit > math.MaxInt64-req.DeltaBytes {
 			return model.User{}, errors.New("traffic limit exceeds the supported range")
@@ -444,8 +474,7 @@ func (req batchUsersRequest) apply(store *db.Store, old model.User, now int64) (
 	if err := store.WriteUserPatch(old.ID, patch); err != nil {
 		return model.User{}, err
 	}
-	patch.Apply(&old)
-	return old, nil
+	return store.GetUser(old.ID)
 }
 
 type userSyncChange struct {
@@ -457,21 +486,37 @@ func (s *Server) syncUser(old, next model.User, kick bool, epoch uint64) {
 	s.syncUsersBatch([]userSyncChange{{old: old, next: next, kick: kick}}, epoch)
 }
 
-func (c userSyncChange) collectTargets(n model.Node, inbounds []model.Inbound, targets map[db.NodeKernelRef]p.KickUserPayload) {
-	seen := map[string]bool{}
+func (c userSyncChange) collectTargets(n model.Node, inbounds []model.Inbound, now int64, targets map[db.NodeKernelRef]p.KickUserPayload) {
+	identityChanged := c.old.ID != 0 && c.next.ID != 0 &&
+		(c.old.Username != c.next.Username || c.old.UUID != c.next.UUID || c.old.Password != c.next.Password)
+	needsSync := map[string]bool{}
+	needsKick := map[string]bool{}
+	retained := map[string]bool{}
 	for _, in := range inbounds {
-		if !in.Enabled || seen[in.KernelType] {
+		if !in.Enabled {
 			continue
 		}
-		before := c.old.ID != 0 && model.PolicyAllows(c.old.Policy, n, in)
-		after := c.next.ID != 0 && model.PolicyAllows(c.next.Policy, n, in)
+		before := c.old.ID != 0 && model.UserAllowsInbound(c.old, c.old.Memberships, n, in, now)
+		after := c.next.ID != 0 && model.UserAllowsInbound(c.next, c.next.Memberships, n, in, now)
+		if after {
+			retained[in.KernelType] = true
+		}
 		if !before && !after {
 			continue
 		}
-		seen[in.KernelType] = true
-		ref := db.NodeKernelRef{NodeID: n.ID, KernelType: in.KernelType}
+		// Skip untouched node+kernel pairs when authorization and credentials did not change.
+		if before == after && !identityChanged {
+			continue
+		}
+		needsSync[in.KernelType] = true
+		if ((before && !after) || (identityChanged && before) || (c.kick && !after)) && c.old.ID != 0 && in.KernelType == "singbox" {
+			needsKick[in.KernelType] = true
+		}
+	}
+	for kind := range needsSync {
+		ref := db.NodeKernelRef{NodeID: n.ID, KernelType: kind}
 		payload := targets[ref]
-		if (c.kick || (before && !after)) && c.old.ID != 0 && in.KernelType == "singbox" {
+		if needsKick[kind] && (!retained[kind] || identityChanged) {
 			payload.UserIDs = append(payload.UserIDs, c.old.ID)
 			payload.Identifiers = append(payload.Identifiers, c.old.Username)
 		}
@@ -494,11 +539,12 @@ func (s *Server) syncUsersBatch(changes []userSyncChange, epoch uint64) {
 			inboundsByNode[in.NodeID] = append(inboundsByNode[in.NodeID], in)
 		}
 	}
+	now := time.Now().Unix()
 	targets := map[db.NodeKernelRef]p.KickUserPayload{}
 	for _, n := range ns {
 		ins := inboundsByNode[n.ID]
 		for _, change := range changes {
-			change.collectTargets(n, ins, targets)
+			change.collectTargets(n, ins, now, targets)
 		}
 	}
 	s.syncTargets(targets, epoch)

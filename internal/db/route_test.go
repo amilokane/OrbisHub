@@ -106,6 +106,7 @@ func TestRouteBackupCompatibility(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(got, route) {
 		t.Fatalf("restored route = %+v, err = %v", got, err)
 	}
+	b.FormatRevision = 0
 	b.SchemaVersion = 6
 	if err := s.RestoreBackup(ctx, b); err != nil {
 		t.Fatalf("restore v6 backup: %v", err)
@@ -114,6 +115,7 @@ func TestRouteBackupCompatibility(t *testing.T) {
 	if err := s.RestoreBackup(ctx, b); !errors.Is(err, ErrInvalidBackup) {
 		t.Fatalf("malformed route: %v", err)
 	}
+	b.FormatRevision = 0
 	b.SchemaVersion = 5
 	b.Data.NodeRoutes = nil
 	delete(b.Counts, "node_routes")

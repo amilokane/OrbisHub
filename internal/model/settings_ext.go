@@ -127,15 +127,22 @@ type RelayExitRef struct {
 }
 
 type PolicyGroup struct {
-	ID           int64        `json:"id"`
-	Name         string       `json:"name"`
-	Description  string       `json:"description"`
-	Policy       AccessPolicy `json:"policy"`
-	TrafficLimit int64        `json:"traffic_limit"`
-	ResetDay     int          `json:"reset_day"`
-	UserCount    int          `json:"user_count"`
-	CreatedAt    time.Time    `json:"created_at"`
-	UpdatedAt    time.Time    `json:"updated_at"`
+	ID            int64        `json:"id"`
+	Name          string       `json:"name"`
+	Description   string       `json:"description"`
+	Color         string       `json:"color,omitempty"`
+	Policy        AccessPolicy `json:"policy"`
+	TrafficLimit  int64        `json:"traffic_limit"`
+	ResetDay      int          `json:"reset_day"`
+	MaxMembers    int          `json:"max_members"`
+	GraceDays     int          `json:"grace_days"`
+	QuotaMode     string       `json:"quota_mode"`
+	Archived      bool         `json:"archived"`
+	Revision      int64        `json:"revision"`
+	UserCount     int          `json:"user_count"`
+	OccupiedSeats int          `json:"occupied_seats"`
+	CreatedAt     time.Time    `json:"created_at"`
+	UpdatedAt     time.Time    `json:"updated_at"`
 }
 
 type OnlineIPEntry struct {

@@ -60,6 +60,7 @@ func TestRestoreRejectsInvalidExternalCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	legacy.FormatRevision = 0
 	legacy.SchemaVersion = 5
 	legacy.Data.Sequences, legacy.Data.NodeRoutes = nil, nil
 	delete(legacy.Counts, "node_routes")

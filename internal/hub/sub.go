@@ -99,10 +99,14 @@ func (s *Server) publicSubscription(w http.ResponseWriter, r *http.Request) {
 		result(w, nil, e)
 		return
 	}
+	if !settings.FeaturePortal {
+		fail(w, http.StatusForbidden, "rider portal is disabled")
+		return
+	}
 	s.subscription(w, r, chi.URLParam(r, "token"), settings, true)
 }
 func (s *Server) endpoints(u model.User, now time.Time) ([]sub.Endpoint, error) {
-	if u.Status(now.Unix()) != "active" {
+	if model.UserEffectiveStatus(u, u.Memberships, now.Unix()) != model.MembershipStatusActive {
 		return []sub.Endpoint{}, nil
 	}
 	ns, e := s.store.SubscriptionNodes()
@@ -113,7 +117,7 @@ func (s *Server) endpoints(u model.User, now time.Time) ([]sub.Endpoint, error) 
 	if e != nil {
 		return nil, e
 	}
-	exts, e := s.store.SubscriptionExternalNodes(u.Policy)
+	exts, e := s.store.SubscriptionExternalNodesForUser(u, now.Unix())
 	if e != nil {
 		return nil, e
 	}
@@ -234,7 +238,8 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request, token stri
 		return
 	}
 	now := time.Now()
-	status := u.Status(now.Unix())
+	nowUnix := now.Unix()
+	status := model.UserEffectiveStatus(u, u.Memberships, nowUnix)
 	if !portal && status == "disabled" {
 		fail(w, 403, "subscription disabled")
 		return
@@ -306,22 +311,63 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request, token stri
 			out = append(out, item)
 		}
 		dailyTraffic := s.userDailyTraffic7d(u.ID, now)
+		infoUp, infoDown, infoTotal, infoExpire := model.UserSubscriptionUserinfo(u, u.Memberships, nowUnix)
+		portalMemberships := make([]map[string]any, 0, len(u.Memberships))
+		for _, m := range u.Memberships {
+			if m.Status == model.MembershipStatusLeft {
+				continue
+			}
+			unlimited, limit, used, up, down := m.EffectiveQuota(u)
+			portalMemberships = append(portalMemberships, map[string]any{
+				"id":              m.ID,
+				"group_id":        m.GroupID,
+				"group_name":      m.GroupName,
+				"group_color":     m.GroupColor,
+				"status":          model.MembershipEffectiveStatus(u, m, nowUnix),
+				"quota_unlimited": unlimited,
+				"traffic_limit":   limit,
+				"traffic_used":    used,
+				"upload_used":     up,
+				"download_used":   down,
+				"reset_day":       m.ResetDay,
+				"expire_at":       m.ExpireAt,
+				"grace_until":     m.GraceUntil,
+			})
+		}
+		tgBindEnabled := settings.FeatureTGRiderBind
+		tgBotReady := settings.Telegram.Enabled && strings.TrimSpace(settings.Telegram.BotToken) != ""
+		var tgBinding map[string]any
+		if b, bErr := s.store.GetRiderBinding(u.ID, "telegram"); bErr == nil {
+			tgBinding = map[string]any{
+				"external_handle":    b.ExternalHandle,
+				"notify_expiry":      b.NotifyExpiry,
+				"notify_quota":       b.NotifyQuota,
+				"notify_maintenance": b.NotifyMaintenance,
+				"created_at":         b.CreatedAt,
+			}
+		}
 		reply(w, 200, map[string]any{
-			"username":          u.Username,
-			"status":            status,
-			"upload_used":       u.UploadUsed,
-			"download_used":     u.DownloadUsed,
-			"traffic_used":      u.TrafficUsed,
-			"traffic_limit":     u.TrafficLimit,
-			"reset_day":         u.ResetDay,
-			"expire_at":         u.ExpireAt,
-			"suspended_until":   u.SuspendedUntil,
-			"announcement":      settings.PortalAnnouncement,
-			"allow_token_reset": settings.PortalAllowTokenReset,
-			"daily_traffic":     dailyTraffic,
-			"sub_url":           auto,
-			"urls":              urls,
-			"endpoints":         out,
+			"username":                u.Username,
+			"status":                  status,
+			"upload_used":             infoUp,
+			"download_used":           infoDown,
+			"traffic_used":            infoUp + infoDown,
+			"traffic_limit":           infoTotal,
+			"reset_day":               u.ResetDay,
+			"expire_at":               infoExpire,
+			"next_expire_at":          u.NextExpireAt,
+			"suspended_until":         u.SuspendedUntil,
+			"personal_access_enabled": u.HasPersonalAccess(),
+			"memberships":             portalMemberships,
+			"announcement":            settings.PortalAnnouncement,
+			"allow_token_reset":       settings.PortalAllowTokenReset,
+			"tg_bind_enabled":         tgBindEnabled,
+			"tg_bot_ready":            tgBotReady,
+			"tg_binding":              tgBinding,
+			"daily_traffic":           dailyTraffic,
+			"sub_url":                 auto,
+			"urls":                    urls,
+			"endpoints":               out,
 		})
 		return
 	}
@@ -336,7 +382,7 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request, token stri
 		result(w, nil, e)
 		return
 	}
-	b, count, e := sub.RenderWithOptions(f, eps, tmpl, sub.RenderOptions{
+	b, count, e := renderSubscriptionTemplate(f, eps, tmpl, sub.RenderOptions{
 		AutoRegionGroups: settings.SubAutoRegionGroups,
 	})
 	if e != nil {
@@ -358,47 +404,69 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request, token stri
 	}
 	h := w.Header()
 	h.Set("Content-Type", typ)
-	h.Set("Subscription-Userinfo", fmt.Sprintf("upload=%d; download=%d; total=%d; expire=%d", u.UploadUsed, u.DownloadUsed, u.TrafficLimit, u.ExpireAt))
+	infoUp, infoDown, infoTotal, infoExpire := model.UserSubscriptionUserinfo(u, u.Memberships, nowUnix)
+	h.Set("Subscription-Userinfo", fmt.Sprintf("upload=%d; download=%d; total=%d; expire=%d", infoUp, infoDown, infoTotal, infoExpire))
 	h.Set("Profile-Update-Interval", "24")
 	h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": unsafeFilename.ReplaceAllString(u.Username, "_") + suffix}))
 	w.Write(b)
 }
 
-func (s *Server) resolveSubscriptionTemplate(format string, u model.User, requested string) (string, error) {
+func renderSubscriptionTemplate(f string, eps []sub.Endpoint, t model.SubTemplate, opts sub.RenderOptions) ([]byte, int, error) {
+	if t.RulesJSON == "" {
+		return sub.RenderWithOptions(f, eps, t.Content, opts)
+	}
+	rules, err := sub.ParseVisualRules(t.RulesJSON)
+	if err != nil {
+		return nil, 0, err
+	}
+	data, names, _, _, err := sub.RenderWithVisualRules(f, eps, t.Content, rules, opts)
+	return data, len(names), err
+}
+func (s *Server) resolveSubscriptionTemplate(format string, u model.User, requested string) (model.SubTemplate, error) {
 	switch format {
 	case "mihomo", "singbox", "egern", "surge", "loon":
 	default:
-		return "", nil
+		return model.SubTemplate{}, nil
 	}
 	if requested != "" {
 		if id, err := strconv.ParseInt(requested, 10, 64); err == nil && id > 0 {
 			if t, err := s.store.GetTemplate(id); err == nil && t.Format == format {
-				return t.Content, nil
+				return t, nil
 			}
 		}
 		if list, err := s.store.ListTemplates(); err == nil {
 			for _, t := range list {
 				if t.Format == format && strings.EqualFold(t.Name, requested) {
-					return t.Content, nil
+					return t, nil
 				}
 			}
 		}
 	}
-	if len(u.Policy.TemplateIDs) > 0 {
+	if (u.HasPersonalAccess() || len(u.Memberships) == 0) && len(u.Policy.TemplateIDs) > 0 {
 		if tid := u.Policy.TemplateIDs[format]; tid > 0 {
 			if t, err := s.store.GetTemplate(tid); err == nil && t.Format == format {
-				return t.Content, nil
+				return t, nil
+			}
+		}
+	}
+	for _, src := range model.UserEntitlementSources(u, u.Memberships, time.Now().Unix()) {
+		if !src.Usable || src.Kind != "group" || len(src.Policy.TemplateIDs) == 0 {
+			continue
+		}
+		if tid := src.Policy.TemplateIDs[format]; tid > 0 {
+			if t, err := s.store.GetTemplate(tid); err == nil && t.Format == format {
+				return t, nil
 			}
 		}
 	}
 	t, err := s.store.DefaultTemplate(format)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return "", nil
+			return model.SubTemplate{}, nil
 		}
-		return "", err
+		return model.SubTemplate{}, err
 	}
-	return t.Content, nil
+	return t, nil
 }
 
 type portalDailyTraffic struct {
@@ -438,11 +506,18 @@ func (s *Server) userDailyTraffic7d(userID int64, now time.Time) []portalDailyTr
 }
 
 func (s *Server) publicResetSubToken(w http.ResponseWriter, r *http.Request) {
+	epoch := s.restoreEpoch.Load()
 	if s.subLimiter != nil {
 		if ok, retry := s.subLimiter.allow(s.subscriptionClientIP(r), time.Now()); !ok {
 			writeRateLimited(w, retry)
 			return
 		}
+	}
+	s.gate.Lock()
+	defer s.gate.Unlock()
+	if epoch != s.restoreEpoch.Load() {
+		fail(w, http.StatusConflict, "database restored during portal request")
+		return
 	}
 	settings, err := s.cachedSettings()
 	if err != nil {
@@ -458,25 +533,20 @@ func (s *Server) publicResetSubToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := chi.URLParam(r, "token")
-	s.gate.Lock()
 	u, err := s.store.UserByToken(token)
 	if err != nil {
-		s.gate.Unlock()
 		result(w, nil, err)
 		return
 	}
 	if !u.Enabled {
-		s.gate.Unlock()
 		fail(w, http.StatusForbidden, "account disabled")
 		return
 	}
 	if err := s.store.ResetUserToken(u.ID); err != nil {
-		s.gate.Unlock()
 		result(w, nil, err)
 		return
 	}
 	updated, err := s.store.GetUser(u.ID)
-	s.gate.Unlock()
 	if err != nil {
 		result(w, nil, err)
 		return
@@ -486,4 +556,150 @@ func (s *Server) publicResetSubToken(w http.ResponseWriter, r *http.Request) {
 		"sub_token":  updated.SubToken,
 		"portal_url": base + "/" + settings.SubPath + "/" + updated.SubToken,
 	})
+}
+
+func (s *Server) publicCreateTGBindCode(w http.ResponseWriter, r *http.Request) {
+	epoch := s.restoreEpoch.Load()
+	if s.subLimiter != nil {
+		if ok, retry := s.subLimiter.allow(s.subscriptionClientIP(r), time.Now()); !ok {
+			writeRateLimited(w, retry)
+			return
+		}
+	}
+	settings, err := s.cachedSettings()
+	if err != nil {
+		result(w, nil, err)
+		return
+	}
+	if !settings.FeaturePortal || !settings.FeatureTGRiderBind || !settings.Telegram.Enabled || strings.TrimSpace(settings.Telegram.BotToken) == "" {
+		fail(w, http.StatusForbidden, "telegram rider binding is disabled")
+		return
+	}
+	u, err := s.store.UserByToken(chi.URLParam(r, "token"))
+	if err != nil {
+		result(w, nil, err)
+		return
+	}
+	if !u.Enabled {
+		fail(w, http.StatusForbidden, "account disabled")
+		return
+	}
+	s.gate.Lock()
+	if epoch != s.restoreEpoch.Load() {
+		s.gate.Unlock()
+		fail(w, http.StatusConflict, "database restored during portal request")
+		return
+	}
+	pc, err := s.store.IssueRiderPairingCode(u.ID, 10*time.Minute)
+	s.gate.Unlock()
+	if err != nil {
+		result(w, nil, err)
+		return
+	}
+	botUsername := s.cachedTelegramBotUsername(r.Context(), settings.Telegram)
+	deepLink := ""
+	if botUsername != "" {
+		deepLink = fmt.Sprintf("https://t.me/%s?start=bind_%s", botUsername, pc.Code)
+	}
+	reply(w, http.StatusOK, map[string]any{
+		"code":         pc.Code,
+		"expires_at":   pc.ExpiresAt,
+		"bot_username": botUsername,
+		"deep_link":    deepLink,
+	})
+}
+
+func (s *Server) publicUpdateTGBinding(w http.ResponseWriter, r *http.Request) {
+	epoch := s.restoreEpoch.Load()
+	if s.subLimiter != nil {
+		if ok, retry := s.subLimiter.allow(s.subscriptionClientIP(r), time.Now()); !ok {
+			writeRateLimited(w, retry)
+			return
+		}
+	}
+	var in struct {
+		NotifyExpiry      *bool `json:"notify_expiry"`
+		NotifyQuota       *bool `json:"notify_quota"`
+		NotifyMaintenance *bool `json:"notify_maintenance"`
+	}
+	if !body(w, r, &in) {
+		return
+	}
+	s.gate.Lock()
+	defer s.gate.Unlock()
+	if epoch != s.restoreEpoch.Load() {
+		fail(w, http.StatusConflict, "database restored during portal request")
+		return
+	}
+	settings, err := s.cachedSettings()
+	if err != nil {
+		result(w, nil, err)
+		return
+	}
+	if !settings.FeaturePortal || !settings.FeatureTGRiderBind {
+		fail(w, http.StatusForbidden, "telegram rider binding is disabled")
+		return
+	}
+	u, err := s.store.UserByToken(chi.URLParam(r, "token"))
+	if err != nil {
+		result(w, nil, err)
+		return
+	}
+	existing, err := s.store.GetRiderBinding(u.ID, "telegram")
+	if err != nil {
+		fail(w, http.StatusNotFound, "telegram not bound")
+		return
+	}
+	if in.NotifyExpiry != nil {
+		existing.NotifyExpiry = *in.NotifyExpiry
+	}
+	if in.NotifyQuota != nil {
+		existing.NotifyQuota = *in.NotifyQuota
+	}
+	if in.NotifyMaintenance != nil {
+		existing.NotifyMaintenance = *in.NotifyMaintenance
+	}
+	saved, err := s.store.UpsertRiderBinding(existing)
+	if err != nil {
+		result(w, nil, err)
+		return
+	}
+	reply(w, http.StatusOK, map[string]any{
+		"external_handle":    saved.ExternalHandle,
+		"notify_expiry":      saved.NotifyExpiry,
+		"notify_quota":       saved.NotifyQuota,
+		"notify_maintenance": saved.NotifyMaintenance,
+		"created_at":         saved.CreatedAt,
+	})
+}
+
+func (s *Server) publicDeleteTGBinding(w http.ResponseWriter, r *http.Request) {
+	epoch := s.restoreEpoch.Load()
+	if s.subLimiter != nil {
+		if ok, retry := s.subLimiter.allow(s.subscriptionClientIP(r), time.Now()); !ok {
+			writeRateLimited(w, retry)
+			return
+		}
+	}
+	s.gate.Lock()
+	defer s.gate.Unlock()
+	if epoch != s.restoreEpoch.Load() {
+		fail(w, http.StatusConflict, "database restored during portal request")
+		return
+	}
+	settings, err := s.cachedSettings()
+	if err != nil {
+		result(w, nil, err)
+		return
+	}
+	if !settings.FeaturePortal {
+		fail(w, http.StatusForbidden, "rider portal is disabled")
+		return
+	}
+	u, err := s.store.UserByToken(chi.URLParam(r, "token"))
+	if err != nil {
+		result(w, nil, err)
+		return
+	}
+	result(w, ok, s.store.DeleteRiderBinding(u.ID, "telegram"))
 }

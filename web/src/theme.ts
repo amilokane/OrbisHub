@@ -4,8 +4,13 @@ const media = matchMedia("(prefers-color-scheme: dark)");
 const defaults = new Map<symbol, string>();
 
 function isDarkTheme(defaultTheme?: string) {
-  const theme = localStorage.getItem("theme") ?? defaultTheme;
-  return theme === "dark" || (theme !== "light" && media.matches);
+  const saved = localStorage.getItem("theme");
+  if (saved === "light") return false;
+  if (saved === "dark") return true;
+  if (defaultTheme === "light") return false;
+  if (defaultTheme === "dark") return true;
+  // Default to dark theme unless the user explicitly switches to light.
+  return true;
 }
 
 function applyTheme(defaultTheme?: string) {

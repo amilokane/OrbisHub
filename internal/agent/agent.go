@@ -77,11 +77,34 @@ func (c *Client) Run(ctx context.Context) (runErr error) {
 			}
 		}()
 	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	pending := c.Config.EnrollCode != ""
+	register := pending || c.Config.NodeToken == ""
+	if id, ok := loadPersistedIdentity(c.Config.DataDir); pending && ok && id.EnrollCodeHash == hashCode(strings.TrimSpace(c.Config.EnrollCode)) && id.HubURL == c.Config.HubURL {
+		c.Config.NodeToken = id.NodeToken
+		register = false
+	}
 	start := time.Now()
 	delay := time.Second
+	uncertain := pending && !register
 	for ctx.Err() == nil {
+		if register {
+			token, err := c.ResolveEnrollment(ctx, nil)
+			if ctx.Err() != nil {
+				return nil
+			}
+			if token == "" {
+				return err
+			}
+			uncertain = err != nil
+			c.Config.NodeToken = token
+			register = false
+		}
 		conn, resp, e := websocket.DefaultDialer.DialContext(ctx, u.String(), http.Header{"Authorization": []string{"Bearer " + c.Config.NodeToken}})
 		if e == nil {
+			pending = false
 			log.Printf("agent connected to %s", u.Redacted())
 			connected := time.Now()
 			c.accessReceipts = resp != nil && resp.Header.Get(p.AccessLogReceiptHeader) == "1"
@@ -94,6 +117,12 @@ func (c *Client) Run(ctx context.Context) (runErr error) {
 			if resp != nil {
 				status = resp.StatusCode
 				resp.Body.Close()
+			}
+			if pending && (status == http.StatusUnauthorized || status == http.StatusForbidden) {
+				if !uncertain {
+					return errors.New("enrollment candidate expired, revoked or already used")
+				}
+				register = true
 			}
 			if ctx.Err() == nil {
 				if status != 0 {

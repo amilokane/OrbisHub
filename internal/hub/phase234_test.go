@@ -437,7 +437,12 @@ func TestLegacyBackupAndPolicyGroupRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	legacy.Format = "nodahub-backup"
+	legacy.FormatRevision = 0
 	legacy.SchemaVersion = 5
+	legacy.Data.GroupMemberships = nil
+	legacy.Data.EntitlementIntervals = nil
+	delete(legacy.Counts, "group_memberships")
+	delete(legacy.Counts, "entitlement_intervals")
 	legacy.Data.NodeRoutes, legacy.Data.PolicyGroups = nil, nil
 	delete(legacy.Counts, "node_routes")
 	delete(legacy.Counts, "policy_groups")

@@ -135,7 +135,8 @@ func (e Endpoint) WithRelay(name string) Endpoint {
 
 func ExportAll(u model.User, ns []model.Node, ins []model.Inbound, exts []model.ExternalNode, relays []model.Relay, now time.Time) ([]Endpoint, error) {
 	out := []Endpoint{}
-	if u.Status(now.Unix()) != "active" {
+	nowUnix := now.Unix()
+	if model.UserEffectiveStatus(u, u.Memberships, nowUnix) != model.MembershipStatusActive {
 		return out, nil
 	}
 	nodes := map[int64]model.Node{}
@@ -161,7 +162,7 @@ func ExportAll(u model.User, ns []model.Node, ins []model.Inbound, exts []model.
 	external := make(map[int64]Endpoint)
 	for _, i := range ins {
 		n, ok := nodes[i.NodeID]
-		if !ok || !i.Enabled || !model.PolicyAllows(u.Policy, n, i) {
+		if !ok || !i.Enabled || !model.UserAllowsInbound(u, u.Memberships, n, i, nowUnix) {
 			continue
 		}
 		a, ok := kernel.Default.Get(i.KernelType)
@@ -187,7 +188,7 @@ func ExportAll(u model.User, ns []model.Node, ins []model.Inbound, exts []model.
 		}
 	}
 	for _, n := range exts {
-		if !model.PolicyAllowsExternal(u.Policy, n) {
+		if !model.UserAllowsExternal(u, u.Memberships, n, nowUnix) {
 			continue
 		}
 		ep, err := ExternalNodeToEndpoint(n)
@@ -199,7 +200,7 @@ func ExportAll(u model.User, ns []model.Node, ins []model.Inbound, exts []model.
 	}
 	for _, r := range relays {
 		entry, ok := managed[r.EntryInboundID]
-		if !ok || !r.Enabled {
+		if !ok || !r.Enabled || !model.UserAllowsRelay(u, u.Memberships, r, nowUnix) {
 			continue
 		}
 		if r.Mode == "port_forward" {

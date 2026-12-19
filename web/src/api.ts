@@ -435,12 +435,146 @@ export interface PolicyGroup {
   id: number;
   name: string;
   description: string;
+  color?: string;
   traffic_limit: number;
   reset_day: number;
+  max_members?: number;
+  grace_days?: number;
+  quota_mode?: string;
+  archived?: boolean;
+  revision?: number;
   policy: AccessPolicy;
   user_count?: number;
+  occupied_seats?: number;
   created_at: string;
   updated_at: string;
+}
+export interface GroupMembership {
+  id: number;
+  user_id: number;
+  username?: string;
+  group_id: number;
+  group_name?: string;
+  group_color?: string;
+  source: "legacy_compat" | "group" | "invite" | string;
+  status: string;
+  effective_status?: string;
+  occupies_seat: boolean;
+  hold_seat: boolean;
+  priority: number;
+  started_at: number;
+  expire_at: number;
+  grace_until: number;
+  traffic_mode: string;
+  quota_source: "legacy_user" | "membership" | string;
+  quota_unlimited: boolean;
+  traffic_limit: number;
+  traffic_used: number;
+  upload_used: number;
+  download_used: number;
+  reset_day: number;
+  last_reset_at?: string | null;
+  policy: AccessPolicy;
+  policy_customized: boolean;
+  quota_customized: boolean;
+  note?: string;
+  revision: number;
+  left_at?: number;
+  created_at: string;
+  updated_at: string;
+}
+export interface EntitlementSource {
+  membership_id: number;
+  group_id: number;
+  group_name?: string;
+  kind: "personal" | "group" | string;
+  source: string;
+  status: string;
+  usable: boolean;
+  priority: number;
+  expire_at: number;
+  grace_until: number;
+  quota_source: string;
+  quota_unlimited: boolean;
+  traffic_limit: number;
+  traffic_used: number;
+  upload_used: number;
+  download_used: number;
+  reset_day: number;
+  policy: AccessPolicy;
+}
+export interface ResourcePreviewItem {
+  type: "inbound" | "external" | "relay" | string;
+  id: number;
+  node_id?: number;
+  node_name?: string;
+  name: string;
+  protocol?: string;
+  sources?: string[];
+  attribution_source?: string;
+}
+export interface DuplicateRoutePreview {
+  inbound_id: number;
+  node_id: number;
+  node_name: string;
+  inbound_name: string;
+  protocol: string;
+  matched_sources: string[];
+  attribution_source: string;
+}
+export interface MembershipChangePreview {
+  user_id: number;
+  username: string;
+  group_id?: number;
+  group_name?: string;
+  already_member?: boolean;
+  has_personal_access: boolean;
+  personal_access_action?: string;
+  max_members: number;
+  occupied_seats: number;
+  remaining_seats: number;
+  group_full: boolean;
+  current_revision?: number;
+  sources: EntitlementSource[];
+  before_count: number;
+  after_count: number;
+  added_resources: ResourcePreviewItem[];
+  removed_resources: ResourcePreviewItem[];
+  effective_resources: ResourcePreviewItem[];
+  duplicate_routes: DuplicateRoutePreview[];
+  affected_node_ids: number[];
+}
+export interface GroupApplyPreview {
+  group_id: number;
+  group_name: string;
+  scope: "all" | "inherited" | string;
+  include_quota: boolean;
+  total_members: number;
+  affected_members: number;
+  skipped_overrides: number;
+  member_diffs: {
+    membership_id: number;
+    user_id: number;
+    username: string;
+    policy_customized: boolean;
+    quota_customized: boolean;
+    will_update_policy: boolean;
+    will_update_quota: boolean;
+    before_count: number;
+    after_count: number;
+  }[];
+  sample_managed_count: number;
+  sample_external_count: number;
+  sample_relay_count: number;
+}
+export interface PolicyGroupAccessPreview {
+  group_id: number;
+  group_name: string;
+  managed_count: number;
+  external_count: number;
+  relay_count: number;
+  total_count: number;
+  resources: ResourcePreviewItem[];
 }
 export interface OnlineIPEntry {
   key: string;
@@ -485,6 +619,8 @@ export interface Node {
   routing?: NodeRouting | null;
   ddns?: NodeDDNSConfig | null;
   unlock_probe?: NodeUnlockProbe | null;
+  maintenance?: MaintenanceWindow | null;
+  active_task?: NodeTaskSummary | null;
   id: number;
   name: string;
   host: string;
@@ -542,6 +678,9 @@ export interface Dashboard {
   relays_broken?: number;
   users_total: number;
   users_active: number;
+  active_riders?: number;
+  occupied_seats?: number;
+  groups_total?: number;
   users_expiring: number;
   users_expiring_14d?: number;
   users_exhausted?: number;
@@ -561,6 +700,233 @@ export interface Dashboard {
   top_users: User[];
   alert_users?: DashboardAlertUser[];
   alert_certs?: DashboardAlertCert[];
+}
+export interface AgentEnrollment {
+  id: number;
+  node_id: number;
+  deploy_method: string;
+  status: string;
+  expires_at: number;
+  copied_at?: number;
+  consumed_at?: number;
+  verified_at?: number;
+  session_id?: string;
+  agent_version?: string;
+  last_error?: string;
+  created_at: string;
+  enroll_code?: string;
+  install?: Install;
+}
+export interface DeploymentStep {
+  key: string;
+  status: "pending" | "active" | "done" | "error" | string;
+  at?: number;
+  detail?: string;
+}
+export interface DeploymentStatus {
+  node_id: number;
+  online: boolean;
+  session_id?: string;
+  connected_at?: number;
+  hello_at?: number;
+  last_heartbeat_at?: number;
+  heartbeat_count: number;
+  agent_version?: string;
+  os?: string;
+  arch?: string;
+  ready_for_kernels: boolean;
+  wait_seconds: number;
+  slow_warning: boolean;
+  deploy_method: string;
+  troubleshooting?: string[];
+  latest_enrollment?: AgentEnrollment | null;
+  steps: DeploymentStep[];
+}
+export interface MaintenanceWindow {
+  id: number;
+  node_id: number;
+  node_name?: string;
+  reason: string;
+  starts_at: number;
+  ends_at: number;
+  pause_alerts: boolean;
+  pause_probes: boolean;
+  exclude_from_sub: boolean;
+  status: "scheduled" | "active" | "ended" | string;
+  affected_groups: string[];
+  affected_user_count: number;
+  ended_at?: number;
+  created_by?: string;
+  created_at: string;
+  updated_at: string;
+}
+export interface MaintenanceImpactPreview {
+  node_id: number;
+  node_name: string;
+  affected_groups: string[];
+  affected_user_ids: number[];
+  affected_user_count: number;
+}
+export interface ImportedInboundCandidate {
+  name: string;
+  kernel_type: string;
+  protocol: string;
+  listen: string;
+  port: number;
+  config_json: string;
+  conflict?: string;
+}
+export interface ConfigImportPreview {
+  kernel_type: string;
+  supported: ImportedInboundCandidate[];
+  conflicts: ImportedInboundCandidate[];
+  ignored: string[];
+  total_found: number;
+}
+export interface NodeTaskSummary {
+  task_id: number;
+  task_type: string;
+  status: string;
+  target_version?: string;
+  error?: string;
+  updated_at: number;
+}
+export interface TaskItem {
+  id: number;
+  task_id: number;
+  node_id: number;
+  node_name: string;
+  status: string;
+  attempt: number;
+  execution_id: string;
+  session_id_before?: string;
+  session_id_after?: string;
+  from_version?: string;
+  target_version?: string;
+  actual_version?: string;
+  error?: string;
+  detail?: string;
+  started_at?: number;
+  updated_at: number;
+  finished_at?: number;
+}
+export interface BackgroundTask {
+  id: number;
+  type: string;
+  status: string;
+  initiator: string;
+  idempotency_key?: string;
+  target_version?: string;
+  kernel_type?: string;
+  total_items: number;
+  completed_items: number;
+  failed_items: number;
+  pending_verify_items: number;
+  skipped_items: number;
+  cancelled_items: number;
+  created_at: string;
+  updated_at: string;
+  finished_at?: string | null;
+  items?: TaskItem[];
+}
+export interface AutoUpdatePolicy {
+  enabled: boolean;
+  channel: "stable" | "pinned";
+  target_version?: string;
+  window_start?: string;
+  window_end?: string;
+  timezone?: string;
+  target_tags: string[];
+  canary_count: number;
+  concurrency: number;
+  pause_on_failure: boolean;
+  paused_reason?: string;
+  last_run_at?: number;
+}
+export interface NodeMetricSample {
+  ts: number;
+  online: boolean;
+  cpu_percent: number;
+  mem_pct: number;
+  disk_pct: number;
+  up_rate: number;
+  down_rate: number;
+  active_connections: number;
+  kernel_restarts: number;
+}
+export interface NodeSLASummary {
+  has_data: boolean;
+  raw_uptime_pct: number;
+  adjusted_uptime_pct: number;
+  coverage_pct: number;
+  observed_sec: number;
+  online_sec: number;
+  maintenance_sec: number;
+}
+export interface NodeMetricsReport {
+  node_id: number;
+  range: "1h" | "24h" | "7d" | "30d" | string;
+  granularity: string;
+  samples: NodeMetricSample[];
+  avg_cpu: number;
+  peak_cpu: number;
+  avg_mem: number;
+  peak_mem: number;
+  peak_up_rate: number;
+  peak_down_rate: number;
+  kernel_restarts: number;
+  sla: NodeSLASummary;
+}
+export interface NodeEvent {
+  id: number;
+  node_id: number;
+  type: string;
+  severity: "info" | "warning" | "critical" | string;
+  summary: string;
+  detail?: string;
+  created_at: number;
+}
+export interface TrafficPack {
+  id: number;
+  membership_id: number;
+  user_id: number;
+  group_id: number;
+  total_bytes: number;
+  used_bytes: number;
+  remaining_bytes: number;
+  source: string;
+  capacity_origin: string;
+  expire_at: number;
+  note?: string;
+  created_at: string;
+}
+export interface ConfigRevision {
+  id: number;
+  object_type: string;
+  object_id: number;
+  revision: number;
+  actor: string;
+  source: string;
+  summary: string;
+  snapshot_json: string;
+  affected_summary?: string;
+  created_at: string;
+}
+export interface RevisionDiffEntry {
+  field: string;
+  before: string;
+  after: string;
+}
+export interface RevisionRestorePreview {
+  revision_id: number;
+  object_type: string;
+  object_id: number;
+  target_revision: number;
+  current_revision: number;
+  valid: boolean;
+  warnings?: string[];
+  errors?: string[];
+  diff: RevisionDiffEntry[];
 }
 export interface DashboardAlertUser {
   id: number;
@@ -634,6 +1000,8 @@ export interface Settings {
   unlock_probe_schedule_hours?: number;
   portal_announcement?: string;
   portal_allow_token_reset?: boolean;
+  feature_tg_rider_bind?: boolean;
+  feature_portal?: boolean;
   github_proxy: string;
   default_theme: string;
   traffic_retention_days: number;
@@ -824,16 +1192,27 @@ export async function restoreBackup(
   file: File,
   passphrase?: string,
   supportsBase64?: boolean,
-): Promise<{ hub_public_url?: string }> {
+  preview = false,
+): Promise<{
+  hub_public_url?: string;
+  app_version?: string;
+  exported_at?: string;
+  counts: Record<string, number>;
+  missing?: string[];
+  overwritten?: Record<string, number>;
+}> {
   // Preserve the original bytes for 64-bit counters and IDs.
-  const res = await authenticatedFetch("backup/restore", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...backupHeaders(passphrase, supportsBase64),
+  const res = await authenticatedFetch(
+    preview ? "backup/restore?preview=1" : "backup/restore",
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...backupHeaders(passphrase, supportsBase64),
+      },
+      body: file,
     },
-    body: file,
-  });
+  );
   return res.json();
 }
 export interface ResourceOptions {
@@ -938,10 +1317,16 @@ export interface AccessPolicy {
   require_inbound_id?: boolean;
   deny_nodes?: number[];
   deny_inbounds?: number[];
+  global_deny_nodes?: number[];
+  global_deny_inbounds?: number[];
   tags: string[];
   protocols: string[];
-  external_mode?: "" | "none" | "all" | "subscriptions";
+  external_mode?: "" | "none" | "all" | "subscriptions" | "nodes";
   external_sub_ids?: number[];
+  external_node_ids?: number[];
+  relay_ids?: number[];
+  deny_relays?: number[];
+  require_relay_id?: boolean;
   max_online_ips?: number;
   ip_burst_action?: "" | "alert_only" | "temp_suspend";
   ip_burst_minutes?: number;
@@ -964,6 +1349,11 @@ export interface User extends Quota {
   online_ips?: number;
   suspended_until?: number;
   policy_group_id?: number | null;
+  personal_access_disabled?: boolean;
+  memberships?: GroupMembership[];
+  effective_status?: PublicSubInfo["status"];
+  next_expire_at?: number;
+  attention_group_count?: number;
   id: number;
   username: string;
   sub_token: string;
@@ -981,6 +1371,8 @@ export interface SubTemplate {
   format: StructuredSubFormat;
   content: string;
   is_default: boolean;
+  revision?: number;
+  rules_json?: string;
   created_at: string;
   updated_at: string;
 }
@@ -1020,8 +1412,34 @@ export interface PublicSubInfo extends Quota {
   username: string;
   status: "active" | "disabled" | "suspended" | "expired" | "exhausted";
   suspended_until?: number;
+  next_expire_at?: number;
+  personal_access_enabled?: boolean;
+  memberships?: {
+    id: number;
+    group_id: number;
+    group_name: string;
+    group_color?: string;
+    status: string;
+    quota_unlimited: boolean;
+    traffic_limit: number;
+    traffic_used: number;
+    upload_used: number;
+    download_used: number;
+    reset_day: number;
+    expire_at: number;
+    grace_until: number;
+  }[];
   announcement?: string;
   allow_token_reset?: boolean;
+  tg_bind_enabled?: boolean;
+  tg_bot_ready?: boolean;
+  tg_binding?: {
+    external_handle: string;
+    notify_expiry: boolean;
+    notify_quota: boolean;
+    notify_maintenance: boolean;
+    created_at: number;
+  } | null;
   daily_traffic?: PortalDailyTraffic[];
   sub_url: string;
   urls: Record<"auto" | StructuredSubFormat | "uri" | "base64", string>;

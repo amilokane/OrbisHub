@@ -1,5 +1,4 @@
 import {
-  AlertTriangle,
   ArrowRight,
   ArrowUpRight,
   CheckCircle2,
@@ -129,107 +128,69 @@ export function IncidentBanner({
   const { t } = useTranslation();
   const [dismissedKey, setDismissedKey] = useState("");
   if (todos.length === 0) return null;
+
   const criticalCount = todos.filter((item) => item.critical).length;
   const warnCount = todos.length - criticalCount;
+  const isCritical = criticalCount > 0;
+  const warnKey = todos.map((item) => item.id).join(",");
 
-  if (criticalCount === 0) {
-    const warnKey = todos.map((item) => item.id).join(",");
-    if (dismissedKey === warnKey) return null;
-    const primary = todos[0];
-    return (
-      <section
-        className="card incidentBanner isWarningSoft"
-        aria-label={t("dashboard.softWarningTitle")}
-      >
-        <div className="incidentSoftRow">
-          <div className="incidentSummary">
-            <AlertTriangle
-              size={14}
-              className="incidentWarnIcon"
-              aria-hidden="true"
-            />
-            <span className="incidentPill" data-tone="warning">
-              {t("dashboard.needsAttention", { count: warnCount })}
-            </span>
-            <Link to={primary.to} className="incidentSoftLead">
-              <strong>{primary.name}</strong>
-              <span className="muted">
-                {primary.reasons.join(t("management.separator"))}
-              </span>
-            </Link>
-            {warnCount > 1 && (
-              <span className="incidentSoftExtra">+{warnCount - 1}</span>
-            )}
-          </div>
-          <div className="incidentSoftActions">
-            <button type="button" className="incidentMore" onClick={onViewAll}>
-              {t("dashboard.viewAllIssues", { count: todos.length })}
-              <ArrowRight size={13} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              className="shellIcon incidentSoftClose"
-              aria-label={t("close")}
-              onClick={() => setDismissedKey(warnKey)}
-            >
-              <X size={13} aria-hidden="true" />
-            </button>
-          </div>
-        </div>
-      </section>
-    );
-  }
+  if (!isCritical && dismissedKey === warnKey) return null;
 
-  const topItems = todos.slice(0, 3);
+  const primary = todos[0];
+  const extraCount = todos.length - 1;
 
   return (
     <section
-      className="card incidentBanner"
-      aria-label={t("dashboard.incidentTitle")}
+      className={`incidentStrip${isCritical ? " isCritical" : " isWarning"}`}
+      aria-label={t(
+        isCritical ? "dashboard.incidentTitle" : "dashboard.softWarningTitle",
+      )}
     >
-      <div className="incidentHead">
-        <div className="incidentSummary">
-          <AlertTriangle
-            size={15}
-            className="incidentIcon"
-            aria-hidden="true"
-          />
-          <strong>{t("dashboard.incidentTitle")}</strong>
-          <span className="incidentPill" data-tone="critical">
-            {t("dashboard.criticalCount", { count: criticalCount })}
+      <div className="incidentStripLeft">
+        <span
+          className="incidentStripDot"
+          data-critical={isCritical}
+          aria-hidden="true"
+        />
+        <span
+          className="incidentPill"
+          data-tone={isCritical ? "critical" : "warning"}
+        >
+          {isCritical
+            ? t("dashboard.criticalCount", { count: criticalCount })
+            : t("dashboard.needsAttention", { count: warnCount })}
+        </span>
+        <Link to={primary.to} className="incidentSoftLead">
+          <strong>{primary.name}</strong>
+          <span className="muted">
+            {primary.reasons.join(t("management.separator"))}
           </span>
-          {warnCount > 0 && (
-            <span className="incidentPill" data-tone="warning">
-              {t("dashboard.warningCount", { count: warnCount })}
-            </span>
-          )}
-        </div>
-        {todos.length > 3 && (
-          <button type="button" className="incidentMore" onClick={onViewAll}>
-            {t("dashboard.viewAllIssues", { count: todos.length })}
-            <ArrowRight size={13} aria-hidden="true" />
-          </button>
+        </Link>
+        {extraCount > 0 && (
+          <span className="incidentSoftExtra">+{extraCount}</span>
         )}
       </div>
-      <div className="incidentGrid">
-        {topItems.map((item) => (
-          <Link
-            key={item.id}
-            to={item.to}
-            className="incidentItem"
-            data-critical={item.critical}
+
+      <div className="incidentSoftActions">
+        {todos.length > 1 && (
+          <button type="button" className="incidentMore" onClick={onViewAll}>
+            {t("dashboard.viewAllIssues", { count: todos.length })}
+          </button>
+        )}
+        <Link to={primary.to} className="incidentStripCta">
+          {t("dashboard.inspect")}
+          <ArrowUpRight size={13} aria-hidden="true" />
+        </Link>
+        {!isCritical && (
+          <button
+            type="button"
+            className="shellIcon incidentSoftClose"
+            aria-label={t("close")}
+            onClick={() => setDismissedKey(warnKey)}
           >
-            <span className="incidentDot" aria-hidden="true" />
-            <div className="incidentBody">
-              <strong>{item.name}</strong>
-              <small>{item.reasons.join(t("management.separator"))}</small>
-            </div>
-            <span className="incidentAction">
-              {t("dashboard.inspect")}
-              <ArrowUpRight size={13} aria-hidden="true" />
-            </span>
-          </Link>
-        ))}
+            <X size={13} aria-hidden="true" />
+          </button>
+        )}
       </div>
     </section>
   );

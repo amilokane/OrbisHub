@@ -66,11 +66,9 @@
 
 .overviewSync {
   gap: 6px;
-  font-size: 11px;
-  color: var(--muted-foreground);
-  padding: 3px 8px;
-  border-radius: 6px;
-  background: var(--soft);
+  font: 500 11px / 1.4 var(--font-mono);
+  color: var(--text-3);
+  padding: 2px 0;
 }
 
 .overviewSync::before {
@@ -100,8 +98,8 @@
 }
 
 .overviewRange {
-  background: var(--soft);
-  border: 1px solid var(--line);
+  background: var(--card);
+  border: 1px solid var(--border);
   padding: 2px;
   border-radius: 7px;
 }
@@ -112,24 +110,26 @@
   align-items: center;
   gap: 4px;
   white-space: nowrap;
-  font-size: 11px;
-  padding: 3px 8px;
+  font-size: 11.5px;
+  padding: 3px 9px;
   border-radius: 5px;
-  font-weight: 550;
+  font-weight: 500;
   color: var(--muted-foreground);
   border: 1px solid transparent;
+  transition: color 140ms ease, background-color 140ms ease, border-color 140ms
+    ease;
 }
 
 .overviewRange button {
-  min-height: 25px;
+  min-height: 26px;
   font-variant-numeric: tabular-nums;
 }
 
 .overviewRange button[aria-pressed="true"] {
   color: var(--foreground);
-  background: var(--card);
-  border-color: var(--line);
-  box-shadow: var(--shadow-card);
+  background: var(--surface-2);
+  border-color: var(--border);
+  font-weight: 600;
 }
 
 .overviewTabs button:hover,
@@ -140,8 +140,9 @@
 
 .overviewTabs button[aria-pressed="true"] {
   color: var(--foreground);
-  background: var(--soft);
-  border-color: var(--line);
+  background: var(--surface-2);
+  border-color: var(--border);
+  font-weight: 600;
 }
 
 .addHost {
@@ -255,32 +256,58 @@
   text-underline-offset: 3px;
 }
 
-.incidentBanner {
-  display: grid;
-  gap: 10px;
-  padding: 12px 15px;
-  border-radius: 11px;
-  border-inline-start: 3px solid var(--destructive);
-}
-
-.incidentBanner.isWarningSoft {
-  padding: 9px 14px;
-  border-inline-start-color: var(--warning);
-  background: color-mix(in oklch, var(--warning) 5%, var(--card));
-}
-
-.incidentSoftRow {
+.incidentStrip {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px 14px;
-  min-width: 0;
+  min-height: 38px;
+  padding: 7px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  border-inline-start: 2px solid var(--destructive);
+  background: var(--card);
 }
 
-.incidentWarnIcon {
-  color: var(--warn-ink);
+.incidentStrip.isWarning {
+  border-inline-start-color: var(--warning);
+}
+
+.incidentStripLeft {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.incidentStripDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
   flex: none;
+  background: var(--warning);
+}
+
+.incidentStripDot[data-critical="true"] {
+  background: var(--destructive);
+}
+
+.incidentStripCta {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 12px;
+  font-weight: 560;
+  color: var(--foreground);
+  white-space: nowrap;
+}
+
+.incidentStripCta:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 .incidentSoftLead {
@@ -307,7 +334,8 @@
 .incidentSoftExtra {
   padding: 0 5px;
   border-radius: 4px;
-  background: var(--soft);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
   color: var(--muted-foreground);
   font: 560 10px / 1.55 var(--font-mono);
 }
@@ -315,7 +343,7 @@
 .incidentSoftActions {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   flex: none;
   margin-inline-start: auto;
 }
@@ -325,30 +353,10 @@
   height: 24px;
 }
 
-.incidentHead {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-}
-
-.incidentSummary {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 7px;
-  font-size: 12px;
-}
-
-.incidentIcon {
-  color: var(--danger-ink);
-}
-
 .incidentPill {
-  padding: 1px 7px;
-  border-radius: 5px;
-  font: 560 10px / 1.5 var(--font-mono);
+  padding: 1px 6px;
+  border-radius: 4px;
+  font: 560 10.5px / 1.5 var(--font-mono);
 }
 
 .incidentPill[data-tone="critical"] {
@@ -368,7 +376,7 @@
   background: transparent;
   border: 0;
   padding: 0;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--muted-foreground);
 }
 
@@ -376,84 +384,24 @@
   color: var(--foreground);
 }
 
-.incidentGrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 8px;
-}
-
-.incidentItem {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 8px 11px;
-  border-radius: 8px;
-  border: 1px solid var(--line);
-  background: var(--soft);
-  min-width: 0;
-}
-
-.incidentItem:hover {
-  background: color-mix(in oklch, var(--foreground) 7%, transparent);
-}
-
-.incidentDot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex: none;
-  background: var(--warning);
-}
-
-.incidentItem[data-critical="true"] .incidentDot {
-  background: var(--destructive);
-}
-
-.incidentBody {
-  display: grid;
-  min-width: 0;
-  flex: 1;
-}
-
-.incidentBody strong,
-.incidentBody small {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.incidentBody strong {
-  font-size: 12px;
-}
-
-.incidentBody small {
-  font-size: 11px;
-}
-
-.incidentAction {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  flex: none;
-  font-size: 11px;
-  font-weight: 560;
-  color: var(--muted-foreground);
-}
-
-/* Layer 1: 4 Bento Telemetry Hero Cards */
+/* Layer 1: Unified 4-Column Connected Hairline Telemetry Strip */
 .bentoKpiGrid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 13px;
+  gap: 1px;
+  background: var(--border);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
 }
 
-.card.kpiCard {
+.kpiCard {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 11px;
-  padding: 14px 16px;
-  border-radius: 11px;
+  gap: 12px;
+  padding: 15px 17px;
+  background: var(--card);
   min-width: 0;
 }
 
@@ -464,21 +412,21 @@
 }
 
 .kpiHeadRight {
-  gap: 5px;
+  gap: 6px;
   flex: none;
 }
 
 .kpiTitle {
   gap: 6px;
   font-size: 12px;
-  font-weight: 560;
+  font-weight: 540;
   color: var(--muted-foreground);
   min-width: 0;
   white-space: nowrap;
 }
 
 .kpiTitle svg {
-  color: color-mix(in oklch, var(--foreground) 65%, var(--muted-foreground));
+  color: var(--text-3);
   flex: none;
 }
 
@@ -489,50 +437,42 @@
   color: var(--foreground);
 }
 
+.kpiTag {
+  font: 500 11px / 1.4 var(--font-mono);
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.kpiTag[data-tone="healthy"] {
+  color: var(--success);
+}
+
+.kpiTag[data-tone="warning"] {
+  color: var(--warning);
+}
+
+.kpiTag[data-tone="critical"] {
+  color: var(--destructive);
+}
+
 .kpiPill {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 1px 7px;
-  border-radius: 20px;
-  font: 550 10px / 1.55 var(--font-mono);
+  padding: 1px 6px;
+  border-radius: 5px;
+  font: 550 10.5px / 1.45 var(--font-mono);
   white-space: nowrap;
-  border: 1px solid transparent;
 }
 
 .kpiPill[data-tone="neutral"] {
   color: var(--muted-foreground);
-  background: var(--soft);
-  border-color: var(--line);
-}
-
-.kpiPill[data-tone="healthy"] {
-  color: var(--ok-ink);
-  background: color-mix(in oklch, var(--success) 11%, transparent);
-  border-color: color-mix(in oklch, var(--success) 24%, transparent);
-}
-
-.kpiPill[data-tone="warning"] {
-  color: var(--warn-ink);
-  background: color-mix(in oklch, var(--warning) 13%, transparent);
-  border-color: color-mix(in oklch, var(--warning) 26%, transparent);
-}
-
-.kpiPill[data-tone="critical"] {
-  color: var(--danger-ink);
-  background: color-mix(in oklch, var(--destructive) 12%, transparent);
-  border-color: color-mix(in oklch, var(--destructive) 26%, transparent);
+  background: var(--surface-2);
 }
 
 .kpiPill[data-tone="info"] {
-  color: var(--info-ink);
-  background: color-mix(in oklch, var(--info) 12%, transparent);
-  border-color: color-mix(in oklch, var(--info) 25%, transparent);
-}
-
-.kpiPeriodTag {
-  font: 550 10px / 1.4 var(--font-mono);
-  color: var(--muted-foreground);
+  color: var(--success);
+  background: color-mix(in oklch, var(--success) 10%, transparent);
 }
 
 .kpiPulseBody {
@@ -546,7 +486,7 @@
 .kpiMainCol,
 .kpiStackBody {
   display: grid;
-  gap: 7px;
+  gap: 8px;
   min-width: 0;
 }
 
@@ -559,20 +499,21 @@
 }
 
 .kpiValue {
-  font: 620 clamp(21px, 1.9vw, 28px) / 1.1 var(--font-mono);
-  letter-spacing: -0.05em;
+  font: 620 clamp(21px, 1.8vw, 26px) / 1.1 var(--font-mono);
+  letter-spacing: -0.04em;
   white-space: nowrap;
 }
 
 .kpiValue small {
-  font-size: 0.54em;
+  font-size: 0.56em;
   font-weight: 500;
   letter-spacing: -0.02em;
+  color: var(--muted-foreground);
 }
 
 .kpiSubCount {
   font-size: 11px;
-  color: var(--muted-foreground);
+  color: var(--text-3);
   white-space: nowrap;
 }
 
@@ -580,7 +521,7 @@
   flex-wrap: wrap;
   gap: 4px 10px;
   font: 11px / 1.35 var(--font-mono);
-  color: var(--muted-foreground);
+  color: var(--text-3);
 }
 
 .kpiDirections > span {
@@ -594,13 +535,13 @@
 }
 
 .kpiWaveform[data-empty="true"] {
-  color: var(--muted-foreground);
-  opacity: 0.4;
+  color: var(--border-strong);
+  opacity: 0.7;
 }
 
 .kpiMeterBlock {
   display: grid;
-  gap: 4px;
+  gap: 5px;
 }
 
 .kpiMeterLabels {
@@ -608,8 +549,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 11px;
-  color: var(--muted-foreground);
+  font: 11px / 1.35 var(--font-mono);
+  color: var(--text-3);
 }
 
 .kpiMeterLabels strong {
@@ -619,23 +560,22 @@
 
 .kpiSegmentTrack {
   display: flex;
-  gap: 2px;
-  height: 4px;
+  gap: 1px;
+  height: 3px;
   border-radius: 999px;
-  background: color-mix(in oklch, var(--foreground) 8%, transparent);
+  background: var(--surface-2);
   overflow: hidden;
 }
 
 .kpiSegmentTrack > span {
   height: 100%;
-  border-radius: 999px;
 }
 
 .kpiMetaLinks {
   flex-wrap: wrap;
   gap: 4px 10px;
-  font-size: 11px;
-  color: var(--muted-foreground);
+  font: 11px / 1.35 var(--font-mono);
+  color: var(--text-3);
 }
 
 .overviewUpload {
@@ -646,35 +586,76 @@
   color: var(--chart-1);
 }
 
-/* Layer 2 & Layer 4 Shared 7 : 5 Asymmetric Bento Split */
+/* Layer 2: 8 : 4 Asymmetric Telemetry Workspace (~1.7 : 1) */
 .bentoSplit {
   display: grid;
-  grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  grid-template-columns: minmax(0, 8fr) minmax(0, 4fr);
   align-items: stretch;
-  gap: 15px;
+  gap: 14px;
 }
 
 .card.overviewPanel {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  padding: 0 16px;
-  border-radius: 11px;
+  padding: 0;
+  border-radius: 10px;
+  overflow: hidden;
 }
 
 .overviewPanelHeader {
   flex-wrap: wrap;
-  min-height: 46px;
-  gap: 6px 10px;
-  padding-block: 8px;
-  border-bottom: 1px solid var(--line);
+  justify-content: space-between;
+  min-height: 42px;
+  gap: 6px 12px;
+  padding: 0 16px;
+  background: var(--surface-header);
+  border-bottom: 1px solid var(--border);
 }
 
 .overviewPanelHeader h2 {
   margin: 0;
-  font-size: 14px;
-  font-weight: 620;
+  font-size: 13.5px;
+  font-weight: 600;
   line-height: 1.4;
+}
+
+.overviewUnderlineTabs {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 18px;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.overviewUnderlineTabs button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 41px;
+  padding: 0 2px;
+  margin-bottom: -1px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: color 140ms ease, border-color 140ms ease;
+}
+
+.overviewUnderlineTabs button:hover {
+  color: var(--foreground);
+}
+
+.overviewUnderlineTabs button[aria-pressed="true"] {
+  color: var(--foreground);
+  border-bottom-color: var(--foreground);
+  font-weight: 600;
 }
 
 .panelBodyGrow {
@@ -683,7 +664,12 @@
   flex-direction: column;
   justify-content: center;
   min-width: 0;
-  padding-block: 6px;
+  padding: 10px 16px;
+}
+
+.overviewPanel[data-empty="true"] .chartPlaceholder {
+  min-height: 112px;
+  padding-block: 10px;
 }
 
 .panelFooter {
@@ -693,10 +679,11 @@
   flex-wrap: wrap;
   gap: 6px 12px;
   min-height: 36px;
-  padding-block: 7px;
-  border-top: 1px solid var(--line);
-  font-size: 11px;
-  color: var(--muted-foreground);
+  padding: 7px 16px;
+  background: var(--surface-header);
+  border-top: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text-3);
 }
 
 .panelLegendInline {
@@ -994,16 +981,17 @@
   padding: 0;
   display: grid;
   overflow: hidden;
+  background: var(--card);
+  border: 1px solid var(--border-strong);
   box-shadow: var(--shadow-popover);
-  border-color: color-mix(in oklch, var(--foreground) 12%, var(--border));
 }
 
 .notifyPopoverHeader {
   display: grid;
-  gap: 8px;
+  gap: 10px;
   padding: 12px 14px 10px;
-  border-bottom: 1px solid var(--line);
-  background: color-mix(in oklch, var(--foreground) 2%, var(--card));
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-header);
 }
 
 .notifyPopoverTitleRow,
@@ -1012,6 +1000,10 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.notifyPopoverTabRow .activityTabs {
+  margin-inline-start: 0;
 }
 
 .notifyPopoverTitleRow h2 {
@@ -1065,8 +1057,8 @@
 
 .notifyPopoverFooter {
   padding: 10px 14px;
-  border-top: 1px solid var(--line);
-  background: color-mix(in oklch, var(--foreground) 1.5%, var(--card));
+  border-top: 1px solid var(--border);
+  background: var(--surface-header);
   margin-top: 0;
 }
 
@@ -1134,7 +1126,7 @@ a.activityRow:hover {
 }
 
 .overview .trafficBar[data-size="sm"] {
-  height: 4px;
+  height: 3px;
 }
 
 .activityLine .badge {
@@ -1266,6 +1258,6 @@ a.activityRow:hover {
     gap: 7px;
   }
   .card.overviewPanel {
-    padding-inline: 12px;
+    padding-inline: 0;
   }
 }

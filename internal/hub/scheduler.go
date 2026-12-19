@@ -15,6 +15,28 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
+// Restore only grants that crossed a boundary on this tick for the comparison.
+type expiredGrants struct {
+	personal bool
+	members  map[int64]bool
+	packs    map[int64]int64
+}
+
+func (e expiredGrants) before(u model.User) model.User {
+	if e.personal {
+		u.ExpireAt = 0
+	}
+	u.Memberships = append([]model.GroupMembership(nil), u.Memberships...)
+	for i := range u.Memberships {
+		m := &u.Memberships[i]
+		if e.members[m.ID] {
+			m.ExpireAt = 0
+		}
+		m.PackRemaining += e.packs[m.ID]
+	}
+	return u
+}
+
 // StartScheduler runs each maintenance loop independently. Stop waits for in-flight work.
 func (s *Server) StartScheduler(parent context.Context) func() {
 	ctx, cancel := context.WithCancel(parent)
@@ -47,8 +69,10 @@ func (s *Server) StartScheduler(parent context.Context) func() {
 		}()
 	}
 	users := map[int64]int64{}
+	expiredMembers := map[int64]int64{}
 	nodes := map[int64]bool{}
 	lastEpoch := s.restoreEpoch.Load()
+	lastPackCheck := time.Now().Unix() - 1
 	start(0, 5*time.Second, func(now time.Time) error {
 		s.WS.RecordRates(now.Unix())
 		return nil
@@ -61,28 +85,28 @@ func (s *Server) StartScheduler(parent context.Context) func() {
 				return err
 			}
 			users = map[int64]int64{}
+			expiredMembers = map[int64]int64{}
 			nodes = map[int64]bool{}
 			lastEpoch = curEpoch
+			lastPackCheck = now.Unix() - 1
 		}
 		// Quota transitions are handled by the booking transaction and admin edits.
 		// Heartbeat reconciliation retries missed configuration pushes.
 		next := map[int64]int64{}
-		var crossed db.Crossing
-		r, e := s.store.Reader().Query(`SELECT id,username,expire_at FROM users WHERE enabled AND expire_at>0 AND expire_at<=?`, now.Unix())
+		var crossed []int64
+		r, e := s.store.Reader().Query(`SELECT id,expire_at FROM users WHERE enabled AND personal_access_disabled=0 AND expire_at>0 AND expire_at<=?`, now.Unix())
 		if e != nil {
 			return e
 		}
 		for r.Next() {
-			var name string
 			var id, expiry int64
-			if e = r.Scan(&id, &name, &expiry); e != nil {
+			if e = r.Scan(&id, &expiry); e != nil {
 				r.Close()
 				return e
 			}
 			next[id] = expiry
 			if users[id] != expiry {
-				crossed.Users = append(crossed.Users, name)
-				crossed.UserIDs = append(crossed.UserIDs, id)
+				crossed = append(crossed, id)
 			}
 		}
 		e = r.Err()
@@ -90,14 +114,42 @@ func (s *Server) StartScheduler(parent context.Context) func() {
 		if e != nil {
 			return e
 		}
+		// Check expired group memberships (including after grace period ends).
+		dueMembers, memErr := s.store.ExpiredMemberships(now.Unix())
+		if memErr != nil {
+			return memErr
+		}
+		nextMembers := map[int64]int64{}
+		var newlyExpiredMembers []db.ExpiredMembershipRecord
+		for _, m := range dueMembers {
+			cutoff := m.ExpireAt
+			if m.GraceUntil > cutoff {
+				cutoff = m.GraceUntil
+			}
+			nextMembers[m.MembershipID] = cutoff
+			if expiredMembers[m.MembershipID] != cutoff {
+				newlyExpiredMembers = append(newlyExpiredMembers, m)
+			}
+		}
+
+		expiredPacks, err := s.store.ExpiredPackBalances(lastPackCheck, now.Unix())
+		if err != nil {
+			return err
+		}
 		// Keep expiry writes in the same database generation as the scan.
 		s.restoreMu.RLock()
 		if s.restoreEpoch.Load() != lastEpoch {
 			s.restoreMu.RUnlock()
 			return nil
 		}
-		var expired db.Crossing
-		for i, uid := range crossed.UserIDs {
+		expiredByUser := make(map[int64]*expiredGrants)
+		grants := func(id int64) *expiredGrants {
+			if expiredByUser[id] == nil {
+				expiredByUser[id] = &expiredGrants{members: map[int64]bool{}, packs: map[int64]int64{}}
+			}
+			return expiredByUser[id]
+		}
+		for _, uid := range crossed {
 			expiry := next[uid]
 			result, err := s.store.DB.Exec(`INSERT INTO user_activity_logs(user_id,username,category,action,actor,client_ip,detail,created_at)
     SELECT id,username,'system','expired','system','',?,? FROM users WHERE id=? AND expire_at=? AND enabled
@@ -108,11 +160,43 @@ func (s *Server) StartScheduler(parent context.Context) func() {
 				continue
 			}
 			if n, _ := result.RowsAffected(); n > 0 {
-				expired.UserIDs = append(expired.UserIDs, uid)
-				expired.Users = append(expired.Users, crossed.Users[i])
+				grants(uid).personal = true
 			}
 		}
+
+		for _, m := range newlyExpiredMembers {
+			cutoff := nextMembers[m.MembershipID]
+			detail := fmt.Sprintf("membership #%d in group %s expired (%s)", m.MembershipID, m.GroupName, formatExpirySummary(cutoff))
+			result, err := s.store.DB.Exec(`INSERT INTO user_activity_logs(user_id,username,category,action,actor,client_ip,detail,created_at)
+    SELECT u.id,u.username,'system','membership_expired','system','',?,? FROM users u
+    WHERE u.id=? AND u.enabled=1
+    AND NOT EXISTS(SELECT 1 FROM user_activity_logs WHERE user_id=? AND action='membership_expired' AND detail=? AND created_at>=?)`,
+				detail, now.Unix(), m.UserID, m.UserID, detail, cutoff)
+			if err != nil {
+				delete(nextMembers, m.MembershipID)
+				log.Printf("record membership expiry %d: %v", m.MembershipID, err)
+				continue
+			}
+			if n, _ := result.RowsAffected(); n > 0 {
+				grants(m.UserID).members[m.MembershipID] = true
+			}
+		}
+		if len(dueMembers) > 0 {
+			_ = s.store.ReconcileMembershipSeatRelease(now.Unix())
+		}
+		for _, pack := range expiredPacks {
+			grants(pack.UserID).packs[pack.MembershipID] = pack.RemainingBytes
+		}
+		var ids []int64
+		for uid := range expiredByUser {
+			if err := s.store.SyncUserEntitlementIntervals(uid, "grant_expired"); err != nil {
+				log.Printf("sync expired grants for user %d: %v", uid, err)
+			}
+			ids = append(ids, uid)
+		}
+		lastPackCheck = now.Unix()
 		users = next
+		expiredMembers = nextMembers
 		unsuspended, clearErr := s.store.ClearExpiredSuspensions(now.Unix())
 		if clearErr != nil {
 			log.Printf("clear expired suspensions: %v", clearErr)
@@ -123,9 +207,19 @@ func (s *Server) StartScheduler(parent context.Context) func() {
 		}
 		s.restoreMu.RUnlock()
 		// No restore barrier is held during network delivery.
-		if len(expired.Users) > 0 || len(unsuspended) > 0 {
-			expired.QuotaRestored = len(unsuspended) > 0
-			s.enforce(0, expired, lastEpoch)
+		if len(ids) > 0 {
+			current, err := s.store.UsersForBatch(ids)
+			if err != nil {
+				return err
+			}
+			changes := make([]userSyncChange, 0, len(current))
+			for id, user := range current {
+				changes = append(changes, userSyncChange{old: expiredByUser[id].before(user), next: user})
+			}
+			s.syncUsersBatch(changes, lastEpoch)
+		}
+		if len(unsuspended) > 0 {
+			s.enforce(0, db.Crossing{QuotaRestored: true}, lastEpoch)
 		}
 		ns, e := s.store.ListNodes()
 		if e != nil {
@@ -141,6 +235,16 @@ func (s *Server) StartScheduler(parent context.Context) func() {
 			}
 		}
 		nodes = nextNodes
+		s.restoreMu.RLock()
+		if lastEpoch != s.restoreEpoch.Load() {
+			s.restoreMu.RUnlock()
+			return nil
+		}
+		_, _, _ = s.store.ReconcileMaintenanceWindows(now.Unix())
+		_ = s.reconcilePendingTasks(now)
+		s.sampleHostMetrics(now, ns)
+		s.restoreMu.RUnlock()
+		s.evaluateAutoUpdatePolicy(now)
 		return s.checkScheduledAlerts(now, ns)
 	})
 	wg.Add(1)
@@ -308,10 +412,14 @@ func (s *Server) pruneHistory(now time.Time) error {
 }
 
 func (s *Server) forOnlineNodes(ctx context.Context, probe func(int64) error) error {
+	maint, _ := s.store.ActiveMaintenanceMap(time.Now().Unix())
 	s.WS.mu.Lock()
 	ids := make([]int64, 0, len(s.WS.peers))
 	for id, q := range s.WS.peers {
 		if q.hello && !q.stopping {
+			if mw, ok := maint[id]; ok && mw.PauseProbes {
+				continue
+			}
 			ids = append(ids, id)
 		}
 	}

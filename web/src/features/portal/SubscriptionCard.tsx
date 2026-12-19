@@ -51,15 +51,14 @@ function maskSubscriptionUrl(raw: string): string {
     const lastIdx = segments.length - 1;
     if (lastIdx >= 1 && segments[lastIdx].length > 6) {
       const token = segments[lastIdx];
-      segments[lastIdx] = `${token.slice(0, 3)}••••••••••••${token.slice(-3)}`;
-      u.pathname = segments.join("/");
-      return u.toString();
+      segments[lastIdx] = `${token.slice(0, 4)}••••••••${token.slice(-4)}`;
+      return `${u.origin}${segments.join("/")}${u.search}${u.hash}`;
     }
   } catch {
     // Fallback if relative URL
   }
   return raw.replace(/\/([^/?#]{8,})(?=[?#]|$)/, (_, tok: string) => {
-    return `/${tok.slice(0, 3)}••••••••••••${tok.slice(-3)}`;
+    return `/${tok.slice(0, 4)}••••••••${tok.slice(-4)}`;
   });
 }
 
@@ -117,19 +116,76 @@ const clients = [
 ] as const;
 
 const formats = [
-  { key: "mihomo", label: "subscriptionShare.mihomo" },
-  { key: "egern", label: "dashboard.clients.egern" },
-  { key: "surge", label: "dashboard.clients.surge" },
-  { key: "loon", label: "dashboard.clients.loon" },
-  { key: "singbox", label: "singbox" },
-  { key: "base64", label: "base64" },
-  { key: "uri", label: "uri" },
+  { key: "mihomo", label: "subscriptionShare.mihomo", ext: "YAML" },
+  { key: "singbox", label: "singbox", ext: "JSON" },
+  { key: "egern", label: "dashboard.clients.egern", ext: "YAML" },
+  { key: "surge", label: "dashboard.clients.surge", ext: "CONF" },
+  { key: "loon", label: "dashboard.clients.loon", ext: "CONF" },
+  { key: "base64", label: "base64", ext: "B64" },
+  { key: "uri", label: "uri", ext: "TXT" },
 ] as const;
+
+export function SubscriptionQRCard({
+  urls,
+  profileName,
+  disabled = false,
+}: {
+  urls: PublicSubInfo["urls"];
+  profileName?: string;
+  disabled?: boolean;
+}) {
+  const { t } = useTranslation();
+  const [qrMode, setQrMode] = useState<"sub" | "rocket">("sub");
+  const auto = webUrl(urls.auto);
+  const links = clientImportLinks(urls, profileName);
+  const rocketQR = qrMode === "rocket" && Boolean(links.rocket);
+  const pausedLabel = t("portalUI.servicePaused", "Service paused");
+  if (!auto) return null;
+  return (
+    <Card className="portalRailQRCard">
+      {links.rocket && (
+        <fieldset
+          className="portalQRMode"
+          aria-label={t("portalUI.qr")}
+          disabled={disabled}
+        >
+          <Button aria-pressed={!rocketQR} onClick={() => setQrMode("sub")}>
+            {t("portalUI.qrUniversal", "Universal")}
+          </Button>
+          <Button aria-pressed={rocketQR} onClick={() => setQrMode("rocket")}>
+            {t("dashboard.clients.shadowrocket")}
+          </Button>
+        </fieldset>
+      )}
+      {disabled ? (
+        <div className="portalQRPaused" aria-hidden="true">
+          <QrCode size={40} strokeWidth={1.4} />
+        </div>
+      ) : (
+        <QRCodeSvg value={rocketQR ? links.rocket : auto} />
+      )}
+      <p className="portalRailQRCaption">
+        {disabled
+          ? pausedLabel
+          : rocketQR
+            ? t(
+                "portalUI.qrRocketHint",
+                "Scan with the system camera or Shadowrocket to import the subscription.",
+              )
+            : t(
+                "portalUI.qrClientHint",
+                "Scan with your proxy client to import the subscription.",
+              )}
+      </p>
+    </Card>
+  );
+}
 
 export function SubscriptionCard({
   info,
+  hideQR = false,
   children,
-}: { info: PublicSubInfo; children?: ReactNode }) {
+}: { info: PublicSubInfo; hideQR?: boolean; children?: ReactNode }) {
   const { t } = useTranslation();
   return (
     <Card className="portalSubscription">
@@ -137,6 +193,7 @@ export function SubscriptionCard({
         urls={{ ...info.urls, auto: info.urls.auto || info.sub_url }}
         profileName={info.username}
         disabled={info.status !== "active"}
+        hideQR={hideQR}
         disabledMessage={
           info.status !== "active"
             ? t(
@@ -192,6 +249,7 @@ export function SubscriptionLinks({
   disabled = false,
   disabledMessage,
   isShareDialog = false,
+  hideQR = false,
   children,
 }: {
   urls: PublicSubInfo["urls"];
@@ -199,6 +257,7 @@ export function SubscriptionLinks({
   disabled?: boolean;
   disabledMessage?: string;
   isShareDialog?: boolean;
+  hideQR?: boolean;
   children?: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -300,7 +359,7 @@ export function SubscriptionLinks({
             <p>{t("linkUnavailable")}</p>
           )}
         </div>
-        {auto && (
+        {auto && !hideQR && (
           <figure className="portalSubscriptionQR">
             {links.rocket && (
               <fieldset
@@ -397,19 +456,27 @@ export function SubscriptionLinks({
       {availableFormats.length > 0 && (
         <details className="portalManualFormats">
           <summary>
-            {t(
-              isShareDialog
-                ? "subscriptionShare.moreFormats"
-                : "subscriptionShare.manualDownloads",
-            )}
-            <ChevronDown size={16} aria-hidden="true" />
+            <span className="portalManualSummaryLeft">
+              <span>
+                {t(
+                  isShareDialog
+                    ? "subscriptionShare.moreFormats"
+                    : "subscriptionShare.manualDownloads",
+                )}
+              </span>
+              <span className="countPill">{availableFormats.length}</span>
+            </span>
+            <ChevronDown size={15} aria-hidden="true" />
           </summary>
-          <ul>
-            {availableFormats.map(({ key, label, url }) => {
+          <ul className="portalManualGrid">
+            {availableFormats.map(({ key, label, ext, url }) => {
               const format = t(label);
               return (
-                <li key={key}>
-                  <span>{format}</span>
+                <li key={key} className="portalManualTile">
+                  <div className="portalManualInfo">
+                    <strong>{format}</strong>
+                    <span className="portalFormatExt">{ext}</span>
+                  </div>
                   <div className="portalFormatActions">
                     <CopyButton
                       value={url}
@@ -427,7 +494,7 @@ export function SubscriptionLinks({
                           format,
                         })}
                       >
-                        <Download size={14} aria-hidden="true" />
+                        <Download size={13} aria-hidden="true" />
                         {t("download")}
                       </SubscriptionAction>
                     )}

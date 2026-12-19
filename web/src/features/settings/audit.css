@@ -1,15 +1,17 @@
-.auditPage {
+.auditPage,
+.auditDrawerBody {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 16px;
+  gap: 14px;
   min-width: 0;
 }
 
 .auditHeroCard,
-.auditListCard {
+.auditListCard,
+.auditDrawerList {
   display: grid;
   align-content: start;
-  gap: 16px;
+  gap: 14px;
   min-width: 0;
 }
 
@@ -45,12 +47,12 @@
   display: grid;
   flex: none;
   place-items: center;
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
-  border: 1px solid color-mix(in oklch, var(--info) 30%, var(--border));
-  background: color-mix(in oklch, var(--info) 11%, var(--card));
-  color: color-mix(in oklch, var(--info) 74%, var(--foreground));
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted-foreground);
 }
 
 .auditHeadActions {
@@ -63,8 +65,12 @@
 .auditStatStrip {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
+  gap: 1px;
   margin: 0;
+  background: var(--border);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
 }
 
 @container (max-width: 640px) {
@@ -74,30 +80,29 @@
 }
 
 .auditStatBox {
-  padding: 10px 13px;
-  border-radius: 10px;
-  border: 1px solid var(--border);
-  background: color-mix(in oklch, var(--muted) 42%, var(--card));
+  padding: 12px 14px;
+  background: var(--background);
 }
 
 .auditStatBox dt {
-  font-size: 11.5px;
-  color: var(--muted-foreground);
+  font-size: 11px;
+  color: var(--text-3);
 }
 
 .auditStatBox dd {
-  margin: 3px 0 0;
-  font-size: 16px;
-  font-weight: 650;
+  margin: 4px 0 0;
+  font-family: var(--font-mono);
+  font-size: 18px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 
 .auditStatBox dd[data-tone="success"] {
-  color: color-mix(in oklch, var(--success) 72%, var(--foreground));
+  color: var(--success);
 }
 
 .auditStatBox dd[data-tone="danger"] {
-  color: color-mix(in oklch, var(--destructive) 80%, var(--foreground));
+  color: var(--destructive);
 }
 
 .auditPills {
@@ -132,9 +137,9 @@
 }
 
 .auditPill[aria-pressed="true"] {
-  border-color: color-mix(in oklch, var(--info) 46%, var(--border));
-  background: color-mix(in oklch, var(--info) 12%, var(--card));
-  color: color-mix(in oklch, var(--info) 74%, var(--foreground));
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+  color: var(--foreground);
   font-weight: 600;
 }
 
@@ -177,9 +182,12 @@
 .auditTable th {
   position: sticky;
   top: 0;
-  background: color-mix(in oklch, var(--muted) 70%, var(--card));
-  color: var(--muted-foreground);
+  background: var(--surface-header);
+  color: var(--text-3);
+  font-size: 11px;
   font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
   border-bottom: 1px solid var(--border);
   white-space: nowrap;
 }

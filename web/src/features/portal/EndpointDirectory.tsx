@@ -690,16 +690,19 @@ export function EndpointDirectory({
           </div>
         )
       ) : (
-        <Card className="empty">
-          <SearchX aria-hidden="true" />
-          <h3>{t(endpoints.length ? "portalUI.noMatches" : "noEndpoints")}</h3>
-          <p>
+        <div className="portalEmptyInline">
+          <SearchX size={15} aria-hidden="true" />
+          <span>
+            <strong>
+              {t(endpoints.length ? "portalUI.noMatches" : "noEndpoints")}
+            </strong>
+            {" · "}
             {t(
               endpoints.length
                 ? "portalUI.noMatchesHint"
                 : "portalUI.noNodesHint",
             )}
-          </p>
+          </span>
           {Boolean(query || activeFilter !== "all") && (
             <Button
               className="sm"
@@ -708,11 +711,11 @@ export function EndpointDirectory({
                 setFilter("all");
               }}
             >
-              <RotateCcw size={14} aria-hidden="true" />
+              <RotateCcw size={13} aria-hidden="true" />
               {t("usersUI.clear")}
             </Button>
           )}
-        </Card>
+        </div>
       )}
     </section>
   );

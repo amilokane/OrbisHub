@@ -234,17 +234,17 @@ export function ObservatoryCard({
     );
   }
 
+  const isEmpty = Boolean(status || !summary || total === 0);
+
   return (
     <Card
       className="overviewPanel trafficCanvas"
+      data-empty={isEmpty || undefined}
       aria-label={t("dashboard.observatoryTitle")}
     >
       <header className="overviewPanelHeader trafficCanvasHeader">
-        <div>
-          <h2>{t("dashboard.observatoryTitle")}</h2>
-        </div>
         <fieldset
-          className="overviewTabs"
+          className="overviewUnderlineTabs"
           aria-label={t("dashboard.observatoryTitle")}
         >
           {(["trend", "hosts"] as const).map((mode) => (
@@ -262,11 +262,13 @@ export function ObservatoryCard({
             </button>
           ))}
         </fieldset>
-        <MetricSwitch
-          value={metric}
-          onChange={setMetric}
-          label={t("charts.direction")}
-        />
+        {view === "trend" && (
+          <MetricSwitch
+            value={metric}
+            onChange={setMetric}
+            label={t("charts.direction")}
+          />
+        )}
       </header>
       <div className="panelBodyGrow">{content}</div>
       <footer className="panelFooter">
@@ -389,15 +391,18 @@ export function TopologyProtocolCard({
   ).length;
   const extEnabled = data.external_nodes_enabled ?? 0;
 
+  const isProtoEmpty =
+    tab === "protocol" && Boolean(status || !summary || total === 0);
+
   return (
     <Card
       className="overviewPanel trafficCanvas"
+      data-empty={isProtoEmpty || undefined}
       aria-label={t("dashboard.stackTopologyTitle")}
     >
       <header className="overviewPanelHeader">
-        <h2>{t("dashboard.stackTopologyTitle")}</h2>
         <fieldset
-          className="overviewTabs activityTabs"
+          className="overviewUnderlineTabs"
           aria-label={t("dashboard.stackTopologyTitle")}
         >
           <button
@@ -646,38 +651,53 @@ export function ProtocolBreakdown({
         </div>
       )}
       <ul className="protocolLegend">
-        {data.map((row) => (
-          <li key={`${row.name}/${row.kernel}`}>
-            <div className="protocolLegendLine">
-              <LegendDot color={row.fill} />
-              <span className="protocolName">
-                <strong>{row.name}</strong>
-                {row.kernel && <small>{row.kernel}</small>}
-              </span>
-              <span
-                className="protocolAmount"
-                title={t("exactBytes", {
-                  n: row.value.toLocaleString(i18n.language),
-                })}
+        {data.map((row) => {
+          const isUnattributed =
+            !row.kernel && row.name === t("charts.unattributed");
+          const inner = (
+            <>
+              <div className="protocolLegendLine">
+                <LegendDot color={row.fill} />
+                <span className="protocolName">
+                  <strong>{row.name}</strong>
+                  {row.kernel && <small>{row.kernel}</small>}
+                </span>
+                <span
+                  className="protocolAmount"
+                  title={t("exactBytes", {
+                    n: row.value.toLocaleString(i18n.language),
+                  })}
+                >
+                  {bytes(row.value)}
+                </span>
+                <small className="protocolShare">{share(row.value)}</small>
+              </div>
+              <div
+                className="protocolTrack"
+                style={{ "--meter-color": row.fill } as CSSProperties}
               >
-                {bytes(row.value)}
-              </span>
-              <small className="protocolShare">{share(row.value)}</small>
-            </div>
-            <div
-              className="protocolTrack"
-              style={{ "--meter-color": row.fill } as CSSProperties}
-            >
-              <TrafficBar
-                size="sm"
-                level="normal"
-                value={row.value}
-                max={total}
-                label={[row.name, row.kernel].filter(Boolean).join(" · ")}
-              />
-            </div>
-          </li>
-        ))}
+                <TrafficBar
+                  size="sm"
+                  level="normal"
+                  value={row.value}
+                  max={total}
+                  label={[row.name, row.kernel].filter(Boolean).join(" · ")}
+                />
+              </div>
+            </>
+          );
+          return (
+            <li key={`${row.name}/${row.kernel}`}>
+              {isUnattributed ? (
+                inner
+              ) : (
+                <Link to="/inbounds" className="protocolLegendLink">
+                  {inner}
+                </Link>
+              )}
+            </li>
+          );
+        })}
       </ul>
     </div>
   );

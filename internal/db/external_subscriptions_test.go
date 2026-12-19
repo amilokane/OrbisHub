@@ -98,6 +98,8 @@ func TestBackupValidatesSubscriptionCount(t *testing.T) {
 	if err != nil || len(live) != 1 {
 		t.Fatalf("failed restore changed subscriptions: %v, %v", live, err)
 	}
+	b.SchemaVersion = 17
+	b.FormatRevision = 0
 	delete(b.Counts, "external_subscriptions")
 	if err := b.Validate(); err != nil {
 		t.Fatalf("legacy backup: %v", err)

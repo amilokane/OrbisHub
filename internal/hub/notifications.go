@@ -376,12 +376,13 @@ func (s *Server) scheduleOfflineLocked(id int64) {
 		s.gate.Lock()
 		defer s.gate.Unlock()
 		node, err := s.store.GetNode(id)
+		maint, _ := s.store.ActiveMaintenanceForNode(id, time.Now().Unix())
 		s.WS.mu.Lock()
 		defer s.WS.mu.Unlock()
 		if s.offline[id] != alert {
 			return
 		}
-		if err != nil || !node.Enabled || s.WS.peers[id] != nil {
+		if err != nil || !node.Enabled || s.WS.peers[id] != nil || (maint != nil && maint.PauseAlerts) {
 			delete(s.offline, id)
 			return
 		}
@@ -474,15 +475,20 @@ func (s *Server) checkScheduledAlerts(now time.Time, nodes []model.Node) error {
 		return err
 	}
 	cfg := settings.Telegram
-	if !anyAlertChannelEnabled(settings) || (!cfg.Events.QuotaAlert && !cfg.Events.ExpiryAlert) {
+	riderNotifyOn := settings.FeatureTGRiderBind && cfg.Enabled && strings.TrimSpace(cfg.BotToken) != ""
+	adminAlertsOn := anyAlertChannelEnabled(settings) && (cfg.Events.QuotaAlert || cfg.Events.ExpiryAlert)
+	if !adminAlertsOn && !riderNotifyOn {
 		return nil
 	}
 	quota := func(kind string, resourceID int64, name string, used, limit int64) {
-		if !cfg.Events.QuotaAlert || limit <= 0 {
+		if limit <= 0 {
 			return
 		}
 		// Round up the threshold in bytes without multiplying two large integers.
 		pct := int64(cfg.QuotaThresholdPct)
+		if pct <= 0 {
+			pct = 80
+		}
 		threshold := limit/100*pct + (limit%100*pct+99)/100
 		if used < threshold {
 			return
@@ -492,16 +498,26 @@ func (s *Server) checkScheduledAlerts(now time.Time, nodes []model.Node) error {
 		if used >= limit {
 			level, exhausted = "full", true
 		}
-		s.notifyRendered("quota_alert", key+":"+level, func(st model.SystemSettings, ts time.Time) notify.Message {
-			return notify.BuildQuotaAlert(kind, resourceID, name, used, limit, st.Telegram.QuotaThresholdPct, exhausted, st.HubPublicURL, ts)
-		}, 24*time.Hour)
+		if adminAlertsOn && cfg.Events.QuotaAlert {
+			s.notifyRendered("quota_alert", key+":"+level, func(st model.SystemSettings, ts time.Time) notify.Message {
+				return notify.BuildQuotaAlert(kind, resourceID, name, used, limit, st.Telegram.QuotaThresholdPct, exhausted, st.HubPublicURL, ts)
+			}, 24*time.Hour)
+		}
+		if kind == "user" && riderNotifyOn {
+			s.notifyRiderQuota(settings, resourceID, name, used, limit, exhausted, level)
+		}
 	}
 	expiry := func(kind string, resourceID int64, name, extra string, at time.Time) {
-		if cfg.Events.ExpiryAlert && at.After(now) && !at.After(now.Add(7*24*time.Hour)) {
+		if at.After(now) && !at.After(now.Add(7*24*time.Hour)) {
 			key := fmt.Sprintf("%s:%d", kind, resourceID)
-			s.notifyRendered("expiry_alert", key, func(st model.SystemSettings, ts time.Time) notify.Message {
-				return notify.BuildExpiryAlert(kind, resourceID, name, extra, at, st.HubPublicURL, ts)
-			}, 24*time.Hour)
+			if adminAlertsOn && cfg.Events.ExpiryAlert {
+				s.notifyRendered("expiry_alert", key, func(st model.SystemSettings, ts time.Time) notify.Message {
+					return notify.BuildExpiryAlert(kind, resourceID, name, extra, at, st.HubPublicURL, ts)
+				}, 24*time.Hour)
+			}
+			if kind == "user" && riderNotifyOn {
+				s.notifyRiderExpiry(settings, resourceID, name, at, now)
+			}
 		}
 	}
 	for _, n := range nodes {
@@ -517,17 +533,37 @@ func (s *Server) checkScheduledAlerts(now time.Time, nodes []model.Node) error {
 	if err != nil {
 		return err
 	}
+	nowUnix := now.Unix()
 	for _, u := range users {
-		status := u.Status(now.Unix())
-		if status != "active" && status != "exhausted" {
+		sources := model.UserEntitlementSources(u, u.Memberships, nowUnix)
+		if len(sources) == 0 {
+			status := u.Status(nowUnix)
+			if status != "active" && status != "exhausted" {
+				continue
+			}
+			quota("user", u.ID, u.Username, u.TrafficUsed, u.TrafficLimit)
+			if status == "active" && u.ExpireAt > 0 {
+				expiry("user", u.ID, u.Username, "", time.Unix(u.ExpireAt, 0))
+			}
 			continue
 		}
-		quota("user", u.ID, u.Username, u.TrafficUsed, u.TrafficLimit)
-		if status == "active" && u.ExpireAt > 0 {
-			expiry("user", u.ID, u.Username, "", time.Unix(u.ExpireAt, 0))
+		for _, src := range sources {
+			if src.Status != model.MembershipStatusActive && src.Status != model.MembershipStatusGrace && src.Status != model.MembershipStatusExhausted {
+				continue
+			}
+			label := u.Username
+			if src.Kind == "group" && src.GroupName != "" {
+				label = fmt.Sprintf("%s (%s)", u.Username, src.GroupName)
+			}
+			if !src.QuotaUnlimited && src.TrafficLimit > 0 {
+				quota("user", u.ID, label, src.TrafficUsed, src.TrafficLimit)
+			}
+			if src.Usable && src.ExpireAt > 0 {
+				expiry("user", u.ID, label, "", time.Unix(src.ExpireAt, 0))
+			}
 		}
 	}
-	if !cfg.Events.ExpiryAlert {
+	if !adminAlertsOn || !cfg.Events.ExpiryAlert {
 		return nil
 	}
 	certs, err := s.store.ListCertificates()
@@ -538,4 +574,84 @@ func (s *Server) checkScheduledAlerts(now time.Time, nodes []model.Node) error {
 		expiry("cert", cert.ID, cert.Name, cert.Domain, time.Unix(cert.NotAfter, 0))
 	}
 	return nil
+}
+
+func (s *Server) notifyRiderQuota(settings model.SystemSettings, userID int64, label string, used, limit int64, exhausted bool, level string) {
+	b, err := s.store.GetRiderBinding(userID, "telegram")
+	if err != nil || !b.NotifyQuota || strings.TrimSpace(b.ExternalID) == "" {
+		return
+	}
+	eventType := "rider_quota_alert"
+	targetKey := fmt.Sprintf("rider:%d:%s", userID, level)
+	title := "流量提醒"
+	var body string
+	if exhausted {
+		title = "流量已用尽"
+		body = fmt.Sprintf(
+			"<b>⚠️ 流量已用尽提醒</b>\n\n账号：<code>%s</code>\n当前已用：<code>%s / %s</code>\n\n如需继续使用，请联系车主增容或等待流量重置。",
+			html.EscapeString(label), notify.FormatBytes(used), notify.FormatBytes(limit),
+		)
+	} else {
+		pct := int64(0)
+		if limit > 0 {
+			pct = used * 100 / limit
+		}
+		body = fmt.Sprintf(
+			"<b>📊 流量使用提醒</b>\n\n账号：<code>%s</code>\n当前已用：<code>%s / %s</code>（约 %d%%）\n\n可发送 <code>/me</code> 随时查看最新用量。",
+			html.EscapeString(label), notify.FormatBytes(used), notify.FormatBytes(limit), pct,
+		)
+	}
+	s.sendRiderTelegram(settings.Telegram, b.ExternalID, eventType, targetKey, title, label, body)
+}
+
+func (s *Server) notifyRiderExpiry(settings model.SystemSettings, userID int64, label string, at, now time.Time) {
+	b, err := s.store.GetRiderBinding(userID, "telegram")
+	if err != nil || !b.NotifyExpiry || strings.TrimSpace(b.ExternalID) == "" {
+		return
+	}
+	days := int(at.Sub(now).Hours()/24) + 1
+	if days < 1 {
+		days = 1
+	}
+	eventType := "rider_expiry_alert"
+	targetKey := fmt.Sprintf("rider:%d", userID)
+	title := "到期提醒"
+	body := fmt.Sprintf(
+		"<b>⏳ 订阅即将到期提醒</b>\n\n账号：<code>%s</code>\n到期时间：<code>%s</code>（剩余约 %d 天）\n\n如需续期，请提前联系车主处理。",
+		html.EscapeString(label), at.UTC().Format("2006-01-02"), days,
+	)
+	s.sendRiderTelegram(settings.Telegram, b.ExternalID, eventType, targetKey, title, label, body)
+}
+
+func (s *Server) sendRiderTelegram(baseCfg model.TelegramConfig, chatID, eventType, targetKey, title, summary, htmlBody string) {
+	key := [2]string{eventType, targetKey}
+	if _, busy := s.notificationsInFlight.LoadOrStore(key, struct{}{}); busy {
+		return
+	}
+	s.goBackground(func() {
+		defer s.notificationsInFlight.Delete(key)
+		now := time.Now()
+		recent, err := s.store.RecentlyNotified(eventType, targetKey, now.Add(-24*time.Hour).Unix())
+		if err != nil || recent {
+			return
+		}
+		cfg := baseCfg
+		cfg.ChatID = chatID
+		sendErr := notify.SendTelegramHTML(context.Background(), s.notificationClient, cfg, htmlBody)
+		status := "sent"
+		errText := ""
+		if sendErr != nil {
+			status = "failed"
+			errText = redactSecret(sendErr.Error(), cfg.BotToken)
+		}
+		_ = s.store.AddNotificationLog(model.NotificationLog{
+			EventType: eventType,
+			TargetKey: targetKey,
+			Title:     title,
+			Message:   summary,
+			Status:    status,
+			Error:     errText,
+			CreatedAt: now.Unix(),
+		})
+	})
 }

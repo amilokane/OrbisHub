@@ -1,20 +1,33 @@
+.backupPanelBody {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.backupCardFoot {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: auto;
+  padding-top: 4px;
+}
+
 .backupPicker {
   position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 12px;
-  padding: 22px 16px;
-  border: 1px dashed var(--border);
-  border-radius: var(--radius-md, 9px);
-  background: color-mix(in oklch, var(--foreground) 2%, transparent);
+  min-height: 92px;
+  padding: 18px 16px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 8px;
+  background: var(--background);
   cursor: pointer;
 }
 .backupPicker:hover,
 .backupPicker[data-dragging="true"],
 .backupPicker:focus-within {
-  border-color: var(--ring);
-  background: var(--muted);
+  border-color: var(--foreground);
+  background: var(--surface-hover);
 }
 .backupPicker:has([aria-invalid="true"]) {
   border-color: var(--destructive);
@@ -35,8 +48,12 @@
   overflow-wrap: anywhere;
 }
 .backupPicker strong {
-  font-size: 14px;
-  font-weight: 550;
+  font-size: 13px;
+  font-weight: 560;
+}
+.backupPicker small {
+  font-size: 11.5px;
+  color: var(--muted-foreground);
 }
 .backupPicker input {
   position: absolute;
@@ -47,23 +64,27 @@
   cursor: pointer;
 }
 .backupError {
-  margin-bottom: 15px;
-  font-size: 13px;
+  margin: 0;
+  font-size: 12.5px;
   color: var(--destructive);
 }
 .backupDetails {
   display: grid;
-  gap: 15px;
-  margin-bottom: 18px;
+  gap: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
 }
 .backupDetails h3 {
-  font-size: 14px;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
 }
 .backupMetadata,
 .backupCounts {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 205px), 1fr));
-  column-gap: 24px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+  column-gap: 20px;
+  margin: 0;
 }
 .backupMetadata {
   row-gap: 6px;
@@ -73,7 +94,7 @@
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
-  padding-block: 7px;
+  padding-block: 6px;
   border-top: 1px solid var(--border);
 }
 .backupDetails dt {
@@ -81,9 +102,10 @@
   font-size: 12px;
 }
 .backupDetails dd {
+  margin: 0;
   overflow-wrap: anywhere;
-  font-size: 13px;
-  font-weight: 550;
+  font-size: 12.5px;
+  font-weight: 560;
 }
 .backupCounts dd {
   font-family: var(--font-mono);
@@ -92,26 +114,23 @@
 .backupConfirm {
   display: flex;
   align-items: flex-start;
-  gap: 9px;
-  font-size: 13px;
-}
-.backupNotice {
-  padding: 12px;
-  border-radius: 7px;
-  background: var(--muted);
-  color: var(--foreground);
+  gap: 8px;
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--muted-foreground);
 }
 .backupNotice svg,
 .backupConfirm input {
   margin-top: 2px;
 }
 .backupConfirm {
+  color: var(--foreground);
   cursor: pointer;
 }
 .backupConfirm input {
   flex: none;
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
   min-height: 0;
 }
 .btn.backupRestore:not(:disabled) {
@@ -132,46 +151,28 @@
 .btn.backupRestore:disabled {
   cursor: default;
 }
-.backupExportControls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-.backupExportControls input {
-  width: 210px;
-  min-height: 30px;
-  padding: 4px 9px;
-  font-size: 12.5px;
-}
+
 .backupScheduleForm {
   display: grid;
   gap: 14px;
   margin: 0;
 }
-.backupRunMeta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
-  border-radius: 7px;
-  background: var(--muted);
-  font-size: 12.5px;
-}
-.backupErrorInline {
-  color: var(--destructive);
-}
 .backupScheduleGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
+  align-items: start;
+}
+@container (max-width: 720px) {
+  .backupScheduleGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .backupTargetsRow {
   display: flex;
   flex-wrap: wrap;
-  gap: 16px;
-  padding-top: 4px;
+  gap: 18px;
+  padding-top: 2px;
 }
 .backupTargetToggle {
   display: inline-flex;
@@ -180,12 +181,47 @@
   font-size: 13px;
   cursor: pointer;
 }
+
+/* Flat hairline snapshot list inside auto-backup card (zero inner card boxes) */
+.backupSnapshotsDisclosure {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.backupSnapshotsDisclosure:first-child {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+.backupSnapshotsSummary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+  font-weight: 560;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  list-style: none;
+}
+.backupSnapshotsSummary::-webkit-details-marker {
+  display: none;
+}
+.backupSnapshotsSummary:hover {
+  color: var(--foreground);
+}
+.backupSnapshotsSummary svg:last-child {
+  transition: transform 140ms ease;
+}
+.backupSnapshotsDisclosure[open] > .backupSnapshotsSummary svg:last-child {
+  transform: rotate(180deg);
+}
 .backupSnapshotList {
   list-style: none;
   display: grid;
-  gap: 8px;
-  margin: 0;
+  margin: 10px 0 0;
   padding: 0;
+  border-top: 1px solid var(--border);
 }
 .backupSnapshotItem {
   display: flex;
@@ -193,9 +229,12 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 9px 12px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+.backupSnapshotItem:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
 }
 .backupSnapshotInfo {
   display: flex;
@@ -203,7 +242,5 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-}
-.backupEncryptedPass {
-  max-width: 360px;
+  font-size: 12.5px;
 }

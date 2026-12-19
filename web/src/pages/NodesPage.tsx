@@ -41,6 +41,9 @@ import { Deployment } from "../features/hosts/Deployment";
 import { FleetModal } from "../features/hosts/FleetModal";
 import { type HostAction, HostActions } from "../features/hosts/HostActions";
 import { HostCard } from "../features/hosts/HostCard";
+import { HostCloneModal } from "../features/hosts/HostCloneModal";
+import { HostImportConfigModal } from "../features/hosts/HostImportConfigModal";
+import { HostMaintenanceModal } from "../features/hosts/HostMaintenanceModal";
 import { HostRemoveDialog } from "../features/hosts/HostRemoveDialog";
 import {
   HostBilling,
@@ -59,6 +62,7 @@ import {
 import "../features/hosts/hosts.css";
 
 const storageKey = "orbishub.hosts.view";
+const pinnedKey = "orbishub.hosts.pinned";
 const hostSorts = [
   "default",
   "rate",
@@ -156,6 +160,16 @@ export default function NodesPage() {
   const [view, setView] = useState<ListView>(() =>
     localStorage.getItem(storageKey) === "table" ? "table" : "cards",
   );
+  const [pinnedIds] = useState<Set<number>>(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(pinnedKey) || "[]");
+      return new Set(
+        Array.isArray(raw) ? raw.map(Number).filter(Number.isFinite) : [],
+      );
+    } catch {
+      return new Set();
+    }
+  });
   const narrow = useNarrowViewport();
   const effectiveView: ListView = narrow ? "cards" : view;
   const chooseView = (next: ListView) => {
@@ -193,9 +207,15 @@ export default function NodesPage() {
           .toLowerCase()
           .includes(query),
     );
-    if (sort === "default") return filtered;
-    return [...filtered].sort((a, b) => compareNodes(a, b, sort));
-  }, [hosts, params, status, activeTag, query, sort]);
+    const sorted = [...filtered].sort((a, b) => {
+      const pa = pinnedIds.has(a.id) ? 0 : 1;
+      const pb = pinnedIds.has(b.id) ? 0 : 1;
+      if (pa !== pb) return pa - pb;
+      if (sort === "default") return 0;
+      return compareNodes(a, b, sort);
+    });
+    return sorted;
+  }, [hosts, params, status, activeTag, query, sort, pinnedIds]);
   const totals = hosts.reduce(
     (sum, n) => ({
       up: sum.up + (n.online ? (n.up_rate ?? 0) : 0),
@@ -496,6 +516,15 @@ export default function NodesPage() {
           targets={targets}
           onClose={() => open(null)}
         />
+      )}
+      {modal?.action === "maintenance" && node && (
+        <HostMaintenanceModal node={node} onClose={() => open(null)} />
+      )}
+      {modal?.action === "importConfig" && node && (
+        <HostImportConfigModal node={node} onClose={() => open(null)} />
+      )}
+      {modal?.action === "clone" && node && (
+        <HostCloneModal node={node} onClose={() => open(null)} />
       )}
       {(modal?.action === "create" || (modal?.action === "edit" && node)) && (
         <Dialog title={t(modal.action)} onClose={() => open(null)}>

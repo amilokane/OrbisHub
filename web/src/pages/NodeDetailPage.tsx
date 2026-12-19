@@ -31,8 +31,11 @@ import { Card, Dialog, Skeleton } from "../components/ui";
 import { kernelIssues, kernelTotals } from "../features/dashboard/health";
 import { Deployment } from "../features/hosts/Deployment";
 import type { HostAction } from "../features/hosts/HostActions";
+import { HostCloneModal } from "../features/hosts/HostCloneModal";
 import type { DDNSFormState } from "../features/hosts/HostDDNSCard";
 import { HostDetailHeader } from "../features/hosts/HostDetailHeader";
+import { HostImportConfigModal } from "../features/hosts/HostImportConfigModal";
+import { HostMaintenanceModal } from "../features/hosts/HostMaintenanceModal";
 import { HostOverviewTab } from "../features/hosts/HostOverviewTab";
 import { HostRemoveDialog } from "../features/hosts/HostRemoveDialog";
 import { HostTuningCard } from "../features/hosts/HostTuningCard";
@@ -378,6 +381,13 @@ function Detail({ id }: { id: number }) {
               onClose={close}
             />
           )}
+          {modal === "maintenance" && (
+            <HostMaintenanceModal node={n} onClose={close} />
+          )}
+          {modal === "importConfig" && (
+            <HostImportConfigModal node={n} onClose={close} />
+          )}
+          {modal === "clone" && <HostCloneModal node={n} onClose={close} />}
           {modal === "reset" && (
             <ConfirmDialog
               variant="danger"

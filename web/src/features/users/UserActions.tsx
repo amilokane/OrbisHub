@@ -6,7 +6,6 @@ import {
   Copy,
   DatabaseZap,
   ExternalLink,
-  History,
   KeyRound,
   Pencil,
   Power,
@@ -26,7 +25,7 @@ import {
   localSubscriptionPath,
   userSubscriptionURL,
 } from "../subscriptionLinks";
-import { type QuickChange, renewalTerms } from "./userOperations";
+import type { QuickChange } from "./userOperations";
 
 export type UserConfirmAction =
   | "reset-traffic"
@@ -90,7 +89,6 @@ export function UserActions({
   settings,
   busy,
   onEdit,
-  onAudit,
   onLogs,
   onShare,
   onTraffic,
@@ -101,17 +99,37 @@ export function UserActions({
   const { t } = useTranslation();
   const path = settings && localSubscriptionPath(settings, user);
   const portalLabel = t("usersUI.actions.portal");
+  const quickItems = [
+    ...(user.expire_at
+      ? [
+          {
+            id: "plus30",
+            label: t("usersUI.actions.renew", {
+              term: t("usersUI.form.plus30"),
+            }),
+            icon: <CalendarPlus size={15} />,
+            disabled: busy,
+            onSelect: () => onQuickChange(user, "plus30"),
+          },
+        ]
+      : []),
+    ...(user.traffic_limit
+      ? [
+          {
+            id: "capacity",
+            label: t("usersUI.actions.capacity"),
+            icon: <DatabaseZap size={15} />,
+            disabled: busy,
+            onSelect: () => onQuickChange(user, "capacity"),
+          },
+        ]
+      : []),
+  ];
   const menu = placement !== "cardFooter" && (
     <ActionMenu
       aria-label={t("usersUI.actions.moreNamed", { name: user.username })}
       groups={[
         [
-          {
-            id: "traffic",
-            label: t("usersUI.actions.traffic"),
-            icon: <ChartNoAxesCombined size={15} />,
-            onSelect: () => onTraffic(user),
-          },
           {
             id: "portal",
             label: portalLabel,
@@ -122,10 +140,10 @@ export function UserActions({
             },
           },
           {
-            id: "audit",
-            label: t("usersUI.actions.audit"),
-            icon: <History size={15} />,
-            onSelect: () => onAudit(user),
+            id: "traffic",
+            label: t("usersUI.actions.traffic"),
+            icon: <ChartNoAxesCombined size={15} />,
+            onSelect: () => onTraffic(user),
           },
           {
             id: "logs",
@@ -134,24 +152,7 @@ export function UserActions({
             onSelect: () => onLogs(user),
           },
         ],
-        [
-          ...renewalTerms.map((term) => ({
-            id: term,
-            label: t("usersUI.actions.renew", {
-              term: t(`usersUI.form.${term}`),
-            }),
-            icon: <CalendarPlus size={15} />,
-            disabled: busy || !user.expire_at,
-            onSelect: () => onQuickChange(user, term),
-          })),
-          {
-            id: "capacity",
-            label: t("usersUI.actions.capacity"),
-            icon: <DatabaseZap size={15} />,
-            disabled: busy || !user.traffic_limit,
-            onSelect: () => onQuickChange(user, "capacity"),
-          },
-        ],
+        ...(quickItems.length > 0 ? [quickItems] : []),
         [
           {
             id: "toggle",
@@ -181,13 +182,6 @@ export function UserActions({
             icon: <KeyRound size={15} />,
             disabled: busy,
             onSelect: () => onConfirm(user, "reset-token"),
-          },
-          {
-            id: "reset-credentials",
-            label: t("reset-credentials", "Reset connection credentials"),
-            icon: <KeyRound size={15} />,
-            disabled: busy,
-            onSelect: () => onConfirm(user, "reset-credentials"),
           },
           {
             id: "delete",

@@ -27,6 +27,7 @@ type HubConfig struct {
 type AgentConfig struct {
 	HubURL            string        `yaml:"hub_url"`
 	NodeToken         string        `yaml:"node_token"`
+	EnrollCode        string        `yaml:"enroll_code,omitempty"`
 	DataDir           string        `yaml:"data_dir"`
 	TrafficInterval   time.Duration `yaml:"traffic_interval"`
 	HeartbeatInterval time.Duration `yaml:"heartbeat_interval"`
@@ -159,17 +160,30 @@ func LoadHub(args []string) (HubConfig, error) {
 	return c, nil
 }
 func LoadAgent(args []string) (AgentConfig, error) {
-	m, _, e := layers(args, map[string]string{"data_dir": "./agent-data", "hub_url": "", "node_token": "", "heartbeat_interval": "10s", "traffic_interval": "10s"})
+	m, _, e := layers(args, map[string]string{"data_dir": "./agent-data", "hub_url": "", "node_token": "", "enroll_code": "", "heartbeat_interval": "10s", "traffic_interval": "10s"})
 	if e != nil {
 		return AgentConfig{}, e
 	}
 	d, e := time.ParseDuration(m["heartbeat_interval"])
-	if e != nil || d <= 0 || m["hub_url"] == "" || m["node_token"] == "" {
-		return AgentConfig{}, fmt.Errorf("hub-url, node-token and positive heartbeat-interval required")
+	if e != nil || d <= 0 || m["hub_url"] == "" || (m["node_token"] == "" && m["enroll_code"] == "") {
+		// Also permit starting without CLI token/code if persisted runtime identity already exists.
+		if e != nil || d <= 0 || m["hub_url"] == "" {
+			return AgentConfig{}, fmt.Errorf("hub-url, node-token (or enroll-code) and positive heartbeat-interval required")
+		}
+		if _, statErr := os.Stat(filepath.Join(m["data_dir"], "agent-identity.json")); statErr != nil {
+			return AgentConfig{}, fmt.Errorf("hub-url, node-token (or enroll-code) and positive heartbeat-interval required")
+		}
 	}
 	interval, e := time.ParseDuration(m["traffic_interval"])
 	if e != nil || interval <= 0 {
 		return AgentConfig{}, fmt.Errorf("positive traffic interval required")
 	}
-	return AgentConfig{m["hub_url"], m["node_token"], m["data_dir"], interval, d}, nil
+	return AgentConfig{
+		HubURL:            m["hub_url"],
+		NodeToken:         m["node_token"],
+		EnrollCode:        m["enroll_code"],
+		DataDir:           m["data_dir"],
+		TrafficInterval:   interval,
+		HeartbeatInterval: d,
+	}, nil
 }

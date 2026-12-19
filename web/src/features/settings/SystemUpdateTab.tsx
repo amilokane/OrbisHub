@@ -1,16 +1,13 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   AlertTriangle,
-  ArrowRight,
   ArrowUpCircle,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   ExternalLink,
+  FileText,
   LoaderCircle,
   RefreshCw,
   Server,
-  Sparkles,
   Terminal,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -20,7 +17,13 @@ import { toast } from "sonner";
 import { api, client } from "../../api";
 import { appPath } from "../../appPath";
 import { ConfirmDialog, CopyButton, ErrorState } from "../../components/common";
-import { Badge, Button, Card, Input, Skeleton } from "../../components/ui";
+import {
+  Badge,
+  Button,
+  Input,
+  Skeleton,
+  SlideDrawer,
+} from "../../components/ui";
 import { relativeTime } from "../../relativeTime";
 import "./update.css";
 
@@ -82,7 +85,8 @@ export function SystemUpdateTab() {
   const [restarting, setRestarting] = useState(false);
   const [agentFilter, setAgentFilter] = useState<AgentFilter>("all");
   const [agentQuery, setAgentQuery] = useState("");
-  const [notesExpanded, setNotesExpanded] = useState(false);
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [cmdOpen, setCmdOpen] = useState(false);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -194,18 +198,15 @@ export function SystemUpdateTab() {
   const outdatedAgents = data.agents.filter((a) => a.outdated);
   const currentAgents = data.agents.filter((a) => a.online && !a.outdated);
   const offlineAgents = data.agents.filter((a) => !a.online);
-  const upgradeableAgents = data.agents.filter(
-    (a) => a.online && a.supports_upgrade,
-  );
   const upgradeableOutdated = data.agents.filter(
     (a) => a.online && a.outdated && a.supports_upgrade,
   );
 
-  const heroState = data.check_error
-    ? "error"
+  const statusTone = data.check_error
+    ? "danger"
     : data.update_available
-      ? "available"
-      : "latest";
+      ? "warning"
+      : "success";
 
   const shortCommit = formatShortCommit(data.commit);
   const buildDate = formatMetaDate(data.build_time, i18n.language);
@@ -231,7 +232,10 @@ export function SystemUpdateTab() {
     return true;
   });
 
-  const showNotesBody = data.update_available || notesExpanded;
+  const showHostCmd =
+    !data.can_self_upgrade &&
+    Boolean(data.upgrade_command) &&
+    (cmdOpen || data.update_available);
 
   async function upgradeAllOutdated() {
     if (!upgradeableOutdated.length) return;
@@ -291,274 +295,239 @@ export function SystemUpdateTab() {
   ];
 
   return (
-    <div className="updPage">
-      {/* Top Hub Version Hero Banner */}
-      <Card
-        className="settingsCard updHeroCard"
-        data-state={heroState}
-        aria-labelledby="settings-update-hub-title"
-      >
-        <div className="updHeroTop">
-          <div className="updHeroTitle">
-            <span className={`updIconTile ${heroState}`}>
-              {heroState === "error" ? (
-                <AlertTriangle size={17} aria-hidden="true" />
-              ) : heroState === "available" ? (
-                <ArrowUpCircle size={17} aria-hidden="true" />
-              ) : (
-                <CheckCircle2 size={17} aria-hidden="true" />
-              )}
-            </span>
-            <div>
-              <div className="updTitleRow">
-                <h2 id="settings-update-hub-title">
-                  {t("systemUpdate.hubTitle")}
-                </h2>
-                {data.check_error ? (
-                  <Badge className="danger">
-                    {t("systemUpdate.checkFailed")}
-                  </Badge>
-                ) : data.update_available ? (
-                  <Badge className="warning">
-                    {t("systemUpdate.available")}
-                  </Badge>
-                ) : (
-                  <Badge className="success">
-                    <CheckCircle2 size={12} aria-hidden="true" />
-                    {t("systemUpdate.upToDate")}
-                  </Badge>
-                )}
-              </div>
-              <p>{t("systemUpdate.hubDesc")}</p>
-            </div>
-          </div>
+    <div className="settingsStack">
+      {/* Top Flat Header Bar (Directly on canvas, zero nested box) */}
+      <div className="settingsHeadBar">
+        <div className="settingsHeadLeft">
+          <span
+            className="settingsStatusDot"
+            data-tone={statusTone}
+            aria-hidden="true"
+          />
+          <strong>{t("systemUpdate.hubTitle")}</strong>
+          {data.check_error ? (
+            <Badge className="danger">{t("systemUpdate.checkFailed")}</Badge>
+          ) : data.update_available ? (
+            <Badge className="warning">{t("systemUpdate.available")}</Badge>
+          ) : (
+            <Badge className="success">
+              <CheckCircle2 size={12} aria-hidden="true" />
+              {t("systemUpdate.upToDate")}
+            </Badge>
+          )}
+        </div>
 
-          <div className="updHeroActions">
-            {data.release_url && (
-              <a
-                href={data.release_url}
-                target="_blank"
-                rel="noreferrer"
-                className="btn ghost sm"
-              >
-                <ExternalLink size={13} aria-hidden="true" />
-                {t("systemUpdate.releaseLink")}
-              </a>
-            )}
+        <div className="settingsHeadActions">
+          {data.release_notes && (
+            <Button className="ghost sm" onClick={() => setNotesOpen(true)}>
+              <FileText size={13} aria-hidden="true" />
+              {t("systemUpdate.releaseNotes")}
+            </Button>
+          )}
+          {!data.can_self_upgrade && data.upgrade_command && (
             <Button
-              className="subtle sm"
-              disabled={batchTotal !== null || checkNow.isPending || restarting}
-              onClick={() => checkNow.mutate()}
+              className="ghost sm"
+              aria-expanded={showHostCmd}
+              onClick={() => setCmdOpen((v) => !v)}
             >
-              <RefreshCw
-                size={14}
-                className={checkNow.isPending ? "updSpin" : undefined}
-                aria-hidden="true"
-              />
+              <Terminal size={13} aria-hidden="true" />
+              {t("systemUpdate.hostUpgradeCmd")}
+            </Button>
+          )}
+          {data.release_url && (
+            <a
+              href={data.release_url}
+              target="_blank"
+              rel="noreferrer"
+              className="btn ghost sm"
+            >
+              <ExternalLink size={13} aria-hidden="true" />
+              {t("systemUpdate.releaseLink")}
+            </a>
+          )}
+          <Button
+            className="subtle sm"
+            disabled={batchTotal !== null || checkNow.isPending || restarting}
+            onClick={() => checkNow.mutate()}
+          >
+            <RefreshCw
+              size={13}
+              className={checkNow.isPending ? "updSpin" : undefined}
+              aria-hidden="true"
+            />
+            {t(
+              checkNow.isPending
+                ? "systemUpdate.checking"
+                : "systemUpdate.checkNow",
+            )}
+          </Button>
+          {data.can_self_upgrade && data.update_available && (
+            <Button
+              className="primary sm"
+              disabled={
+                batchTotal !== null || upgradeHub.isPending || restarting
+              }
+              onClick={() => setPending("hub")}
+            >
+              <ArrowUpCircle size={14} aria-hidden="true" />
               {t(
-                checkNow.isPending
-                  ? "systemUpdate.checking"
-                  : "systemUpdate.checkNow",
+                restarting
+                  ? "systemUpdate.waitingRestart"
+                  : upgradeHub.isPending
+                    ? "systemUpdate.upgrading"
+                    : "systemUpdate.upgradeHub",
               )}
             </Button>
-            {data.can_self_upgrade && data.update_available && (
-              <Button
-                className="primary sm"
-                disabled={
-                  batchTotal !== null || upgradeHub.isPending || restarting
-                }
-                onClick={() => setPending("hub")}
-              >
-                <ArrowUpCircle size={14} aria-hidden="true" />
-                {t(
-                  restarting
-                    ? "systemUpdate.waitingRestart"
-                    : upgradeHub.isPending
-                      ? "systemUpdate.upgrading"
-                      : "systemUpdate.upgradeHub",
-                )}
-              </Button>
+          )}
+        </div>
+      </div>
+
+      {/* Standalone 4-Col 1px Connected Hairline Strip (Matches Dashboard KPI strip) */}
+      <dl className="settingsMetricStrip">
+        <div className="settingsMetricCell">
+          <dt>{t("systemUpdate.currentVersion")}</dt>
+          <dd>v{data.current_version}</dd>
+          <div className="settingsMetricSub">
+            {shortCommit ? <code>{shortCommit}</code> : null}
+            {shortCommit && buildDate ? <span>·</span> : null}
+            {buildDate ? (
+              <span>{buildDate}</span>
+            ) : !shortCommit ? (
+              <span>{t("systemUpdate.runningNow")}</span>
+            ) : null}
+          </div>
+        </div>
+
+        <div className="settingsMetricCell">
+          <dt>{t("systemUpdate.latestVersion")}</dt>
+          <dd data-tone={data.update_available ? "warning" : undefined}>
+            {data.latest_version
+              ? `v${data.latest_version}`
+              : t("hostsUI.unknown")}
+          </dd>
+          <div className="settingsMetricSub">
+            {publishedDate ? (
+              <span title={publishedDate}>
+                {t("systemUpdate.publishedAt", {
+                  time: publishedRel || publishedDate,
+                })}
+              </span>
+            ) : data.check_error ? (
+              <span>{t("systemUpdate.checkFailedHint")}</span>
+            ) : (
+              <span>GitHub Releases</span>
             )}
           </div>
         </div>
 
-        <dl className="updVersionGrid">
-          <div className="updVersionBox">
-            <dt>{t("systemUpdate.currentVersion")}</dt>
-            <dd>
-              <code className="updVersionNum">v{data.current_version}</code>
-            </dd>
-            <div className="updVersionSub">
-              {shortCommit ? <code>{shortCommit}</code> : null}
-              {shortCommit && buildDate ? <span>·</span> : null}
-              {buildDate ? <span>{buildDate}</span> : null}
-              {!shortCommit && !buildDate ? (
-                <span>{t("systemUpdate.runningNow")}</span>
-              ) : null}
-            </div>
-          </div>
-
-          <div className="updVersionBox" data-highlight={data.update_available}>
-            <dt>{t("systemUpdate.latestVersion")}</dt>
-            <dd>
-              {data.latest_version ? (
-                <span className="updVersionDelta">
-                  <code className="updVersionNum">v{data.latest_version}</code>
-                  {data.update_available && (
-                    <span className="updDeltaTag">
-                      <ArrowRight size={12} aria-hidden="true" />
-                      {t("systemUpdate.available")}
-                    </span>
-                  )}
-                </span>
-              ) : (
-                <span className="updVersionUnknown">
-                  {t("hostsUI.unknown")}
-                </span>
+        <div className="settingsMetricCell">
+          <dt>{t("systemUpdate.deployMode")}</dt>
+          <dd>{data.deployment_mode}</dd>
+          <div className="settingsMetricSub">
+            <span>
+              {t(
+                data.can_self_upgrade
+                  ? "systemUpdate.modeSelfUpgrade"
+                  : "systemUpdate.modeHostCommand",
               )}
-            </dd>
-            <div className="updVersionSub">
-              {publishedDate ? (
-                <span title={publishedDate}>
-                  {t("systemUpdate.publishedAt", {
-                    time: publishedRel || publishedDate,
-                  })}
-                </span>
-              ) : data.check_error ? (
-                <span>{t("systemUpdate.checkFailedHint")}</span>
-              ) : (
-                <span>GitHub Releases</span>
-              )}
-            </div>
+            </span>
           </div>
+        </div>
 
-          <div className="updVersionBox">
-            <dt>{t("systemUpdate.deployMode")}</dt>
-            <dd className="updModeRow">
-              <Badge>{data.deployment_mode}</Badge>
-            </dd>
-            <div className="updVersionSub">
-              <span>
-                {t(
-                  data.can_self_upgrade
-                    ? "systemUpdate.modeSelfUpgrade"
-                    : "systemUpdate.modeHostCommand",
-                )}
-              </span>
-            </div>
+        <div className="settingsMetricCell">
+          <dt>{t("systemUpdate.agentsTitle")}</dt>
+          <dd
+            data-tone={
+              outdatedAgents.length > 0
+                ? "warning"
+                : onlineAgents.length > 0
+                  ? "success"
+                  : undefined
+            }
+          >
+            {onlineAgents.length} / {data.agents.length}
+          </dd>
+          <div className="settingsMetricSub">
+            <span>
+              {t("systemUpdate.statOnline")} · {outdatedAgents.length}{" "}
+              {t("systemUpdate.outdated")}
+            </span>
           </div>
-        </dl>
+        </div>
+      </dl>
 
-        {restarting && (
-          <output className="updStatusBanner info">
-            <LoaderCircle size={15} className="updSpin" aria-hidden="true" />
-            <span>{t("systemUpdate.waitingRestart")}</span>
-          </output>
-        )}
+      {restarting && (
+        <output className="settingsInlineNotice">
+          <LoaderCircle size={14} className="updSpin" aria-hidden="true" />
+          <span>{t("systemUpdate.waitingRestart")}</span>
+        </output>
+      )}
 
-        {data.check_error && (
-          <div className="updStatusBanner danger" role="alert">
-            <AlertTriangle size={15} aria-hidden="true" />
-            <div className="updBannerBody">
-              <strong>{data.check_error}</strong>
-              <small>
-                {t("systemUpdate.proxyTip")}{" "}
-                <Link to="/settings?tab=general" className="updInlineLink">
-                  {t("settingsUI.tabs.general")}
-                </Link>
-              </small>
-            </div>
-          </div>
-        )}
-      </Card>
-
-      {/* Release Notes & Host Upgrade Command */}
-      {(data.release_notes || !data.can_self_upgrade) && (
-        <div
-          className={`updDetailGrid ${
-            data.release_notes && !data.can_self_upgrade ? "twoCol" : ""
-          }`}
-        >
-          {data.release_notes && (
-            <Card className="settingsCard updPanelCard">
-              <header className="updPanelHead">
-                <div className="updPanelTitle">
-                  <span className="updIconTile info sm">
-                    <Sparkles size={15} aria-hidden="true" />
-                  </span>
-                  <div>
-                    <h3>{t("systemUpdate.releaseNotes")}</h3>
-                    <p>
-                      {data.release_tag || `v${data.latest_version}`}
-                      {publishedDate ? ` · ${publishedDate}` : ""}
-                    </p>
-                  </div>
-                </div>
-                {!data.update_available && (
-                  <Button
-                    className="ghost sm"
-                    onClick={() => setNotesExpanded((v) => !v)}
-                  >
-                    {notesExpanded ? (
-                      <ChevronUp size={14} aria-hidden="true" />
-                    ) : (
-                      <ChevronDown size={14} aria-hidden="true" />
-                    )}
-                    {t(
-                      notesExpanded
-                        ? "systemUpdate.collapseNotes"
-                        : "systemUpdate.expandNotes",
-                    )}
-                  </Button>
-                )}
-              </header>
-              {showNotesBody && (
-                <pre className="updNotesBox">{data.release_notes}</pre>
-              )}
-            </Card>
-          )}
-
-          {!data.can_self_upgrade && (
-            <Card className="settingsCard updPanelCard">
-              <header className="updPanelHead">
-                <div className="updPanelTitle">
-                  <span className="updIconTile sm">
-                    <Terminal size={15} aria-hidden="true" />
-                  </span>
-                  <div>
-                    <h3>{t("systemUpdate.hostUpgradeCmd")}</h3>
-                    <p>{t("systemUpdate.hostUpgradeHint")}</p>
-                  </div>
-                </div>
-                <CopyButton value={data.upgrade_command} />
-              </header>
-              <pre className="updCmdBox">
-                <code>{data.upgrade_command}</code>
-              </pre>
-            </Card>
-          )}
+      {data.check_error && (
+        <div className="settingsInlineNotice" data-tone="danger" role="alert">
+          <AlertTriangle size={14} aria-hidden="true" />
+          <span className="updNoticeText">
+            <strong>{data.check_error}</strong>
+            <span className="settingsHeadMeta">
+              {" · "}
+              {t("systemUpdate.proxyTip")}{" "}
+              <Link to="/settings?tab=general" className="updInlineLink">
+                {t("settingsUI.tabs.general")}
+              </Link>
+            </span>
+          </span>
         </div>
       )}
 
-      {/* Node Agent Fleet Upgrade Card */}
-      <Card
-        className="settingsCard updPanelCard"
-        aria-labelledby="settings-update-agents-title"
-      >
-        <header className="updPanelHead">
-          <div className="updPanelTitle">
-            <span className="updIconTile info">
-              <Server size={16} aria-hidden="true" />
+      {showHostCmd && (
+        <div className="updCmdPanel">
+          <div className="updCmdHead">
+            <span className="settingsHeadMeta">
+              {t("systemUpdate.hostUpgradeHint")}
             </span>
-            <div>
-              <h2 id="settings-update-agents-title">
-                {t("systemUpdate.agentsTitle")}
-              </h2>
-              <p>{t("systemUpdate.agentsDesc")}</p>
-            </div>
+            <CopyButton value={data.upgrade_command} />
+          </div>
+          <pre className="updCmdBox">
+            <code>{data.upgrade_command}</code>
+          </pre>
+        </div>
+      )}
+
+      {/* Flat Agent Version Table directly on canvas (Matches Dashboard Host Matrix) */}
+      <section className="updFleetSection" aria-labelledby="upd-agents-heading">
+        <div className="updFleetHead">
+          <div className="updFleetLeft">
+            <h2 id="upd-agents-heading">{t("systemUpdate.agentsTitle")}</h2>
+            {data.agents.length > 3 && (
+              <fieldset
+                className="updFilterTabs"
+                aria-label={t("systemUpdate.agentsTitle")}
+              >
+                {filterTabs.map((tab) => (
+                  <button
+                    type="button"
+                    key={tab.id}
+                    className="updFilterTab"
+                    aria-pressed={agentFilter === tab.id}
+                    onClick={() => setAgentFilter(tab.id)}
+                  >
+                    <span>{tab.label}</span>
+                    <span className="updTabCount">{tab.count}</span>
+                  </button>
+                ))}
+              </fieldset>
+            )}
           </div>
 
-          <div className="updHeroActions">
+          <div className="settingsHeadActions">
+            {data.agents.length > 4 && (
+              <Input
+                className="updAgentSearch"
+                value={agentQuery}
+                onChange={(e) => setAgentQuery(e.target.value)}
+                placeholder={t("systemUpdate.searchAgents")}
+              />
+            )}
             {batchTotal !== null && (
               <Badge className="info">
                 <LoaderCircle
@@ -582,179 +551,128 @@ export function SystemUpdateTab() {
               </Button>
             )}
           </div>
-        </header>
-
-        <dl className="updStatStrip">
-          <div className="updStatBox">
-            <dt>{t("systemUpdate.statTotalHosts")}</dt>
-            <dd>{data.agents.length}</dd>
-          </div>
-          <div className="updStatBox">
-            <dt>{t("systemUpdate.statOnline")}</dt>
-            <dd data-tone={onlineAgents.length > 0 ? "success" : undefined}>
-              {onlineAgents.length}
-            </dd>
-          </div>
-          <div className="updStatBox">
-            <dt>{t("systemUpdate.statOutdated")}</dt>
-            <dd data-tone={outdatedAgents.length > 0 ? "warning" : "success"}>
-              {outdatedAgents.length}
-            </dd>
-          </div>
-          <div className="updStatBox">
-            <dt>{t("systemUpdate.statRemoteReady")}</dt>
-            <dd>{upgradeableAgents.length}</dd>
-          </div>
-        </dl>
+        </div>
 
         {data.agents.length === 0 ? (
           <div className="updEmpty">
-            <Server size={20} aria-hidden="true" />
+            <Server size={18} aria-hidden="true" />
             <p>{t("systemUpdate.noAgents")}</p>
           </div>
+        ) : filteredAgents.length === 0 ? (
+          <div className="updEmpty">
+            <p>{t("systemUpdate.noMatchingAgents")}</p>
+          </div>
         ) : (
-          <>
-            <div className="updAgentToolbar">
-              <fieldset
-                className="updFilterPills"
-                aria-label={t("systemUpdate.agentsTitle")}
-              >
-                {filterTabs.map((tab) => (
-                  <button
-                    type="button"
-                    key={tab.id}
-                    className="updFilterPill"
-                    aria-pressed={agentFilter === tab.id}
-                    onClick={() => setAgentFilter(tab.id)}
-                  >
-                    <span>{tab.label}</span>
-                    <span className="updPillCount">{tab.count}</span>
-                  </button>
-                ))}
-              </fieldset>
-              {data.agents.length > 4 && (
-                <Input
-                  className="updAgentSearch"
-                  value={agentQuery}
-                  onChange={(e) => setAgentQuery(e.target.value)}
-                  placeholder={t("systemUpdate.searchAgents")}
-                />
-              )}
-            </div>
-
-            {filteredAgents.length === 0 ? (
-              <div className="updEmpty">
-                <p>{t("systemUpdate.noMatchingAgents")}</p>
-              </div>
-            ) : (
-              <div className="updAgentTableWrap">
-                <table
-                  className="updAgentTable"
-                  aria-label={t("systemUpdate.agentsTitle")}
-                >
-                  <thead>
-                    <tr>
-                      <th scope="col">{t("systemUpdate.colHost")}</th>
-                      <th scope="col">{t("systemUpdate.colOnline")}</th>
-                      <th scope="col">{t("systemUpdate.colVersion")}</th>
-                      <th scope="col">{t("systemUpdate.colCapability")}</th>
-                      <th scope="col" className="updColAction">
-                        {t("systemUpdate.colAction")}
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredAgents.map((agent) => {
-                      const isUpgradingThis =
-                        upgradeAgent.isPending &&
-                        upgradeAgent.variables?.id === agent.id;
-                      const formattedVer = formatAgentVersion(
-                        agent.agent_version,
-                      );
-                      return (
-                        <tr key={agent.id}>
-                          <td>
-                            <Link
-                              to={`/hosts/${agent.id}`}
-                              className="updHostLink"
-                            >
-                              <strong>{agent.name}</strong>
-                              <code>#{agent.id}</code>
-                            </Link>
-                          </td>
-                          <td>
-                            <Badge className={agent.online ? "success" : ""}>
-                              <span
-                                className="updDot"
-                                data-online={agent.online}
-                                aria-hidden="true"
-                              />
-                              {t(agent.online ? "online" : "offline")}
-                            </Badge>
-                          </td>
-                          <td>
-                            <div className="updAgentVerCell">
-                              <code>
-                                {formattedVer || t("hostsUI.unknown")}
-                              </code>
-                              {agent.online &&
-                                (agent.outdated ? (
-                                  <Badge className="warning">
-                                    {t("systemUpdate.outdated")}
-                                  </Badge>
-                                ) : formattedVer ? (
-                                  <Badge className="success">
-                                    {t("systemUpdate.upToDate")}
-                                  </Badge>
-                                ) : null)}
-                            </div>
-                          </td>
-                          <td className="updCapCell">
-                            {agent.online
-                              ? agent.supports_upgrade
-                                ? t("systemUpdate.capRemote")
-                                : t("systemUpdate.agentManualHint")
-                              : t("offline")}
-                          </td>
-                          <td className="updColAction">
-                            {agent.online && agent.supports_upgrade ? (
-                              <Button
-                                className={
-                                  agent.outdated ? "primary sm" : "subtle sm"
-                                }
-                                disabled={
-                                  batchTotal !== null || upgradeAgent.isPending
-                                }
-                                onClick={() =>
-                                  upgradeAgent.mutate({
-                                    id: agent.id,
-                                    version: data.release_tag || "latest",
-                                  })
-                                }
-                              >
-                                <ArrowUpCircle size={13} aria-hidden="true" />
-                                {t(
-                                  isUpgradingThis
-                                    ? "systemUpdate.upgrading"
-                                    : agent.outdated
-                                      ? "systemUpdate.upgradeAgent"
-                                      : "systemUpdate.redeployAgent",
-                                )}
-                              </Button>
-                            ) : (
-                              <span className="updMutedDash">—</span>
+          <div className="updAgentTableWrap">
+            <table
+              className="updAgentTable"
+              aria-label={t("systemUpdate.agentsTitle")}
+            >
+              <thead>
+                <tr>
+                  <th scope="col">{t("systemUpdate.colHost")}</th>
+                  <th scope="col">{t("systemUpdate.colOnline")}</th>
+                  <th scope="col">{t("systemUpdate.colVersion")}</th>
+                  <th scope="col">{t("systemUpdate.colCapability")}</th>
+                  <th scope="col" className="updColAction">
+                    {t("systemUpdate.colAction")}
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredAgents.map((agent) => {
+                  const isUpgradingThis =
+                    upgradeAgent.isPending &&
+                    upgradeAgent.variables?.id === agent.id;
+                  const formattedVer = formatAgentVersion(agent.agent_version);
+                  return (
+                    <tr key={agent.id}>
+                      <td>
+                        <Link to={`/hosts/${agent.id}`} className="updHostLink">
+                          <span
+                            className="updDot"
+                            data-online={agent.online}
+                            aria-hidden="true"
+                          />
+                          <strong>{agent.name}</strong>
+                          <code>#{agent.id}</code>
+                        </Link>
+                      </td>
+                      <td>
+                        <span className="updStatusText">
+                          {t(agent.online ? "online" : "offline")}
+                        </span>
+                      </td>
+                      <td>
+                        <div className="updAgentVerCell">
+                          <code>{formattedVer || t("hostsUI.unknown")}</code>
+                          {agent.online &&
+                            (agent.outdated ? (
+                              <Badge className="warning">
+                                {t("systemUpdate.outdated")}
+                              </Badge>
+                            ) : formattedVer ? (
+                              <Badge className="success">
+                                {t("systemUpdate.upToDate")}
+                              </Badge>
+                            ) : null)}
+                        </div>
+                      </td>
+                      <td className="updCapCell">
+                        {agent.online
+                          ? agent.supports_upgrade
+                            ? t("systemUpdate.capRemote")
+                            : t("systemUpdate.agentManualHint")
+                          : "—"}
+                      </td>
+                      <td className="updColAction">
+                        {agent.online && agent.supports_upgrade ? (
+                          <Button
+                            className={
+                              agent.outdated ? "primary sm" : "ghost sm"
+                            }
+                            disabled={
+                              batchTotal !== null || upgradeAgent.isPending
+                            }
+                            onClick={() =>
+                              upgradeAgent.mutate({
+                                id: agent.id,
+                                version: data.release_tag || "latest",
+                              })
+                            }
+                          >
+                            <ArrowUpCircle size={13} aria-hidden="true" />
+                            {t(
+                              isUpgradingThis
+                                ? "systemUpdate.upgrading"
+                                : agent.outdated
+                                  ? "systemUpdate.upgradeAgent"
+                                  : "systemUpdate.redeployAgent",
                             )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </>
+                          </Button>
+                        ) : (
+                          <span className="updMutedDash">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         )}
-      </Card>
+      </section>
+
+      {notesOpen && data.release_notes && (
+        <SlideDrawer
+          title={t("systemUpdate.releaseNotes")}
+          subtitle={`${data.release_tag || `v${data.latest_version}`}${publishedDate ? ` · ${publishedDate}` : ""}`}
+          width={560}
+          onClose={() => setNotesOpen(false)}
+        >
+          <pre className="updNotesBox">{data.release_notes}</pre>
+        </SlideDrawer>
+      )}
 
       {pending && (
         <ConfirmDialog

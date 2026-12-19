@@ -3,7 +3,7 @@ set -euo pipefail
 umask 077
 
 die() { echo "$*" >&2; exit 1; }
-usage() { echo 'install-agent.sh [--bin FILE | --version VER] [--tuning-only] [--github-proxy URL] [--hub-url URL --node-token TOKEN [--data-dir DIR]] | --uninstall'; }
+usage() { echo 'install-agent.sh [--bin FILE | --version VER] [--tuning-only] [--github-proxy URL] [--hub-url URL (--enroll-code CODE | --node-token TOKEN) [--data-dir DIR]] | --uninstall'; }
 repo="amilokane/OrbisHub"
 unit=/etc/systemd/system/orbishub-agent.service
 conf=/etc/orbishub-agent.env
@@ -36,17 +36,17 @@ write_updater() {
 NODE_UPDATER
   fi
 }
-bin= version=latest gh_proxy= url= token= data= uninstall=false
+bin= version=latest gh_proxy= url= token= enroll_code= data= uninstall=false
 while (($#)); do
   case "$1" in
     --help|-h) usage; exit 0 ;;
     --uninstall) uninstall=true; shift ;;
     --tuning-only) tuning_only=true; shift ;;
-    --bin|--version|--github-proxy|--hub-url|--node-token|--data-dir)
+    --bin|--version|--github-proxy|--hub-url|--node-token|--enroll-code|--data-dir)
       [[ $# -ge 2 && -n $2 && $2 != --* ]] || die "Missing value for $1"
       case "$1" in
         --bin) bin=$2 ;; --version) version=$2 ;; --github-proxy) gh_proxy=$2 ;;
-        --hub-url) url=$2 ;; --node-token) token=$2 ;; --data-dir) data=$2 ;;
+        --hub-url) url=$2 ;; --node-token) token=$2 ;; --enroll-code) enroll_code=$2 ;; --data-dir) data=$2 ;;
       esac
       shift 2 ;;
     *) usage >&2; exit 2 ;;
@@ -69,11 +69,15 @@ if $uninstall; then
   echo 'Agent removed. Service account and data directory retained.'; exit 0
 fi
 case "$(uname -m)" in x86_64) arch=amd64 ;; aarch64|arm64) arch=arm64 ;; *) die 'Unsupported architecture' ;; esac
-if ! $tuning_only && [[ -n $url || -n $token || -n $data || ! -f $conf ]]; then
+if ! $tuning_only && [[ -n $url || -n $token || -n $enroll_code || -n $data || ! -f $conf ]]; then
   data=${data:-/var/lib/orbishub-agent}
   url_pattern='^(https?|wss?)://[][a-zA-Z0-9.:-]+(/[-a-zA-Z0-9_.~%/]*)?$'
   [[ $url =~ $url_pattern ]] || die 'Expected Hub base URL without credentials or query'
-  [[ $token =~ ^[a-zA-Z0-9_.-]+$ ]] || die 'Invalid or missing node token'
+  if [[ -n $enroll_code ]]; then
+    [[ $enroll_code =~ ^[a-zA-Z0-9_.-]+$ ]] || die 'Invalid enrollment code'
+  else
+    [[ $token =~ ^[a-zA-Z0-9_.-]+$ ]] || die 'Invalid or missing node token'
+  fi
   [[ $data =~ ^/[a-zA-Z0-9_./-]+$ && $(realpath -m -- "$data") == "$data" ]] || die 'Expected canonical absolute data directory'
 fi
 if [[ -n $gh_proxy ]]; then
@@ -205,7 +209,11 @@ fi
 mv -f -- "$stage" "$service_target"
 ln -sfn "$service_target" "$symlink"
 if [[ -n $data ]]; then
-  printf 'ORBISHUB_HUB_URL=%s\nORBISHUB_NODE_TOKEN=%s\nORBISHUB_DATA_DIR=%s\n' "$url" "$token" "$data" > "$envtmp"
+  if [[ -n $enroll_code ]]; then
+    printf 'ORBISHUB_HUB_URL=%s\nORBISHUB_ENROLL_CODE=%s\nORBISHUB_DATA_DIR=%s\n' "$url" "$enroll_code" "$data" > "$envtmp"
+  else
+    printf 'ORBISHUB_HUB_URL=%s\nORBISHUB_NODE_TOKEN=%s\nORBISHUB_DATA_DIR=%s\n' "$url" "$token" "$data" > "$envtmp"
+  fi
   mv -f -- "$envtmp" "$conf"
 fi
 cat > "$unit" <<UNIT

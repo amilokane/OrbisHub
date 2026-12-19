@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { CalendarClock, Check, Copy } from "lucide-react";
+import { CalendarClock, Check, Copy, Wrench } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, type To } from "react-router-dom";
@@ -172,6 +172,17 @@ export function HostDetailHeader({
         <div className="detailIdentityLine">
           <h1>{node.name}</h1>
           <StatusBadge online={node.online} />
+          {node.maintenance && node.maintenance.status !== "ended" && (
+            <Badge
+              className="warning"
+              title={node.maintenance.reason || undefined}
+            >
+              <Wrench size={12} aria-hidden="true" />
+              {t(`maintenance.status.${node.maintenance.status}`, {
+                defaultValue: node.maintenance.status,
+              })}
+            </Badge>
+          )}
           <HostRoleBadges node={node} />
           <HostPendingAction node={node} />
           {expiry?.tone && (

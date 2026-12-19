@@ -15,7 +15,7 @@ import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import { type LatencyTarget, type Node, bytes } from "../../api";
 import { TrafficBar } from "../../components/common";
-import { Button, Card } from "../../components/ui";
+import { Button } from "../../components/ui";
 import { relativeTime } from "../../relativeTime";
 import { HostRoleBadges } from "../hosts/HostRoleBadges";
 import { LatencyCell } from "../latency/LatencyCell";
@@ -42,7 +42,7 @@ const filters = {
 } as const;
 type Filter = keyof typeof filters;
 type HostOverviewMode = "cards" | "table";
-const viewStorageKey = "orbishub.overview.hostsView";
+const viewStorageKey = "orbishub.overview.hostsView.v2";
 
 type HealthTone = "healthy" | "warning" | "critical" | "muted";
 
@@ -104,9 +104,9 @@ function CarrierLatencyPills({
 
   return (
     <div className="carrierHeatmap">
-      <div className="carrierPillsRow">
-        {shown.length > 0 ? (
-          shown.map((pt) => {
+      {shown.length > 0 && (
+        <div className="carrierPillsRow">
+          {shown.map((pt) => {
             const sev = severity(pt);
             const label = targetDisplayName(pt.name, t);
             return (
@@ -135,24 +135,14 @@ function CarrierLatencyPills({
                 )}
               </span>
             );
-          })
-        ) : (
-          <span className="fleetMissing">
-            {t(
-              node.latency_targets?.points.length === 0
-                ? "latencyUI.disabled"
-                : node.online
-                  ? "latencyUI.pending"
-                  : "latencyUI.unavailable",
-            )}
-          </span>
-        )}
-        {points.length > limit && (
-          <span className="carrierOverflow">+{points.length - limit}</span>
-        )}
-      </div>
+          })}
+          {points.length > limit && (
+            <span className="carrierOverflow">+{points.length - limit}</span>
+          )}
+        </div>
+      )}
       <div className="carrierMetaRow">
-        {(v4 || v6) && (
+        {v4 || v6 ? (
           <div
             className="fleetRoute"
             title={routeTarget ? targetDisplayName(routeTarget, t) : undefined}
@@ -160,7 +150,9 @@ function CarrierLatencyPills({
             <RouteTag short route={v4} />
             <V6RouteTag route={v4} routeV6={v6} />
           </div>
-        )}
+        ) : shown.length === 0 ? (
+          <span className="fleetMissing">{t("dashboard.lineLatency")}</span>
+        ) : null}
         <div className="carrierInspector">
           <LatencyCell node={node} targets={targets} />
         </div>
@@ -428,7 +420,7 @@ export function HostMatrixCard({
   const { t, i18n } = useTranslation();
   const [choice, setChoice] = useState<Filter>("all");
   const [view, setView] = useState<HostOverviewMode>(() =>
-    localStorage.getItem(viewStorageKey) === "table" ? "table" : "cards",
+    localStorage.getItem(viewStorageKey) === "cards" ? "cards" : "table",
   );
   const selectView = (next: HostOverviewMode) => {
     setView(next);
@@ -476,9 +468,10 @@ export function HostMatrixCard({
     );
 
   const maxVisible = view === "cards" ? 9 : 8;
+  const visibleRows = rows.slice(0, maxVisible);
 
   return (
-    <Card className="fleetPanel" aria-labelledby="fleetTitle">
+    <section className="fleetSection" aria-labelledby="fleetTitle">
       <header className="fleetHead">
         <h2 id="fleetTitle">{t("dashboard.hostStatus")}</h2>
         <fieldset
@@ -539,7 +532,7 @@ export function HostMatrixCard({
         </div>
       ) : view === "cards" ? (
         <div className="heatHostGrid">
-          {rows.slice(0, maxVisible).map(({ node }) => (
+          {visibleRows.map(({ node }) => (
             <HostHeatmapCard
               key={node.id}
               node={node}
@@ -569,8 +562,8 @@ export function HostMatrixCard({
               </tr>
             </thead>
             <tbody>
-              {rows.slice(0, maxVisible).map(({ node }) => (
-                <tr key={node.id}>
+              {visibleRows.map(({ node }) => (
+                <tr key={node.id} data-offline={!node.online || undefined}>
                   <th scope="row">
                     <HostName node={node} />
                   </th>
@@ -624,6 +617,6 @@ export function HostMatrixCard({
           </Link>
         </footer>
       )}
-    </Card>
+    </section>
   );
 }

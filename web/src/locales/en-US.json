@@ -52,7 +52,10 @@
       "disabled": "Disabled",
       "expired": "Expired",
       "exhausted": "Over quota",
-      "suspended": "Suspended"
+      "suspended": "Suspended",
+      "grace": "Grace period",
+      "left": "Left",
+      "pending_payment": "Pending"
     },
     "empty": "No users yet",
     "emptyHint": "Create a user to assign a subscription, set a quota, and grant node access.",
@@ -141,6 +144,7 @@
       "skipped": "Skipped {{count}} accounts.",
       "skippedUnlimited": "Skipped {{count}} accounts with unlimited traffic.",
       "skippedPermanent": "Skipped {{count}} accounts with permanent access.",
+      "skippedMultiGroup": "Skipped {{count}} multi-group accounts; update their specific group memberships instead.",
       "summary": "Batch complete. Succeeded {{success}} · Failed {{failed}}.",
       "hidden": "{{count}} outside current filter",
       "delete": "Delete selected",
@@ -153,9 +157,9 @@
       "next": "Next"
     },
     "tabs": {
-      "list": "Users",
-      "logs": "User logs",
-      "groups": "Policy Groups"
+      "list": "All Users",
+      "logs": "Activity Logs",
+      "groups": "User Groups"
     },
     "logs": {
       "activityTab": "Activity & audit",
@@ -502,7 +506,8 @@
     "testError": "Test message failed: {{detail}}",
     "save": "Save settings",
     "rules": "Alert rules & thresholds",
-    "rulesHint": "Toggle the monitors you care about. Threshold changes sync live to the preview.",
+    "rulesHint": "Toggle the monitors you care about and configure cooldown and thresholds.",
+    "moreRules": "More alert events",
     "activeRulesCount": "{{active}} / {{total}} active",
     "ruleLabels": {
       "host_offline": "Host offline & recovery",
@@ -576,7 +581,6 @@
     "adminIDs": "Administrator Telegram user IDs",
     "adminHint": "Enter numeric user IDs separated by commas.",
     "missingAdmins": "Add an administrator ID to enable commands.",
-
     "channels": {
       "title": "Extra Alert Channels (Webhook / Bark)",
       "desc": "All enabled alert events are fanned out to active channels with SSRF-safe public URL validation.",
@@ -593,7 +597,7 @@
   },
   "backupSettings": {
     "exportTitle": "Export a data backup",
-    "exportDescription": "Includes settings, hosts, nodes, certificates, users, subscription templates, external nodes, and relays. The administrator password, traffic history, and latency logs are excluded.",
+    "exportDescription": "Includes configuration, grants, usage, traffic ledger, replay watermarks, revisions and persistent bindings. Excludes hourly samples, monitoring, probe caches, access logs and temporary sessions.",
     "download": "Export JSON backup",
     "exporting": "Exporting…",
     "restoreTitle": "Restore from a backup",
@@ -603,20 +607,18 @@
     "telegramEncryption": "Set a backup passphrase for Telegram delivery.",
     "upgradeRequired": "Upgrade the Hub to use Unicode passphrases.",
     "encryptionFailed": "Could not verify backup encryption. Download cancelled.",
-
     "preview": "Backup preview",
     "exportedAt": "Exported at",
     "unspecified": "Not provided",
-    "warning": "Restoring this backup will overwrite current service data. Your administrator account and login password will be preserved.",
+    "warning": "A full SQLite snapshot is saved before replacing business data. Tasks, setup codes and temporary sessions are cleared. Local administrators and audits are preserved.",
     "agree": "I have reviewed this backup and agree to overwrite current service data.",
     "restore": "Confirm restore",
     "restoring": "Restoring…",
     "restored": "Backup restored",
     "errors": {
       "extension": "Choose a .json backup file.",
-      "size": "Backup exceeds the 64 MiB JSON or 86 MiB encrypted file limit.",
-
-      "format": "Choose a complete OrbisHub JSON backup with schema version 5, 6 or 7."
+      "size": "JSON up to 64 MiB, encrypted up to 86 MiB. Use a full SQLite snapshot for larger databases.",
+      "format": "Choose a valid OrbisHub JSON backup."
     },
     "tables": {
       "nodes": "Hosts",
@@ -628,7 +630,23 @@
       "external_nodes": "External nodes",
       "relays": "Relays",
       "external_subscriptions": "External subscriptions",
-      "policy_groups": "Policy Groups"
+      "policy_groups": "User Groups",
+      "group_memberships": "Group Memberships",
+      "entitlement_intervals": "Attribution Intervals",
+      "traffic_ledger": "Traffic ledger",
+      "traffic_cycle_totals": "Cycle totals",
+      "traffic_packs": "Traffic packs",
+      "config_revisions": "Configuration revisions",
+      "host_templates": "Host templates",
+      "maintenance_windows": "Maintenance windows",
+      "auto_update_policy": "Auto-update policy",
+      "rider_bindings": "Persistent bindings",
+      "membership_idempotency_keys": "Membership request keys",
+      "clone_idempotency_keys": "Clone request keys",
+      "traffic_streams": "Traffic watermarks",
+      "settings": "Settings",
+      "sequences": "ID sequences",
+      "node_ddns_secrets": "DDNS credentials"
     },
     "exportPassphrasePlaceholder": "Optional encryption passphrase",
     "passphraseRequired": "Enter the decryption passphrase for this encrypted backup",
@@ -636,8 +654,8 @@
     "restorePassphrase": "Decryption Passphrase",
     "restorePassphrasePlaceholder": "Enter the passphrase used during export",
     "schedule": {
-      "title": "Scheduled Auto-Backup & Offsite Delivery",
-      "desc": "Keep rolling local snapshots and optionally deliver encrypted backups to Telegram or WebDAV.",
+      "title": "Scheduled Auto-Backup",
+      "desc": "Keep rolling local snapshots and optionally deliver encrypted backups to Telegram.",
       "enable": "Enable scheduled backup",
       "runNow": "Backup Now",
       "runSuccess": "Backup completed: {{file}} (delivered: {{targets}})",
@@ -665,7 +683,9 @@
       "desc": "Recent snapshots stored in the Hub data directory under backups/.",
       "download": "Download",
       "empty": "No local snapshots yet. Click Backup Now above to create one."
-    }
+    },
+    "missing": "Missing in this legacy backup",
+    "overwritten": "Historical tables and rows to be replaced"
   },
   "sidebarUI": {
     "accountSecurity": "Open account security for {{username}}",
@@ -728,7 +748,6 @@
   "settingsDesc": "Manage service settings, monitoring, notifications, backups, and account security.",
   "settingsUI": {
     "announcementTooLong": "The announcement can contain up to 2,000 characters.",
-
     "navigation": "Settings sections",
     "discard": "Discard changes",
     "tabs": {
@@ -773,7 +792,15 @@
       "coreTitle": "Site & runtime",
       "coreDesc": "Configure public URL, release download proxy, default theme, retention, and scheduled checks.",
       "portalTitle": "Subscriptions & portal",
-      "portalDesc": "Configure subscription URL prefix, automatic region groups, and user self-service portal options."
+      "portalDesc": "Configure subscription URL prefix, automatic region groups, and user self-service portal options.",
+      "featuresTitle": "Independent Feature Switches",
+      "featuresDesc": "Manage the user portal and Telegram binding."
+    },
+    "features": {
+      "feature_portal": "Rider Self-Service Portal",
+      "feature_portalHint": "Disabling blocks web portal UI while keeping client subscription downloads active",
+      "feature_tg_rider_bind": "Telegram Rider Binding",
+      "feature_tg_rider_bindHint": "Allow riders to bind Telegram via one-time pairing code for alerts"
     }
   },
   "certificatesDesc": "Centralized certificate inventory, renewal and expiry monitoring.",
@@ -889,7 +916,6 @@
     "deliveryErrors": " · {{count}} delivery errors",
     "logsUnavailable": "Access log queue metrics unavailable",
     "syncOffline": "Node offline, awaiting reconnection",
-
     "latency": "Latency",
     "breadcrumb": "Breadcrumb",
     "sections": "Host detail sections",
@@ -1225,7 +1251,28 @@
     "hub": "Hub URL",
     "done": "Done",
     "kernels": "Manage kernels",
-    "install": "Install a kernel"
+    "install": "Install a kernel",
+    "oneTimeReadyHint": "Click Copy below to issue a 10-minute one-time enrollment code (no long-lived token)",
+    "oneTimeBadge": "One-time code",
+    "oneTimeValid": "Valid {{minutes}}m",
+    "oneTimeCopied": "One-time install command issued and copied",
+    "reissue": "Reissue",
+    "legacyTokenMode": "Legacy long-lived token mode",
+    "slowWarning": "Still waiting after {{seconds}}s. Check service status and logs:",
+    "step": {
+      "issued": "Enrollment code issued",
+      "copied": "Command copied",
+      "waiting_enroll": "Waiting for Agent registration",
+      "handshake": "New handshake received",
+      "verified": "Version & heartbeat verified",
+      "ready_for_kernels": "Ready to manage kernels"
+    },
+    "stepStatus": {
+      "pending": "Pending",
+      "active": "In progress",
+      "done": "Done",
+      "error": "Error"
+    }
   },
   "pendingDelete": "Deletion awaiting Agent shutdown confirmation",
   "pendingDeleteNotice": "Shutdown requested. The host will be removed once the Agent confirms, or choose Force delete if the server is already gone.",
@@ -1472,7 +1519,25 @@
     "resetTokenButton": "Reset Subscription Link",
     "resetTokenTitle": "Reset your subscription link?",
     "resetTokenConfirm": "Your current subscription URL will stop working immediately and you will be redirected to the new portal URL.",
-    "tokenResetSuccess": "Subscription link rotated. Redirecting…"
+    "tokenResetSuccess": "Subscription link rotated. Redirecting…",
+    "telegram": {
+      "title": "Telegram Reminder Bot",
+      "unboundDesc": "Bind your Telegram to receive automatic quota & expiry alerts, and send /me anytime to check usage.",
+      "bindButton": "Bind Telegram",
+      "generating": "Generating bind code…",
+      "openBot": "Open Telegram to Bind",
+      "manualHint": "Or send this command directly to the bot (valid for 10 minutes):",
+      "checkStatus": "I've bound in Telegram — Refresh",
+      "boundBadge": "Bound",
+      "boundHint": "Send /me to the bot anytime to check traffic & expiry, or /unbind to disconnect.",
+      "notifyExpiry": "Expiry reminders",
+      "notifyQuota": "Quota reminders",
+      "unbind": "Unbind",
+      "unbindDone": "Telegram unbound",
+      "prefsSaved": "Notification preferences saved",
+      "bindPending": "Not bound yet. Please tap Start in Telegram or send the /bind command first.",
+      "botNotReady": "The administrator hasn't enabled and configured a Telegram Bot Token yet."
+    }
   },
   "inactiveNotice": "Account {{status}}. Contact the subscription owner to restore access.",
   "subscribe": "Import into a client",
@@ -1755,7 +1820,9 @@
       "hiddify": "Hiddify"
     },
     "activeInbounds_one": "active inbound",
-    "activeInbounds_other": "active inbounds"
+    "activeInbounds_other": "active inbounds",
+    "groupsCount": "{{count}} Group(s)",
+    "ridersVsSeats": "{{riders}} Unique Rider(s) · {{seats}} Seat(s)"
   },
   "charts": {
     "total": "Total",
@@ -2293,19 +2360,207 @@
   "portal_allow_token_reset": "Allow Self-Service Token Reset",
   "portal_announcement": "Portal Announcement",
   "policyGroups": {
-    "subtitle": "Define reusable plan presets to auto-fill new users and push policy updates to all group members.",
-    "create": "New Policy Group",
-    "edit": "Edit Policy Group",
-    "empty": "No policy groups yet",
-    "emptyHint": "Create reusable presets for quotas, access rules, and IP guard policies.",
-    "namePlaceholder": "e.g. Premium Relay Plan",
-    "descPlaceholder": "Notes about this plan",
+    "subtitle": "Manage node access, seat capacities, quotas, and multi-group memberships with member overrides and scoped sync.",
+    "create": "New User Group",
+    "edit": "Edit User Group",
+    "empty": "No user groups yet",
+    "emptyHint": "Create groups to manage node access, quotas, and seat capacity across shared or dedicated plans.",
+    "namePlaceholder": "e.g. HK Premium Shared Group",
+    "descPlaceholder": "Notes about this group",
     "members": "{{count}} members",
-    "confirmSync": "Apply the access policy of {{name}} to {{count}} members.",
-    "includeQuota": "Also overwrite individual quotas ({{quota}}) and monthly reset days ({{day}})",
+    "seatsUsed": "{{occupied}} / {{max}} seats",
+    "seatsRemaining": "{{count}} left",
+    "maxMembers": "Seat limit (0 = unlimited)",
+    "graceDays": "Grace period (days, default 0)",
+    "graceDaysBadge": "{{days}}d grace",
+    "color": "Group color",
+    "archived": "Archived",
+    "archive": "Archive",
+    "unarchive": "Unarchive",
+    "showArchived": "Show archived",
+    "manageMembers": "Members",
+    "manageMembersTitle": "{{name}} · Members",
+    "addExistingUser": "Add existing user to group",
+    "selectUser": "Select user",
+    "chooseUserPlaceholder": "Choose an existing user to add",
+    "noAvailableUsers": "No eligible users available",
+    "priority": "Metering priority (lower first)",
+    "priorityShort": "Priority {{priority}}",
+    "personalAccessHandling": "Existing personal access",
+    "personalTransfer": "Transfer into group (disable standalone personal grant)",
+    "personalKeep": "Keep personal access alongside this group",
+    "transferUsage": "Carry existing account traffic usage into this group",
+    "previewAction": "Preview access diff",
+    "previewSample": "Preview sample access",
+    "sampleAccessResult": "Sample member sees {{total}} routes ({{managed}} managed · {{external}} external · {{relays}} relays)",
+    "previewTitle": "Change impact preview",
+    "previewCount": "Visible routes: {{before}} → {{after}}",
+    "groupFullHint": "This group has reached its seat capacity.",
+    "sourcesAfter": "Effective sources after change",
+    "personalSource": "Personal access",
+    "duplicateRoutesHint": "{{count}} overlapping route(s) detected; traffic is metered once by deterministic priority:",
+    "attributedTo": "Billed to: {{source}}",
+    "confirmAddMember": "Add to Group",
+    "memberAdded": "User added to group",
+    "memberRemoved": "Member removed from group",
+    "showLeftHistory": "Show left history",
+    "emptyMembers": "No members in this group",
+    "emptyMembersHint": "Add an existing user above or assign this group when creating a new user.",
+    "compatBadge": "Migrated",
+    "customOverride": "Custom override",
+    "editMemberTitle": "Edit membership · {{name}}",
+    "memberStatus": "Membership status",
+    "holdSeat": "Keep seat reserved while suspended",
+    "resetMemberTraffic": "Reset this group's used traffic (currently {{used}})",
+    "removeMember": "Remove",
+    "confirmRemoveMember": "Remove {{user}} from {{group}}? Their seat will be released while preserving membership history.",
+    "confirmSync": "Sync updated settings of {{name}} to group members ({{count}} total).",
+    "syncScopeLabel": "Sync scope",
+    "syncScopeInherited": "Inherited only (keep custom member overrides)",
+    "syncScopeAll": "Overwrite all members (reset custom overrides)",
+    "syncPreviewSummary": "Will update {{affected}} member(s) and skip {{skipped}} member(s) with custom overrides.",
+    "includeQuota": "Also sync traffic quota ({{quota}}) and monthly reset day ({{day}})",
     "syncMembers": "Sync to Members",
-    "applied": "Policy group synced to {{count}} members",
-    "assignLabel": "Policy Group",
-    "none": "None (Standalone)"
+    "applied": "User group synced to {{count}} members",
+    "assignLabel": "User Group",
+    "none": "None (Standalone)",
+    "attentionCount": "{{count}} need attention"
+  },
+  "maintenance": {
+    "action": "Maintenance",
+    "title": "Maintenance · {{name}}",
+    "impactTitle": "Impact Preview",
+    "impactSummary": "{{users}} unique user(s) affected, groups: {{groups}}",
+    "reason": "Reason",
+    "reasonPlaceholder": "e.g., kernel upgrade, network maintenance",
+    "startsAt": "Starts At",
+    "endsAt": "Ends At",
+    "pauseAlerts": "Suppress offline alerts during maintenance",
+    "pauseProbes": "Pause latency & route probes during maintenance",
+    "excludeFromSub": "Temporarily exclude host from subscriptions",
+    "invalidRange": "End time must be after start time",
+    "save": "Save Maintenance",
+    "saved": "Maintenance window saved",
+    "endNow": "End Maintenance Now",
+    "ended": "Maintenance ended and restored",
+    "status": {
+      "scheduled": "Scheduled",
+      "active": "Maintenance",
+      "ended": "Ended"
+    }
+  },
+  "importConfig": {
+    "action": "Import Config",
+    "title": "Import Config · {{name}}",
+    "kernel": "Target Kernel",
+    "configLabel": "Paste sing-box or Xray JSON config",
+    "preview": "Preview Import",
+    "apply": "Confirm Import",
+    "supportedCount": "{{count}} supported",
+    "conflictCount": "{{count}} conflict(s)",
+    "ignoredCount": "{{count}} ignored",
+    "imported": "Imported {{count}} inbound(s)"
+  },
+  "tasks": {
+    "title": "Task Center",
+    "batches": "Task Batches",
+    "autoUpdate": "Auto-Update",
+    "empty": "No background tasks yet",
+    "details": "Details",
+    "versions": "Version",
+    "detail": "Detail",
+    "failedCount": "{{count}} failed",
+    "pendingVerifyCount": "{{count}} pending verify",
+    "retryFailed": "Retry Failed Only",
+    "cancelQueued": "Cancel Queued",
+    "retried": "Failed items re-queued",
+    "cancelledMsg": "Queued items cancelled",
+    "autoEnable": "Enable Agent Auto-Update (Canary -> Concurrent)",
+    "channel": "Channel",
+    "channelStable": "Latest Stable",
+    "channelPinned": "Pinned Version",
+    "targetVersion": "Target Version",
+    "windowStart": "Window Start",
+    "windowEnd": "Window End",
+    "canaryCount": "Canary Host Count",
+    "concurrency": "Batch Concurrency",
+    "pauseOnFailure": "Pause rollout on failure or rollback",
+    "type": {
+      "agent_upgrade": "Agent Upgrade",
+      "kernel_install": "Kernel Install",
+      "kernel_upgrade": "Kernel Upgrade",
+      "kernel_sync": "Config Sync",
+      "kernel_restart": "Kernel Restart",
+      "tuning": "System Tuning",
+      "blueprint": "Blueprint Apply",
+      "config_restore": "Config Restore"
+    },
+    "status": {
+      "queued": "Queued",
+      "running": "Running",
+      "waiting_reconnect": "Waiting Reconnect",
+      "pending_verify": "Pending Verify",
+      "verified": "Verified",
+      "completed": "Completed",
+      "partial_failed": "Partial Failed",
+      "failed": "Failed",
+      "rolled_back": "Rolled Back",
+      "skipped": "Skipped",
+      "cancelled": "Cancelled"
+    }
+  },
+  "metrics": {
+    "title": "History & SLA Uptime",
+    "rawSla": "Raw Uptime",
+    "adjustedSla": "Maintenance-Adjusted SLA",
+    "coverage": "Sample Coverage",
+    "noData": "No data",
+    "avgPeak": "Avg {{avg}}% · Peak {{peak}}%",
+    "peakRate": "Peak Rate",
+    "kernelRestarts": "Kernel Restarts",
+    "eventsTitle": "Host Event Timeline",
+    "noEvents": "No recorded events yet"
+  },
+  "revisions": {
+    "action": "History",
+    "title": "Config History & Restore · {{name}}",
+    "empty": "No config revisions recorded yet",
+    "diffPreview": "Diff & Restore",
+    "noDiff": "Identical to current configuration",
+    "field": "Field",
+    "current": "Current",
+    "target": "Target Revision",
+    "restore": "Restore Revision",
+    "restored": "Configuration restored as a new revision"
+  },
+  "clone": {
+    "action": "Clone Config",
+    "title": "Clone Config · {{name}}",
+    "targetHost": "Target Host",
+    "selectTarget": "Select target host...",
+    "includeInbounds": "Clone Inbounds",
+    "includeRouting": "Clone Routing Rules",
+    "includeLatency": "Clone Latency Targets",
+    "conflictMode": "Port Conflict Handling",
+    "conflictFail": "Abort on conflict (no partial state)",
+    "conflictSkip": "Skip conflicting ports",
+    "preview": "Preflight Preview",
+    "apply": "Confirm Clone",
+    "applied": "Cloned {{count}} inbound(s) successfully",
+    "saveTemplatePlaceholder": "Save as reusable host template...",
+    "saveTemplate": "Save Template",
+    "templateSaved": "Host template saved"
+  },
+  "visualSub": {
+    "title": "Visual Strategy Groups & Node Ordering",
+    "addGroup": "Add Group",
+    "orderMode": "Node Order",
+    "capDiff": "Format capability differences",
+    "order": {
+      "default": "Default",
+      "region": "By Region",
+      "name": "By Name",
+      "self_hosted_first": "Self-Hosted First"
+    }
   }
 }

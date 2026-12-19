@@ -327,6 +327,8 @@ type Node struct {
 	InboundCount           int                       `json:"inbound_count"`
 	UptimeSec              int64                     `json:"uptime_sec"`
 	Kernels                []NodeKernel              `json:"kernels"`
+	Maintenance            *MaintenanceWindow        `json:"maintenance,omitempty"`
+	ActiveTask             *NodeTaskSummary          `json:"active_task,omitempty"`
 }
 type NodeKernel struct {
 	KernelType string `json:"kernel_type"`
@@ -375,31 +377,36 @@ type Certificate struct {
 	UpdatedAt     time.Time `json:"updated_at"`
 }
 type User struct {
-	LastPullUA     string       `json:"last_pull_ua,omitempty"`
-	LastPullFormat string       `json:"last_pull_format,omitempty"`
-	LastPullAt     *int64       `json:"last_pull_at,omitempty"`
-	PullCount24h   int          `json:"pull_count_24h"`
-	UniqueIPs24h   int          `json:"unique_ips_24h"`
-	ID             int64        `json:"id"`
-	Username       string       `json:"username"`
-	SubToken       string       `json:"sub_token"`
-	UUID           string       `json:"uuid"`
-	Password       string       `json:"password"`
-	Enabled        bool         `json:"enabled"`
-	TrafficLimit   int64        `json:"traffic_limit"`
-	TrafficUsed    int64        `json:"traffic_used"`
-	UploadUsed     int64        `json:"upload_used"`
-	DownloadUsed   int64        `json:"download_used"`
-	ResetDay       int          `json:"reset_day"`
-	LastResetAt    *time.Time   `json:"last_reset_at"`
-	ExpireAt       int64        `json:"expire_at"`
-	SuspendedUntil int64        `json:"suspended_until,omitempty"`
-	PolicyGroupID  *int64       `json:"policy_group_id,omitempty"`
-	OnlineIPs      int          `json:"online_ips,omitempty"`
-	Policy         AccessPolicy `json:"policy"`
-	Remark         string       `json:"remark"`
-	CreatedAt      time.Time    `json:"created_at"`
-	UpdatedAt      time.Time    `json:"updated_at"`
+	LastPullUA             string            `json:"last_pull_ua,omitempty"`
+	LastPullFormat         string            `json:"last_pull_format,omitempty"`
+	LastPullAt             *int64            `json:"last_pull_at,omitempty"`
+	PullCount24h           int               `json:"pull_count_24h"`
+	UniqueIPs24h           int               `json:"unique_ips_24h"`
+	ID                     int64             `json:"id"`
+	Username               string            `json:"username"`
+	SubToken               string            `json:"sub_token"`
+	UUID                   string            `json:"uuid"`
+	Password               string            `json:"password"`
+	Enabled                bool              `json:"enabled"`
+	TrafficLimit           int64             `json:"traffic_limit"`
+	TrafficUsed            int64             `json:"traffic_used"`
+	UploadUsed             int64             `json:"upload_used"`
+	DownloadUsed           int64             `json:"download_used"`
+	ResetDay               int               `json:"reset_day"`
+	LastResetAt            *time.Time        `json:"last_reset_at"`
+	ExpireAt               int64             `json:"expire_at"`
+	SuspendedUntil         int64             `json:"suspended_until,omitempty"`
+	PolicyGroupID          *int64            `json:"policy_group_id,omitempty"`
+	PersonalAccessDisabled bool              `json:"personal_access_disabled,omitempty"`
+	Memberships            []GroupMembership `json:"memberships,omitempty"`
+	EffectiveStatus        string            `json:"effective_status,omitempty"`
+	NextExpireAt           int64             `json:"next_expire_at,omitempty"`
+	AttentionGroupCount    int               `json:"attention_group_count,omitempty"`
+	OnlineIPs              int               `json:"online_ips,omitempty"`
+	Policy                 AccessPolicy      `json:"policy"`
+	Remark                 string            `json:"remark"`
+	CreatedAt              time.Time         `json:"created_at"`
+	UpdatedAt              time.Time         `json:"updated_at"`
 }
 type SubPullLog struct {
 	ID            int64  `json:"id"`
@@ -419,18 +426,25 @@ type AccessPolicy struct {
 	Tags         []string `json:"tags"`
 	DenyNodes    []int64  `json:"deny_nodes,omitempty"`
 	DenyInbounds []int64  `json:"deny_inbounds,omitempty"`
+	// Account-wide denies apply after taking the union of all personal/group grants.
+	GlobalDenyNodes    []int64 `json:"global_deny_nodes,omitempty"`
+	GlobalDenyInbounds []int64 `json:"global_deny_inbounds,omitempty"`
 	// Legacy empty ID arrays mean no filter on that dimension. Remember
 	// when pruning the last ID instead leaves a required filter empty.
 	RequireNodeID    bool `json:"require_node_id,omitempty"`
 	RequireInboundID bool `json:"require_inbound_id,omitempty"`
 	// ExternalMode controls external / airport node visibility independently of
-	// managed nodes: "" / "none" (default private isolation), "all", or "subscriptions".
-	ExternalMode   string           `json:"external_mode,omitempty"`
-	ExternalSubIDs []int64          `json:"external_sub_ids,omitempty"`
-	MaxOnlineIPs   int              `json:"max_online_ips,omitempty"`
-	IPBurstAction  string           `json:"ip_burst_action,omitempty"` // "" | "alert_only" | "temp_suspend"
-	IPBurstMinutes int              `json:"ip_burst_minutes,omitempty"`
-	TemplateIDs    map[string]int64 `json:"template_ids,omitempty"`
+	// managed nodes: "" / "none" (default private isolation), "all", "subscriptions", or "nodes".
+	ExternalMode    string           `json:"external_mode,omitempty"`
+	ExternalSubIDs  []int64          `json:"external_sub_ids,omitempty"`
+	ExternalNodeIDs []int64          `json:"external_node_ids,omitempty"`
+	RelayIDs        []int64          `json:"relay_ids,omitempty"`
+	DenyRelays      []int64          `json:"deny_relays,omitempty"`
+	RequireRelayID  bool             `json:"require_relay_id,omitempty"`
+	MaxOnlineIPs    int              `json:"max_online_ips,omitempty"`
+	IPBurstAction   string           `json:"ip_burst_action,omitempty"` // "" | "alert_only" | "temp_suspend"
+	IPBurstMinutes  int              `json:"ip_burst_minutes,omitempty"`
+	TemplateIDs     map[string]int64 `json:"template_ids,omitempty"`
 }
 type SubTemplate struct {
 	ID        int64     `json:"id"`
@@ -438,6 +452,8 @@ type SubTemplate struct {
 	Format    string    `json:"format"`
 	Content   string    `json:"content"`
 	IsDefault bool      `json:"is_default"`
+	Revision  int64     `json:"revision"`
+	RulesJSON string    `json:"rules_json,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -487,6 +503,9 @@ type DashboardSummary struct {
 	RelaysBroken           int                  `json:"relays_broken"`
 	UsersTotal             int                  `json:"users_total"`
 	UsersActive            int                  `json:"users_active"`
+	ActiveRiders           int                  `json:"active_riders,omitempty"`
+	OccupiedSeats          int                  `json:"occupied_seats,omitempty"`
+	GroupsTotal            int                  `json:"groups_total,omitempty"`
 	UsersExpiring          int                  `json:"users_expiring"`
 	UsersExpiring14d       int                  `json:"users_expiring_14d"`
 	UsersExhausted         int                  `json:"users_exhausted"`
@@ -548,6 +567,8 @@ type SystemSettings struct {
 	UnlockProbeScheduleHours int                  `json:"unlock_probe_schedule_hours"`
 	PortalAnnouncement       string               `json:"portal_announcement"`
 	PortalAllowTokenReset    bool                 `json:"portal_allow_token_reset"`
+	FeatureTGRiderBind       bool                 `json:"feature_tg_rider_bind"`
+	FeaturePortal            bool                 `json:"feature_portal"`
 	GitHubProxy              string               `json:"github_proxy"`
 	DefaultTheme             string               `json:"default_theme"`
 	TrafficRetentionDays     int                  `json:"traffic_retention_days"`
@@ -623,11 +644,14 @@ func (p AccessPolicy) MarshalJSON() ([]byte, error) {
 	if p.ExternalMode != "subscriptions" {
 		p.ExternalSubIDs = nil
 	}
+	if p.ExternalMode != "nodes" && p.ExternalMode != "subscriptions" {
+		p.ExternalNodeIDs = nil
+	}
 	return json.Marshal(plain(p))
 }
 
 func ValidExternalMode(mode string) bool {
-	return mode == "" || mode == "none" || mode == "all" || mode == "subscriptions"
+	return mode == "" || mode == "none" || mode == "all" || mode == "subscriptions" || mode == "nodes"
 }
 
 func PolicyAllowsExternal(p AccessPolicy, n ExternalNode) bool {
@@ -638,10 +662,26 @@ func PolicyAllowsExternal(p AccessPolicy, n ExternalNode) bool {
 	case "all":
 		return true
 	case "subscriptions":
-		return n.SubscriptionID != nil && slices.Contains(p.ExternalSubIDs, *n.SubscriptionID)
+		return (n.SubscriptionID != nil && slices.Contains(p.ExternalSubIDs, *n.SubscriptionID)) ||
+			slices.Contains(p.ExternalNodeIDs, n.ID)
+	case "nodes":
+		return slices.Contains(p.ExternalNodeIDs, n.ID)
 	default:
 		return false
 	}
+}
+
+func PolicyAllowsRelay(p AccessPolicy, r Relay) bool {
+	if !r.Enabled {
+		return false
+	}
+	if slices.Contains(p.DenyRelays, r.ID) {
+		return false
+	}
+	if p.RequireRelayID || len(p.RelayIDs) > 0 {
+		return slices.Contains(p.RelayIDs, r.ID)
+	}
+	return true
 }
 func PolicyAllows(p AccessPolicy, n Node, i Inbound) bool {
 	if slices.Contains(p.DenyNodes, n.ID) || slices.Contains(p.DenyInbounds, i.ID) {
@@ -708,5 +748,12 @@ func (p *AccessPolicy) UnmarshalJSON(b []byte) error {
 	if p.ExternalMode != "subscriptions" {
 		p.ExternalSubIDs = nil
 	}
+	if p.ExternalMode != "nodes" && p.ExternalMode != "subscriptions" {
+		p.ExternalNodeIDs = nil
+	}
 	return nil
+}
+
+func (u User) HasPersonalAccess() bool {
+	return !u.PersonalAccessDisabled
 }

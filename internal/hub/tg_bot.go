@@ -24,8 +24,10 @@ type tgUpdate struct {
 	UpdateID int64 `json:"update_id"`
 	Message  *struct {
 		From struct {
-			ID    int64 `json:"id"`
-			IsBot bool  `json:"is_bot"`
+			ID        int64  `json:"id"`
+			IsBot     bool   `json:"is_bot"`
+			Username  string `json:"username"`
+			FirstName string `json:"first_name"`
 		} `json:"from"`
 		Chat struct {
 			Type string `json:"type"`
@@ -53,7 +55,9 @@ func (s *Server) runTelegramBotLoop(ctx context.Context) {
 			continue
 		}
 		cfg := settings.Telegram
-		if !cfg.Enabled || !cfg.BotCommandsEnabled || strings.TrimSpace(cfg.BotToken) == "" || len(cfg.AdminUserIDs) == 0 {
+		adminBotOn := cfg.BotCommandsEnabled && len(cfg.AdminUserIDs) > 0
+		riderBotOn := settings.FeatureTGRiderBind
+		if !cfg.Enabled || strings.TrimSpace(cfg.BotToken) == "" || (!adminBotOn && !riderBotOn) {
 			if !sleepCtx(ctx, 10*time.Second) {
 				return
 			}
@@ -94,23 +98,183 @@ func (a *telegramAdmin) authorized(cfg model.TelegramConfig) bool {
 	return cfg.Enabled && cfg.BotCommandsEnabled && cfg.BotToken != "" && a.bot.BotToken == cfg.BotToken && a.bot.APIBase == cfg.APIBase && slices.Contains(cfg.AdminUserIDs, a.id)
 }
 
+func (s *Server) cachedTelegramBotUsername(ctx context.Context, cfg model.TelegramConfig) string {
+	token := strings.TrimSpace(cfg.BotToken)
+	if token == "" {
+		return ""
+	}
+	s.tgBotMu.Lock()
+	if s.tgBotTokenCached == token && s.tgBotUsernameCached != "" {
+		name := s.tgBotUsernameCached
+		s.tgBotMu.Unlock()
+		return name
+	}
+	s.tgBotMu.Unlock()
+
+	base := strings.TrimRight(cfg.APIBase, "/")
+	if base == "" {
+		base = "https://api.telegram.org"
+	}
+	u := fmt.Sprintf("%s/bot%s/getMe", base, url.PathEscape(token))
+	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, u, nil)
+	if err != nil {
+		return ""
+	}
+	client := s.notificationClient
+	if client == nil {
+		client = defaultTGPollClient
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	var parsed struct {
+		OK     bool `json:"ok"`
+		Result struct {
+			Username string `json:"username"`
+		} `json:"result"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&parsed); err != nil || !parsed.OK {
+		return ""
+	}
+	name := strings.TrimSpace(parsed.Result.Username)
+	if name != "" {
+		s.tgBotMu.Lock()
+		s.tgBotTokenCached = token
+		s.tgBotUsernameCached = name
+		s.tgBotMu.Unlock()
+	}
+	return name
+}
+
+func (s *Server) handleRiderTelegramCommand(settings model.SystemSettings, chatID, handle, cmd, arg string) (string, bool) {
+	if !settings.FeatureTGRiderBind {
+		return "", false
+	}
+	bindCode := ""
+	switch {
+	case cmd == "/start" && strings.HasPrefix(arg, "bind_"):
+		bindCode = strings.TrimSpace(strings.TrimPrefix(arg, "bind_"))
+	case cmd == "/bind":
+		bindCode = strings.TrimSpace(arg)
+	}
+	if bindCode != "" {
+		userID, err := s.store.ConsumeRiderPairingCode(bindCode)
+		if err != nil {
+			return "❌ 绑定码无效、已使用或已过期，请返回自助门户重新生成。", true
+		}
+		u, err := s.store.GetUser(userID)
+		if err != nil {
+			return "❌ 未找到对应订阅账号。", true
+		}
+		if _, err := s.store.UpsertRiderBinding(model.RiderBinding{
+			UserID:            u.ID,
+			Channel:           "telegram",
+			ExternalID:        chatID,
+			ExternalHandle:    handle,
+			NotifyExpiry:      true,
+			NotifyQuota:       true,
+			NotifyMaintenance: true,
+			NotifyRequests:    true,
+		}); err != nil {
+			return "⚠️ 绑定保存失败，请稍后重试。", true
+		}
+		return fmt.Sprintf(
+			"✅ <b>Telegram 绑定成功</b>\n\n账号：<code>%s</code>\n\n流量达到阈值或账号即将到期时，机器人会自动向你发送提醒。\n\n可用指令：\n• <code>/me</code> — 查看剩余流量与到期时间\n• <code>/unbind</code> — 解除绑定",
+			html.EscapeString(u.Username),
+		), true
+	}
+	switch cmd {
+	case "/bind":
+		return "用法：<code>/bind &lt;绑定码&gt;</code>\n请在自助门户点击「绑定 Telegram」获取绑定码。", true
+	case "/me":
+		b, err := s.store.GetRiderBindingByExternalID("telegram", chatID)
+		if err != nil {
+			return "尚未绑定订阅账号，请先在自助门户点击「绑定 Telegram」完成绑定。", true
+		}
+		u, err := s.store.GetUser(b.UserID)
+		if err != nil {
+			return "⚠️ 查询账号失败，请联系管理员。", true
+		}
+		nowUnix := time.Now().Unix()
+		up, down, total, exp := model.UserSubscriptionUserinfo(u, u.Memberships, nowUnix)
+		used := up + down
+		quota := notify.FormatBytes(used)
+		if total > 0 {
+			remain := total - used
+			if remain < 0 {
+				remain = 0
+			}
+			quota += fmt.Sprintf(" / %s（剩余 %s）", notify.FormatBytes(total), notify.FormatBytes(remain))
+		} else {
+			quota += " / 不限"
+		}
+		return fmt.Sprintf(
+			"<b>👤 %s</b>（<code>%s</code>）\n\n流量：<code>%s</code>\n到期：<code>%s</code>",
+			html.EscapeString(u.Username),
+			html.EscapeString(model.UserEffectiveStatus(u, u.Memberships, nowUnix)),
+			quota,
+			formatExpirySummary(exp),
+		), true
+	case "/unbind":
+		b, err := s.store.GetRiderBindingByExternalID("telegram", chatID)
+		if err != nil {
+			return "当前未绑定任何订阅账号。", true
+		}
+		if err := s.store.DeleteRiderBinding(b.UserID, "telegram"); err != nil {
+			return "⚠️ 解除绑定失败，请稍后重试。", true
+		}
+		return "✅ 已解除 Telegram 绑定，你将不再收到到期与流量提醒。", true
+	case "/start", "/help":
+		return "<b>OrbisHub 订阅助手</b>\n\n• 请在你的自助门户页面点击「绑定 Telegram」一键绑定，或发送 <code>/bind &lt;绑定码&gt;</code>\n• <code>/me</code> — 查看自己的流量与到期时间\n• <code>/unbind</code> — 解除当前绑定", true
+	default:
+		return "", false
+	}
+}
+
 func (s *Server) processTelegramUpdate(ctx context.Context, source model.TelegramConfig, upd tgUpdate) {
 	msg := upd.Message
 	if msg == nil || msg.From.ID <= 0 || msg.From.IsBot || msg.Chat.Type != "private" || msg.Chat.ID != msg.From.ID {
 		return
 	}
-	admin := &telegramAdmin{id: strconv.FormatInt(msg.From.ID, 10), bot: source, epoch: s.restoreEpoch.Load()}
+	chatID := strconv.FormatInt(msg.From.ID, 10)
+	handle := strings.TrimSpace(msg.From.Username)
+	if handle != "" {
+		handle = "@" + strings.TrimPrefix(handle, "@")
+	} else {
+		handle = strings.TrimSpace(msg.From.FirstName)
+	}
+	admin := &telegramAdmin{id: chatID, bot: source, epoch: s.restoreEpoch.Load()}
 	// A long poll may finish after the bot was disabled, replaced or an admin revoked.
 	settings, err := s.cachedSettings()
 	if err != nil {
 		return
 	}
 	cfg := settings.Telegram
-	if !admin.authorized(cfg) {
+	if !cfg.Enabled || cfg.BotToken == "" || source.BotToken != cfg.BotToken || source.APIBase != cfg.APIBase {
 		return
 	}
 	cmd, arg := telegramCommand(msg.Text)
 	if cmd == "" {
+		return
+	}
+	isAdmin := admin.authorized(cfg)
+	// Always allow explicit rider commands (/start bind_xxx, /bind, /me, /unbind) even for admins testing binding.
+	isExplicitRiderCmd := (cmd == "/start" && strings.HasPrefix(arg, "bind_")) || cmd == "/bind" || cmd == "/me" || cmd == "/unbind"
+	if isExplicitRiderCmd || !isAdmin {
+		replyText, handled := s.handleRiderTelegramCommand(settings, chatID, handle, cmd, arg)
+		if !handled {
+			return
+		}
+		if replyText != "" {
+			cfg.ChatID = chatID
+			if err := notify.SendTelegramHTML(ctx, s.notificationClient, cfg, replyText); err != nil {
+				log.Printf("telegram rider reply failed: %s", redactSecret(err.Error(), cfg.BotToken))
+			}
+		}
 		return
 	}
 	reply, success := s.handleTelegramCommand(ctx, cmd, arg, admin)
@@ -290,18 +454,32 @@ func (s *Server) handleTelegramCommand(ctx context.Context, cmd, arg string, adm
 			return "⚠️ 查询用户失败", false
 		}
 		if cmd == "/user" {
-			quota := notify.FormatBytes(u.TrafficUsed)
-			if u.TrafficLimit > 0 {
-				quota += " / " + notify.FormatBytes(u.TrafficLimit)
+			nowUnix := time.Now().Unix()
+			up, down, total, exp := model.UserSubscriptionUserinfo(u, u.Memberships, nowUnix)
+			quota := notify.FormatBytes(up + down)
+			if total > 0 {
+				quota += " / " + notify.FormatBytes(total)
 			}
 			ips := 0
 			if s.ipGuard != nil {
-				ips = len(s.ipGuard.listForUser(u.ID, time.Now().Unix()))
+				ips = len(s.ipGuard.listForUser(u.ID, nowUnix))
+			}
+			extra := ""
+			if len(u.Memberships) > 0 {
+				names := make([]string, 0, len(u.Memberships))
+				for _, m := range u.Memberships {
+					if m.Status != model.MembershipStatusLeft {
+						names = append(names, fmt.Sprintf("%s(%s)", html.EscapeString(m.GroupName), html.EscapeString(model.MembershipEffectiveStatus(u, m, nowUnix))))
+					}
+				}
+				if len(names) > 0 {
+					extra = "\n用户组：<code>" + strings.Join(names, ", ") + "</code>"
+				}
 			}
 			return fmt.Sprintf(
-				"<b>👤 %s</b>（<code>%s</code>）\n\n流量：<code>%s</code>\n活跃源 IP：<code>%d</code>\n到期：<code>%s</code>",
-				html.EscapeString(u.Username), html.EscapeString(u.Status(time.Now().Unix())),
-				quota, ips, formatExpirySummary(u.ExpireAt),
+				"<b>👤 %s</b>（<code>%s</code>）\n\n流量：<code>%s</code>\n活跃源 IP：<code>%d</code>\n到期：<code>%s</code>%s",
+				html.EscapeString(u.Username), html.EscapeString(model.UserEffectiveStatus(u, u.Memberships, nowUnix)),
+				quota, ips, formatExpirySummary(exp), extra,
 			), true
 		}
 		s.gate.Lock()

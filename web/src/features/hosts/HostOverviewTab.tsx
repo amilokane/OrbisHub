@@ -5,6 +5,7 @@ import { ErrorState } from "../../components/common";
 import { Skeleton } from "../../components/ui";
 import { HostOverviewKpis } from "./HostDetailTelemetry";
 import { HostLatencyCard } from "./HostLatencyStrip";
+import { HostMetricsPanel } from "./HostMetricsPanel";
 import { HostUnlockProbeCard } from "./HostUnlockProbeCard";
 
 function SyncWarnings({ node }: { node: Node }) {
@@ -70,6 +71,7 @@ export function HostOverviewTab({
         )}
         <HostUnlockProbeCard node={node} />
       </div>
+      <HostMetricsPanel node={node} />
     </div>
   );
 }

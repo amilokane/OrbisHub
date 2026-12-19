@@ -72,17 +72,38 @@ func (s *Server) enforce(id int64, c db.Crossing, epoch uint64) {
 	if c.Node {
 		s.syncDependentRelaysAsync(id, epoch)
 	}
-	ins, e := s.store.ListAllInbounds()
-	if e != nil {
+	if len(c.UserIDs) > 0 {
+		users, err := s.store.UsersForBatch(c.UserIDs)
+		if err != nil {
+			return
+		}
+		var changes []userSyncChange
+		for _, uid := range c.UserIDs {
+			next, ok := users[uid]
+			if !ok {
+				continue
+			}
+			old, ok := c.Before[uid]
+			if !ok {
+				old = next
+				old.SuspendedUntil = 0
+			}
+			changes = append(changes, userSyncChange{old: old, next: next})
+		}
+		s.syncUsersBatch(changes, epoch)
+	}
+	if !c.Node && !c.QuotaRestored {
+		return
+	}
+	ins, err := s.store.ListAllInbounds()
+	if err != nil {
 		return
 	}
 	targets := map[db.NodeKernelRef]p.KickUserPayload{}
 	for _, in := range ins {
-		if !in.Enabled || in.NodeID != id && len(c.Users) == 0 && !c.QuotaRestored {
-			continue
+		if in.Enabled && (in.NodeID == id || c.QuotaRestored) {
+			targets[db.NodeKernelRef{NodeID: in.NodeID, KernelType: in.KernelType}] = p.KickUserPayload{All: c.Node && in.NodeID == id}
 		}
-		ref := db.NodeKernelRef{NodeID: in.NodeID, KernelType: in.KernelType}
-		targets[ref] = p.KickUserPayload{UserIDs: c.UserIDs, Identifiers: c.Users, All: in.NodeID == id && c.Node}
 	}
 	s.syncTargets(targets, epoch)
 }

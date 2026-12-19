@@ -30,6 +30,13 @@ func monthlyBoundary(now time.Time, day int) time.Time {
 
 type quotaUsage struct{ up, down int64 }
 
+// Carry UTC day totals across restores without putting hourly detail back into charts.
+const cycleTotalsQuery = `SELECT kind,account_id,day,sum(upload),sum(download) FROM (
+ SELECT * FROM traffic_cycle_totals
+ UNION ALL SELECT 'node',node_id,bucket_hour/86400*86400,upload,download FROM traffic_hourly WHERE node_id IN (SELECT id FROM nodes WHERE json_extract(config,'$.reset_day')>0)
+ UNION ALL SELECT 'user',user_id,bucket_hour/86400*86400,upload,download FROM traffic_hourly WHERE user_id IN (SELECT id FROM users WHERE reset_day>0)
+ ) GROUP BY kind,account_id,day`
+
 // Recover bytes already booked in the new period before a delayed reset.
 // Midnight always coincides with an hourly bucket.
 func resetMonthlyAccount(tx *sql.Tx, node bool, id int64, cutoff time.Time) (quotaUsage, error) {
@@ -40,6 +47,31 @@ func resetMonthlyAccount(tx *sql.Tx, node bool, id int64, cutoff time.Time) (quo
 	}
 	if err := tx.QueryRow(query, id, cutoff.Unix()).Scan(&used.up, &used.down); err != nil {
 		return used, err
+	}
+	kind := "user"
+	if node {
+		kind = "node"
+	}
+	var carried quotaUsage
+	if err := tx.QueryRow("SELECT coalesce(sum(upload),0),coalesce(sum(download),0) FROM traffic_cycle_totals WHERE kind=? AND account_id=? AND day>=?", kind, id, cutoff.Unix()).Scan(&carried.up, &carried.down); err != nil {
+		return used, err
+	}
+	if used.up > math.MaxInt64-carried.up || used.down > math.MaxInt64-carried.down {
+		return used, errors.New("monthly traffic overflow")
+	}
+	used.up += carried.up
+	used.down += carried.down
+	if !node {
+		// Hourly and restored daily totals both include group traffic. The ledger
+		// survives restores, so subtract non-personal charges once, after merging.
+		var other quotaUsage
+		if err := tx.QueryRow(`SELECT coalesce(sum(billed_upload),0),coalesce(sum(billed_download),0)
+            FROM traffic_ledger WHERE user_id=? AND collected_at_ns>=? AND bucket_kind<>'personal'
+            AND EXISTS (SELECT 1 FROM users WHERE id=? AND personal_access_disabled=0)`, id, cutoff.UnixNano(), id).Scan(&other.up, &other.down); err != nil {
+			return used, err
+		}
+		used.up = max(0, used.up-other.up)
+		used.down = max(0, used.down-other.down)
 	}
 	if used.up > math.MaxInt64-used.down {
 		return used, errors.New("monthly traffic overflow")
@@ -85,6 +117,36 @@ func formatBytesShort(n int64) string {
 	return fmt.Sprintf("%.2f %s", val, units[idx])
 }
 
+func resetMonthlyMembership(tx *sql.Tx, membershipID int64, cutoff time.Time) (quotaUsage, error) {
+	var used quotaUsage
+	if err := tx.QueryRow(`SELECT coalesce(sum(billed_upload),0), coalesce(sum(billed_download),0) FROM traffic_ledger WHERE membership_id=? AND reconcile_status<>'pending_review' AND collected_at_ns>=?`,
+		membershipID, cutoff.UTC().UnixNano()).Scan(&used.up, &used.down); err != nil {
+		return used, err
+	}
+	if used.up > math.MaxInt64-used.down {
+		return used, errors.New("monthly traffic overflow")
+	}
+	var userID int64
+	var username, groupName string
+	var prevUsed int64
+	_ = tx.QueryRow(`SELECT gm.user_id, COALESCE(u.username,''), COALESCE(pg.name,''), gm.traffic_used
+		FROM group_memberships gm
+		LEFT JOIN users u ON u.id = gm.user_id
+		LEFT JOIN policy_groups pg ON pg.id = gm.group_id
+		WHERE gm.id=?`, membershipID).Scan(&userID, &username, &groupName, &prevUsed)
+	_, err := tx.Exec(`UPDATE group_memberships SET last_reset_at=?,upload_used=?,download_used=?,traffic_used=? WHERE id=?`,
+		cutoff.UTC(), used.up, used.down, used.up+used.down, membershipID)
+	if err == nil && userID > 0 && username != "" {
+		detail := fmt.Sprintf("monthly traffic reset for group %s (cycle %s, prev %s)", groupName, cutoff.UTC().Format("2006-01-02"), formatBytesShort(prevUsed))
+		_, _ = tx.Exec(
+			`INSERT INTO user_activity_logs(user_id, username, category, action, actor, client_ip, detail, created_at)
+			 VALUES(?,?,?,?,?,?,?,?)`,
+			userID, username, "system", "monthly_reset", "system", "", detail, time.Now().Unix(),
+		)
+	}
+	return used, err
+}
+
 // ResetMonthlyTraffic also rolls over accounts that have no deliveries.
 // bookTraffic performs the same rollover before counting a new period's
 // first batch, so backup/export and history retention can never erase it.
@@ -100,13 +162,16 @@ func (s *Store) ResetMonthlyTraffic(now time.Time) (bool, error) {
 		SELECT 1,id,json_extract(config,'$.reset_day'),substr(created_at,1,10),
 			coalesce(substr(json_extract(config,'$.last_reset_at'),1,10),''),
 			coalesce(json_extract(config,'$.last_reset_month'),'')
-		FROM nodes WHERE json_extract(config,'$.reset_day') BETWEEN 1 AND 31`)
+		FROM nodes WHERE json_extract(config,'$.reset_day') BETWEEN 1 AND 31
+		UNION ALL
+		SELECT 2,id,reset_day,substr(created_at,1,10),coalesce(substr(last_reset_at,1,10),''),'' FROM group_memberships
+		WHERE status<>'left' AND quota_source='membership' AND reset_day BETWEEN 1 AND 31`)
 	if err != nil {
 		return false, err
 	}
 	defer rows.Close()
 	type reset struct {
-		node   bool
+		kind   int // 0=user, 1=node, 2=membership
 		id     int64
 		cutoff time.Time
 	}
@@ -115,7 +180,7 @@ func (s *Store) ResetMonthlyTraffic(now time.Time) (bool, error) {
 		var r reset
 		var day int
 		var created, last, legacyMonth string
-		if err := rows.Scan(&r.node, &r.id, &day, &created, &last, &legacyMonth); err != nil {
+		if err := rows.Scan(&r.kind, &r.id, &day, &created, &last, &legacyMonth); err != nil {
 			return false, err
 		}
 		r.cutoff = monthlyBoundary(now, day)
@@ -131,7 +196,13 @@ func (s *Store) ResetMonthlyTraffic(now time.Time) (bool, error) {
 		return false, err
 	}
 	for _, r := range due {
-		if _, err = resetMonthlyAccount(tx, r.node, r.id, r.cutoff); err != nil {
+		if r.kind == 2 {
+			if _, err = resetMonthlyMembership(tx, r.id, r.cutoff); err != nil {
+				return false, err
+			}
+			continue
+		}
+		if _, err = resetMonthlyAccount(tx, r.kind == 1, r.id, r.cutoff); err != nil {
 			return false, err
 		}
 	}

@@ -37,7 +37,7 @@ const auditActionCategories = [
   { value: "backup.", labelKey: "auditLogs.catBackup" },
 ] as const;
 
-export function AuditLogsTab() {
+export function AuditLogsTab({ embedded = false }: { embedded?: boolean }) {
   const { t, i18n } = useTranslation();
   const [auditQuery, setAuditQuery] = useState("");
   const [auditAction, setAuditAction] = useState("");
@@ -158,77 +158,115 @@ export function AuditLogsTab() {
   }
 
   return (
-    <div className="auditPage">
-      <Card
-        className="settingsCard auditHeroCard"
-        aria-labelledby="settings-audit-title"
-      >
-        <div className="auditHeroTop">
-          <div className="auditHeroTitle">
-            <span className="auditIconTile">
-              <FileText size={17} aria-hidden="true" />
-            </span>
-            <div>
-              <h2 id="settings-audit-title">{t("auditLogs.title")}</h2>
-              <p>{t("auditLogs.desc")}</p>
+    <div className={embedded ? "auditDrawerBody" : "auditPage"}>
+      {embedded ? (
+        <div className="auditHeadActions">
+          <Button
+            className="subtle sm"
+            disabled={exporting !== null}
+            onClick={() => void handleExport("csv")}
+          >
+            <Download size={13} aria-hidden="true" />
+            {t("auditLogs.exportCsv")}
+          </Button>
+          <Button
+            className="subtle sm"
+            disabled={exporting !== null}
+            onClick={() => void handleExport("json")}
+          >
+            <Download size={13} aria-hidden="true" />
+            {t("auditLogs.exportJson")}
+          </Button>
+          <Button
+            className="subtle sm"
+            disabled={auditLogs.isFetching}
+            onClick={() => {
+              loadSeqRef.current += 1;
+              setLoadingMore(false);
+              setExtraAudit({ key: "", items: [] });
+              void auditLogs.refetch();
+            }}
+          >
+            <RefreshCw size={13} aria-hidden="true" />
+            {t("refresh")}
+          </Button>
+        </div>
+      ) : (
+        <Card
+          className="settingsCard auditHeroCard"
+          aria-labelledby="settings-audit-title"
+        >
+          <div className="auditHeroTop">
+            <div className="auditHeroTitle">
+              <span className="auditIconTile">
+                <FileText size={17} aria-hidden="true" />
+              </span>
+              <div>
+                <h2 id="settings-audit-title">{t("auditLogs.title")}</h2>
+                <p>{t("auditLogs.desc")}</p>
+              </div>
+            </div>
+            <div className="auditHeadActions">
+              <Button
+                className="subtle sm"
+                disabled={exporting !== null}
+                onClick={() => void handleExport("csv")}
+              >
+                <Download size={14} aria-hidden="true" />
+                {t("auditLogs.exportCsv")}
+              </Button>
+              <Button
+                className="subtle sm"
+                disabled={exporting !== null}
+                onClick={() => void handleExport("json")}
+              >
+                <Download size={14} aria-hidden="true" />
+                {t("auditLogs.exportJson")}
+              </Button>
+              <Button
+                className="subtle sm"
+                disabled={auditLogs.isFetching}
+                onClick={() => {
+                  loadSeqRef.current += 1;
+                  setLoadingMore(false);
+                  setExtraAudit({ key: "", items: [] });
+                  void auditLogs.refetch();
+                }}
+              >
+                <RefreshCw size={14} aria-hidden="true" />
+                {t("refresh")}
+              </Button>
             </div>
           </div>
-          <div className="auditHeadActions">
-            <Button
-              className="subtle sm"
-              disabled={exporting !== null}
-              onClick={() => void handleExport("csv")}
-            >
-              <Download size={14} aria-hidden="true" />
-              {t("auditLogs.exportCsv")}
-            </Button>
-            <Button
-              className="subtle sm"
-              disabled={exporting !== null}
-              onClick={() => void handleExport("json")}
-            >
-              <Download size={14} aria-hidden="true" />
-              {t("auditLogs.exportJson")}
-            </Button>
-            <Button
-              className="subtle sm"
-              disabled={auditLogs.isFetching}
-              onClick={() => {
-                loadSeqRef.current += 1;
-                setLoadingMore(false);
-                setExtraAudit({ key: "", items: [] });
-                void auditLogs.refetch();
-              }}
-            >
-              <RefreshCw size={14} aria-hidden="true" />
-              {t("refresh")}
-            </Button>
-          </div>
-        </div>
 
-        <dl className="auditStatStrip">
-          <div className="auditStatBox">
-            <dt>{t("auditLogs.metricLoaded")}</dt>
-            <dd>{combinedLogs.length}</dd>
-          </div>
-          <div className="auditStatBox">
-            <dt>{t("auditLogs.metricFailed")}</dt>
-            <dd data-tone={failedCount > 0 ? "danger" : "success"}>
-              {failedCount}
-            </dd>
-          </div>
-          <div className="auditStatBox">
-            <dt>{t("auditLogs.metricActors")}</dt>
-            <dd>{uniqueActors}</dd>
-          </div>
-          <div className="auditStatBox">
-            <dt>{t("auditLogs.metricRetention")}</dt>
-            <dd>{t("auditLogs.retentionDays")}</dd>
-          </div>
-        </dl>
-      </Card>
+          <dl className="auditStatStrip">
+            <div className="auditStatBox">
+              <dt>{t("auditLogs.metricLoaded")}</dt>
+              <dd>{combinedLogs.length}</dd>
+            </div>
+            <div className="auditStatBox">
+              <dt>{t("auditLogs.metricFailed")}</dt>
+              <dd data-tone={failedCount > 0 ? "danger" : "success"}>
+                {failedCount}
+              </dd>
+            </div>
+            <div className="auditStatBox">
+              <dt>{t("auditLogs.metricActors")}</dt>
+              <dd>{uniqueActors}</dd>
+            </div>
+            <div className="auditStatBox">
+              <dt>{t("auditLogs.metricRetention")}</dt>
+              <dd>{t("auditLogs.retentionDays")}</dd>
+            </div>
+          </dl>
+        </Card>
+      )}
 
-      <Card className="settingsCard auditListCard">
+      <div
+        className={
+          embedded ? "auditDrawerList" : "card settingsCard auditListCard"
+        }
+      >
         <fieldset className="auditPills" aria-label={t("auditLogs.action")}>
           {auditActionCategories.map((cat) => (
             <button
@@ -381,7 +419,7 @@ export function AuditLogsTab() {
             )}
           </>
         )}
-      </Card>
+      </div>
     </div>
   );
 }

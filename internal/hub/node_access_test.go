@@ -58,6 +58,10 @@ func TestNodeAccessWritesAndBackup(t *testing.T) {
 	}
 	config := backup.Data.Nodes[0]["config"].(string)
 	for _, version := range []int{5, 6, 7, db.SchemaVersion} {
+		backup.FormatRevision = 0
+		if version == 18 {
+			backup.FormatRevision = 1
+		}
 		backup.SchemaVersion = version
 		for _, change := range [][2]string{{"residential", "unknown"}, {"managed_relay_only", "typo"}, {"8.8.4.4", "egress.invalid"}} {
 			backup.Data.Nodes[0]["config"] = strings.Replace(config, change[0], change[1], 1)

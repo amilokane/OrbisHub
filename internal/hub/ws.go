@@ -18,43 +18,52 @@ import (
 )
 
 type peer struct {
-	linkIP               string
-	supportsLinkTest     bool
-	supportsTuningPlans  bool // guarded by WSManager.mu
-	tcpAlgorithm         string
-	tcpSampledAt         int64
-	plans                map[string]sessionPlan // guarded by Server.tuningMu
-	hopMu                sync.Mutex             // serialize edits and reconnect reconciliation
-	hopAttempt           uint64                 // guarded by WSManager.mu
-	hopResult            model.SyncResult
-	hopRecheck           time.Time // slow retry on heartbeat after transient failures
-	token                string    // immutable authenticated identity
-	epoch                uint64    // restoreEpoch when this session was registered
-	c                    *websocket.Conn
-	write                sync.Mutex
-	done                 chan struct{}
-	pending              map[string]chan p.Envelope
-	stopRequestID        string          // guarded by WSManager.mu
-	requestedInstalls    map[string]bool // installs this session may have started
-	metrics              p.HeartbeatPayload
-	hello                bool
-	stopOnly             atomic.Bool                    // transitions under write to keep shutdown the final command
-	reported             map[string]p.KernelRuntimeInfo // guarded by WSManager.mu
-	persistedKernels     map[string]p.KernelRuntimeInfo // last kernel state written to SQLite, guarded by WSManager.mu
-	lastSeenAt           time.Time                      // latest heartbeat time in memory, guarded by WSManager.mu
-	lastSeenSavedAt      time.Time                      // last time last_seen_at was persisted to SQLite, guarded by WSManager.mu
-	configs              map[string]kernelSyncState     // desired state for this session, guarded by WSManager.mu
-	checkingConfigs      bool
-	nextDiscovery        time.Time
-	supportsStop         bool
-	supportsTuning       bool // guarded by WSManager.mu
-	supportsTrace        bool // guarded by WSManager.mu
-	supportsUpgrade      bool // guarded by WSManager.mu
-	supportsRealityProbe bool // guarded by WSManager.mu
-	supportsUnlockProbe  bool // guarded by WSManager.mu
-	supportsIPDetect     bool // guarded by WSManager.mu
-	maxConfigBytes       int  // advertised by Hello, guarded by WSManager.mu
-	stopping             bool
+	sessionID             string
+	connectedAt           time.Time
+	helloAt               time.Time
+	lastHeartbeatAt       time.Time
+	heartbeatCount        int64
+	agentVersion          string
+	os                    string
+	arch                  string
+	candidateEnrollmentID int64 // non-zero until promoted on Hello
+	linkIP                string
+	supportsLinkTest      bool
+	supportsTuningPlans   bool // guarded by WSManager.mu
+	tcpAlgorithm          string
+	tcpSampledAt          int64
+	plans                 map[string]sessionPlan // guarded by Server.tuningMu
+	hopMu                 sync.Mutex             // serialize edits and reconnect reconciliation
+	hopAttempt            uint64                 // guarded by WSManager.mu
+	hopResult             model.SyncResult
+	hopRecheck            time.Time // slow retry on heartbeat after transient failures
+	token                 string    // immutable authenticated identity
+	epoch                 uint64    // restoreEpoch when this session was registered
+	c                     *websocket.Conn
+	write                 sync.Mutex
+	done                  chan struct{}
+	pending               map[string]chan p.Envelope
+	stopRequestID         string          // guarded by WSManager.mu
+	requestedInstalls     map[string]bool // installs this session may have started
+	metrics               p.HeartbeatPayload
+	hello                 bool
+	stopOnly              atomic.Bool                    // transitions under write to keep shutdown the final command
+	reported              map[string]p.KernelRuntimeInfo // guarded by WSManager.mu
+	persistedKernels      map[string]p.KernelRuntimeInfo // last kernel state written to SQLite, guarded by WSManager.mu
+	lastSeenAt            time.Time                      // latest heartbeat time in memory, guarded by WSManager.mu
+	lastSeenSavedAt       time.Time                      // last time last_seen_at was persisted to SQLite, guarded by WSManager.mu
+	configs               map[string]kernelSyncState     // desired state for this session, guarded by WSManager.mu
+	checkingConfigs       bool
+	nextDiscovery         time.Time
+	supportsStop          bool
+	supportsTuning        bool // guarded by WSManager.mu
+	supportsTrace         bool // guarded by WSManager.mu
+	supportsUpgrade       bool // guarded by WSManager.mu
+	supportsRealityProbe  bool // guarded by WSManager.mu
+	supportsUnlockProbe   bool // guarded by WSManager.mu
+	supportsIPDetect      bool // guarded by WSManager.mu
+	maxConfigBytes        int  // advertised by Hello, guarded by WSManager.mu
+	stopping              bool
 }
 
 const (
@@ -364,19 +373,28 @@ func (s *Server) gateway(w http.ResponseWriter, r *http.Request) {
 	// Pre-authenticate under gate, release gate during the network Upgrade I/O,
 	// then re-verify credentials and register under gate in the same restore generation.
 	token := bearer(r)
-	authenticate := func() (model.Node, bool, bool) {
+	authenticate := func() (model.Node, int64, bool, bool) {
 		n, e := s.store.GetByToken(token)
-		retired := false
+		if e == nil {
+			if !canConnect(n) {
+				return model.Node{}, 0, false, false
+			}
+			return n, 0, false, true
+		}
 		if errors.Is(e, sql.ErrNoRows) && token != "" {
-			retired, e = s.store.IsPendingStopToken(token)
+			if candNode, enrollID, cerr := s.store.NodeByCandidateToken(token); cerr == nil && canConnect(candNode) {
+				return candNode, enrollID, false, true
+			}
+			retired, rerr := s.store.IsPendingStopToken(token)
+			if rerr == nil && retired {
+				return model.Node{}, 0, true, true
+			}
 		}
-		if e != nil || (!retired && !canConnect(n)) {
-			return model.Node{}, false, false
-		}
-		return n, retired, true
+		return model.Node{}, 0, false, false
 	}
 	s.gate.Lock()
-	_, _, valid := authenticate()
+	epoch := s.restoreEpoch.Load()
+	_, _, _, valid := authenticate()
 	s.gate.Unlock()
 	if !valid {
 		fail(w, 401, "invalid node credentials")
@@ -390,13 +408,23 @@ func (s *Server) gateway(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.gate.Lock()
-	n, retired, valid := authenticate()
-	if !valid {
+	n, candidateEnrollID, retired, valid := authenticate()
+	if epoch != s.restoreEpoch.Load() || !valid {
 		s.gate.Unlock()
 		c.Close()
 		return
 	}
-	q := &peer{linkIP: s.subscriptionClientIP(r), token: token, epoch: s.restoreEpoch.Load(), c: c, done: make(chan struct{}), pending: map[string]chan p.Envelope{}}
+	q := &peer{
+		sessionID:             uuid.NewString(),
+		connectedAt:           time.Now().UTC(),
+		candidateEnrollmentID: candidateEnrollID,
+		linkIP:                s.subscriptionClientIP(r),
+		token:                 token,
+		epoch:                 s.restoreEpoch.Load(),
+		c:                     c,
+		done:                  make(chan struct{}),
+		pending:               map[string]chan p.Envelope{},
+	}
 	q.stopOnly.Store(retired || !n.Enabled)
 	q.metrics.ConnectionsUnavailable = true // waiting for the first heartbeat
 	m := s.WS
@@ -404,7 +432,7 @@ func (s *Server) gateway(w http.ResponseWriter, r *http.Request) {
 	if retired {
 		m.dropRetired(m.retired[token])
 		m.retired[token] = q
-	} else {
+	} else if candidateEnrollID == 0 {
 		m.drop(n.ID, m.peers[n.ID])
 		m.peers[n.ID] = q
 	}
@@ -515,8 +543,22 @@ func (s *Server) receive(id int64, q *peer, env p.Envelope) bool {
 	m.mu.Lock()
 	retired := m.retired[q.token] == q
 	if !retired && m.peers[id] != q {
+		// Permit an unpromoted candidate session to promote itself on Hello.
+		if !(env.Type == p.Hello && q.epoch == s.restoreEpoch.Load() && q.candidateEnrollmentID > 0) {
+			m.mu.Unlock()
+			return false
+		}
+		candEnrollID := q.candidateEnrollmentID
 		m.mu.Unlock()
-		return false
+		if err := s.store.PromoteCandidateToken(id, candEnrollID, q.token, q.sessionID, version); err != nil {
+			return false
+		}
+		m.mu.Lock()
+		q.candidateEnrollmentID = 0
+		if old := m.peers[id]; old != nil && old != q {
+			m.drop(id, old)
+		}
+		m.peers[id] = q
 	}
 	stopAck := (env.Type == p.CommandAck || env.Type == p.ConfigAck) && env.RequestID != "" && env.RequestID == q.stopRequestID
 	if retired && env.Type != p.Hello && !stopAck {
@@ -526,6 +568,8 @@ func (s *Server) receive(id int64, q *peer, env p.Envelope) bool {
 	switch env.Type {
 	case p.Heartbeat:
 		q.metrics = *metrics
+		q.lastHeartbeatAt = time.Now().UTC()
+		q.heartbeatCount++
 		if kernels != nil {
 			q.reported = kernels
 		}
@@ -534,6 +578,10 @@ func (s *Server) receive(id int64, q *peer, env p.Envelope) bool {
 	case p.Hello:
 		firstHello = !q.hello
 		q.hello = true
+		q.helloAt = time.Now().UTC()
+		q.agentVersion = version
+		q.os = os
+		q.arch = arch
 		q.reported = kernels
 		q.supportsStop = supportsStop
 		q.supportsTuning = supportsTuning
@@ -602,6 +650,19 @@ func (s *Server) receive(id int64, q *peer, env p.Envelope) bool {
 		if s.store.UpdateLastSeenAndMeta(id, os, arch, version) != nil {
 			return isRetiredNow()
 		}
+		if firstHello {
+
+			_ = s.store.RecordNodeEvent(model.NodeEvent{
+				NodeID:   id,
+				Type:     "online",
+				Severity: "info",
+				Summary:  "Agent connected",
+				Detail:   fmt.Sprintf("version=%s session=%s", version, q.sessionID),
+			})
+		}
+	}
+	if env.Type == p.Hello || env.Type == p.Heartbeat {
+		s.reconcileUpgradeTasks(id, q.sessionID, q.agentVersion, env.Type == p.Heartbeat)
 	}
 	for t, k := range changedKernels {
 		if s.store.UpsertKernel(id, model.NodeKernel{KernelType: t, Installed: k.Installed, Running: k.Running, Version: k.Version, ConfigHash: k.ConfigHash, Status: k.Status, LastError: k.LastError}) != nil {

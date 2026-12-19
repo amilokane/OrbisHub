@@ -34,6 +34,7 @@ const (
 )
 
 var (
+	errRestoreConflict = errors.New("database restored during request")
 	backupSnapshotName = regexp.MustCompile(`^(orbishub|nodahub)-backup-[0-9]{8}-[0-9]{6}(-[0-9a-f]{12})?([.]enc)?[.]json$`)
 	errBackupJSONSize  = errors.New("configuration exceeds the 64 MiB JSON backup limit; use a consistent SQLite backup")
 	errBackupFileSize  = errors.New("encrypted backup exceeds 86 MiB")
@@ -427,7 +428,9 @@ func (s *Server) validateBackupSettings(settings map[string]string) error {
 		case "traffic_retention_days":
 			n, err := strconv.Atoi(v)
 			valid = err == nil && n >= 0
-		case "sub_auto_region_groups", "portal_allow_token_reset":
+		case "sub_auto_region_groups", "portal_allow_token_reset",
+			"feature_billing", "feature_invites", "feature_shared_pools",
+			"feature_self_renewal", "feature_tg_rider_bind", "feature_host_costs", "feature_portal":
 			valid = v == "0" || v == "1" || v == "true" || v == "false"
 		case "unlock_probe_schedule_hours":
 			n, err := strconv.Atoi(v)
@@ -539,7 +542,33 @@ func (s *Server) restoreBackup(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if err = b.Validate(); err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
+	if r.URL.Query().Get("preview") == "1" {
+		impact, err := s.store.RestoreImpact(r.Context())
+		if err != nil {
+			result(w, nil, err)
+			return
+		}
+		missing := []string{}
+		if b.FormatRevision == 0 {
+			for name, n := range b.Data.Counts() {
+				if _, ok := b.Counts[name]; !ok && n == 0 && name != "sequences" {
+					missing = append(missing, name)
+				}
+			}
+			sort.Strings(missing)
+		}
+		reply(w, 200, map[string]any{"counts": b.Data.Counts(), "missing": missing, "overwritten": impact, "exported_at": b.ExportedAt, "app_version": b.AppVersion, "hub_public_url": b.Data.Settings["hub_public_url"]})
+		return
+	}
 	err = s.installBackup(r.Context(), &b)
+	if errors.Is(err, errRestoreConflict) {
+		fail(w, 409, err.Error())
+		return
+	}
 	if errors.Is(err, db.ErrInvalidBackup) {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
@@ -561,6 +590,9 @@ func (s *Server) installBackup(ctx context.Context, b *db.Backup) error {
 	defer s.restoreMu.Unlock()
 	s.gate.Lock()
 	defer s.gate.Unlock()
+	if epoch, ok := ctx.Value(restoreEpochKey{}).(uint64); ok && epoch != s.restoreEpoch.Load() {
+		return errRestoreConflict
+	}
 	s.inboundMu.Lock()
 	defer s.inboundMu.Unlock()
 	// Freeze command registration and session membership across commit. In-flight

@@ -15,11 +15,30 @@ export type TemplateDraft = {
   is_default?: boolean;
 };
 
+interface VisualGroupRule {
+  name: string;
+  type: "select" | "url-test" | "fallback" | "load-balance";
+  include_auto_new: boolean;
+  protocols?: string[];
+  sources?: string[];
+  child_groups?: string[];
+}
+
+interface SubVisualRules {
+  order_mode: "default" | "name" | "region" | "self_hosted_first" | "manual";
+  groups: VisualGroupRule[];
+}
+
 interface TemplatePreviewResponse {
   format: string;
   username: string;
   endpoint_count: number;
   rendered: string;
+  group_counts?: Record<string, number>;
+  capability_diff?: {
+    supported_features: string[];
+    unsupported_features?: string[];
+  };
 }
 
 export default function TemplateForm({
@@ -39,6 +58,20 @@ export default function TemplateForm({
   const [content, setContent] = useState(seed?.content ?? "");
   const [invalid, setInvalid] = useState<"invalidJsonObject" | "invalidYaml">();
   const [previewUserId, setPreviewUserId] = useState("0");
+  const [visualRules, setVisualRules] = useState<SubVisualRules>(() => {
+    if (item?.rules_json) {
+      try {
+        const parsed = JSON.parse(item.rules_json) as SubVisualRules;
+        return {
+          order_mode: parsed.order_mode || "default",
+          groups: Array.isArray(parsed.groups) ? parsed.groups : [],
+        };
+      } catch {
+        // ignore invalid legacy JSON
+      }
+    }
+    return { order_mode: "default", groups: [] };
+  });
 
   const users = useResource<User[]>("users", { staleTime: 30_000 });
   const previewSeqRef = useRef(0);
@@ -52,12 +85,28 @@ export default function TemplateForm({
       format: SubTemplate["format"];
       content: string;
       user_id: number;
-    }) =>
-      api<TemplatePreviewResponse>("templates/preview", "POST", {
-        format: payload.format,
-        content: payload.content,
-        user_id: payload.user_id,
-      }),
+      rules: SubVisualRules;
+    }) => {
+      const useVisual =
+        payload.rules.order_mode !== "default" ||
+        payload.rules.groups.length > 0;
+      return api<TemplatePreviewResponse>(
+        useVisual ? "templates/visual-preview" : "templates/preview",
+        "POST",
+        useVisual
+          ? {
+              format: payload.format,
+              content: payload.content,
+              user_id: payload.user_id,
+              rules: payload.rules,
+            }
+          : {
+              format: payload.format,
+              content: payload.content,
+              user_id: payload.user_id,
+            },
+      );
+    },
     onSuccess: (data, vars) => {
       if (vars.seq === previewSeqRef.current) {
         setPreviewResult({ data });
@@ -79,10 +128,11 @@ export default function TemplateForm({
         format,
         content,
         user_id: Number(previewUserId) || 0,
+        rules: visualRules,
       });
     }, 350);
     return () => window.clearTimeout(timer);
-  }, [format, content, previewUserId, runPreview]);
+  }, [format, content, previewUserId, visualRules, runPreview]);
 
   const lineCount = content ? content.split(/\r?\n/).length : 0;
 
@@ -145,6 +195,12 @@ export default function TemplateForm({
                 format,
                 content,
                 is_default: isDefault,
+                expected_revision: item?.revision,
+                rules_json:
+                  visualRules.order_mode !== "default" ||
+                  visualRules.groups.length > 0
+                    ? JSON.stringify(visualRules)
+                    : "",
               },
             });
           }}
@@ -189,6 +245,111 @@ export default function TemplateForm({
               onChange={(e) => setIsDefault(e.target.checked)}
             />
           </label>
+          <div className="panelMuted stack">
+            <div className="row spread">
+              <strong>{t("visualSub.title")}</strong>
+              <Button
+                type="button"
+                className="sm"
+                onClick={() =>
+                  setVisualRules((prev) => ({
+                    ...prev,
+                    groups: [
+                      ...prev.groups,
+                      {
+                        name: `Group-${prev.groups.length + 1}`,
+                        type: "select",
+                        include_auto_new: true,
+                      },
+                    ],
+                  }))
+                }
+              >
+                + {t("visualSub.addGroup")}
+              </Button>
+            </div>
+            <label>
+              {t("visualSub.orderMode")}
+              <select
+                value={visualRules.order_mode}
+                onChange={(e) =>
+                  setVisualRules((prev) => ({
+                    ...prev,
+                    order_mode: e.target.value as SubVisualRules["order_mode"],
+                  }))
+                }
+              >
+                <option value="default">{t("visualSub.order.default")}</option>
+                <option value="region">{t("visualSub.order.region")}</option>
+                <option value="name">{t("visualSub.order.name")}</option>
+                <option value="self_hosted_first">
+                  {t("visualSub.order.self_hosted_first")}
+                </option>
+              </select>
+            </label>
+            {visualRules.groups.map((grp, idx) => (
+              <div key={`${grp.name}-${idx}`} className="row wrap">
+                <input
+                  value={grp.name}
+                  aria-label={t("name")}
+                  onChange={(e) =>
+                    setVisualRules((prev) => ({
+                      ...prev,
+                      groups: prev.groups.map((g, i) =>
+                        i === idx ? { ...g, name: e.target.value } : g,
+                      ),
+                    }))
+                  }
+                />
+                <select
+                  value={grp.type}
+                  onChange={(e) =>
+                    setVisualRules((prev) => ({
+                      ...prev,
+                      groups: prev.groups.map((g, i) =>
+                        i === idx
+                          ? {
+                              ...g,
+                              type: e.target.value as VisualGroupRule["type"],
+                            }
+                          : g,
+                      ),
+                    }))
+                  }
+                >
+                  <option value="select">select</option>
+                  <option value="url-test">url-test</option>
+                  <option value="fallback">fallback</option>
+                  <option value="load-balance">load-balance</option>
+                </select>
+                {previewResult.data?.group_counts?.[grp.name] != null && (
+                  <Badge>{previewResult.data.group_counts[grp.name]}</Badge>
+                )}
+                <Button
+                  type="button"
+                  className="sm danger"
+                  onClick={() =>
+                    setVisualRules((prev) => ({
+                      ...prev,
+                      groups: prev.groups.filter((_, i) => i !== idx),
+                    }))
+                  }
+                >
+                  {t("remove")}
+                </Button>
+              </div>
+            ))}
+            {previewResult.data?.capability_diff?.unsupported_features &&
+              previewResult.data.capability_diff.unsupported_features.length >
+                0 && (
+                <small className="muted">
+                  {t("visualSub.capDiff")}:{" "}
+                  {previewResult.data.capability_diff.unsupported_features.join(
+                    ", ",
+                  )}
+                </small>
+              )}
+          </div>
           <label className="templateEditorField">
             <span className="row spread">
               <span>{t("templateContent")}</span>
@@ -265,6 +426,7 @@ export default function TemplateForm({
                     format,
                     content,
                     user_id: Number(previewUserId) || 0,
+                    rules: visualRules,
                   })
                 }
               >

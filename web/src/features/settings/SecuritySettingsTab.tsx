@@ -1,6 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
 import {
-  ArrowRight,
   Download,
   FileText,
   KeyRound,
@@ -11,9 +10,8 @@ import {
   ShieldCheck,
   ShieldOff,
 } from "lucide-react";
-import { useState } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { type Admin, api, client, useResource } from "../../api";
 import { Credentials } from "../../components/Credentials";
@@ -22,12 +20,16 @@ import { QRCodeSvg } from "../../components/common/QRCodeSvg";
 import {
   Badge,
   Button,
-  Card,
   Input,
   Label,
   Skeleton,
+  SlideDrawer,
 } from "../../components/ui";
 import "./security.css";
+
+const AuditLogsTab = lazy(() =>
+  import("./AuditLogsTab").then((m) => ({ default: m.AuditLogsTab })),
+);
 
 interface Setup2FAResponse {
   secret: string;
@@ -56,9 +58,16 @@ function downloadRecoveryCodesFile(username: string, codes: string[]) {
   window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
-export function SecuritySettingsTab() {
+export function SecuritySettingsTab({
+  initialAuditOpen = false,
+  onAuditClose,
+}: {
+  initialAuditOpen?: boolean;
+  onAuditClose?: () => void;
+}) {
   const { t, i18n } = useTranslation();
   const admin = useResource<Admin>("auth/me");
+  const [auditOpen, setAuditOpen] = useState(initialAuditOpen);
   const [setupData, setSetupData] = useState<Setup2FAResponse | null>(null);
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
@@ -66,6 +75,10 @@ export function SecuritySettingsTab() {
   const [manageMode, setManageMode] = useState<"disable" | "regen" | null>(
     null,
   );
+
+  useEffect(() => {
+    if (initialAuditOpen) setAuditOpen(true);
+  }, [initialAuditOpen]);
 
   const startSetup = useMutation({
     mutationFn: () => api<Setup2FAResponse>("auth/2fa/setup", "POST"),
@@ -155,118 +168,75 @@ export function SecuritySettingsTab() {
 
   const totpEnabled = !!admin.data?.totp_enabled;
   const recoveryLeft = admin.data?.recovery_codes_remaining ?? 0;
-  const adminInitial = Array.from(
-    admin.data?.username?.trim() || "A",
-  )[0]?.toUpperCase();
 
   return (
-    <div className="secPage">
-      {/* Top Security Posture Hero Banner */}
-      <Card
-        className="settingsCard secHeroCard"
-        data-protected={totpEnabled}
-        aria-labelledby="settings-security-title"
-      >
-        {admin.data ? (
-          <>
-            <div className="secIdentity">
-              <span className="secAvatar" aria-hidden="true">
-                {adminInitial}
+    <div className="settingsStack">
+      {/* Flat Account Status & Action Bar (Directly on canvas, zero nested boxes) */}
+      <div className="settingsHeadBar">
+        <div className="settingsHeadLeft">
+          {admin.data ? (
+            <>
+              <span
+                className="settingsStatusDot"
+                data-tone={totpEnabled ? "success" : "warning"}
+                aria-hidden="true"
+              />
+              <strong>{admin.data.username}</strong>
+              <Badge className={totpEnabled ? "success" : "warning"}>
+                {totpEnabled ? (
+                  <ShieldCheck size={12} aria-hidden="true" />
+                ) : (
+                  <ShieldAlert size={12} aria-hidden="true" />
+                )}
+                {t(
+                  totpEnabled
+                    ? "securityUI.postureProtected"
+                    : "securityUI.postureRecommended",
+                )}
+              </Badge>
+              <span className="settingsHeadMeta">
+                {t("settingsUI.created", {
+                  date: new Date(admin.data.created_at).toLocaleDateString(
+                    i18n.language,
+                  ),
+                })}
+                {" · "}v{admin.data.session_version ?? 1}
               </span>
-              <div className="secIdentityText">
-                <div className="secIdentityNameRow">
-                  <strong id="settings-security-title">
-                    {admin.data.username}
-                  </strong>
-                  <Badge className={totpEnabled ? "success" : "warning"}>
-                    {totpEnabled ? (
-                      <ShieldCheck size={12} aria-hidden="true" />
-                    ) : (
-                      <ShieldAlert size={12} aria-hidden="true" />
-                    )}
-                    {t(
-                      totpEnabled
-                        ? "securityUI.postureProtected"
-                        : "securityUI.postureRecommended",
-                    )}
-                  </Badge>
-                </div>
-                <p className="secIdentityMeta">
-                  {t("settingsUI.currentAdmin")} ·{" "}
-                  {t("settingsUI.created", {
-                    date: new Date(admin.data.created_at).toLocaleDateString(
-                      i18n.language,
-                    ),
-                  })}
-                </p>
-              </div>
-            </div>
-            <div className="secHeroRight">
-              <dl className="secHeroMetrics">
-                <div className="secMetricBox">
-                  <dt>{t("securityUI.metric2fa")}</dt>
-                  <dd data-tone={totpEnabled ? "success" : "warning"}>
-                    {t(
-                      totpEnabled
-                        ? "security2fa.statusEnabled"
-                        : "security2fa.statusDisabled",
-                    )}
-                  </dd>
-                </div>
-                <div className="secMetricBox">
-                  <dt>{t("securityUI.metricRecovery")}</dt>
-                  <dd
-                    data-tone={
-                      !totpEnabled
-                        ? undefined
-                        : recoveryLeft <= 2
-                          ? "warning"
-                          : "success"
-                    }
-                  >
-                    {totpEnabled ? `${recoveryLeft} / 8` : "—"}
-                  </dd>
-                </div>
-                <div className="secMetricBox">
-                  <dt>{t("securityUI.metricLevel")}</dt>
-                  <dd data-tone={totpEnabled ? "success" : "warning"}>
-                    {t(
-                      totpEnabled
-                        ? "securityUI.levelHigh"
-                        : "securityUI.levelStandard",
-                    )}
-                  </dd>
-                </div>
-              </dl>
-              <Link
-                to="/settings?tab=audit"
-                className="btn subtle sm secAuditShortcut"
-              >
-                <FileText size={14} aria-hidden="true" />
-                {t("securityUI.openAuditLogs")}
-                <ArrowRight size={13} aria-hidden="true" />
-              </Link>
-            </div>
-          </>
-        ) : admin.error ? (
-          <div className="settingsIdentity">
-            <p className="settingsFieldError" role="alert">
+            </>
+          ) : admin.error ? (
+            <span className="settingsFieldError" role="alert">
               {admin.error.message}
-            </p>
-            <Button className="subtle sm" onClick={() => void admin.refetch()}>
-              {t("retry")}
-            </Button>
-          </div>
-        ) : (
-          <Skeleton />
-        )}
-      </Card>
+            </span>
+          ) : (
+            <span className="settingsHeadMeta">{t("loading")}</span>
+          )}
+        </div>
 
-      {/* Two-Column Workbench: Password Management + TOTP 2FA */}
-      <div className="secWorkbench">
+        <div className="settingsHeadActions">
+          <Button className="subtle sm" onClick={() => setAuditOpen(true)}>
+            <FileText size={13} aria-hidden="true" />
+            {t("settingsUI.tabs.audit")}
+          </Button>
+          <Button
+            className="ghost sm secRevokeBtn"
+            disabled={revokeSessions.isPending}
+            onClick={() => revokeSessions.mutate()}
+          >
+            <LogOut size={13} aria-hidden="true" />
+            {t(
+              revokeSessions.isPending
+                ? "loading"
+                : "securityUI.revokeSessions",
+            )}
+          </Button>
+        </div>
+      </div>
+
+      {/* Single-Layer Two-Column Workbench: Password + 2FA */}
+      <div className="settingsTwoCol">
         <SectionCard
           headingId="settings-password-title"
-          icon={<Lock size={16} />}
+          icon={<Lock size={15} />}
           title={t("change")}
           description={t("settingsUI.passwordHint")}
           bodyClassName="secPasswordBody"
@@ -277,7 +247,7 @@ export function SecuritySettingsTab() {
         <SectionCard
           headingId="settings-2fa-title"
           icon={
-            totpEnabled ? <ShieldCheck size={16} /> : <ShieldOff size={16} />
+            totpEnabled ? <ShieldCheck size={15} /> : <ShieldOff size={15} />
           }
           title={t("security2fa.title")}
           description={t("security2fa.desc")}
@@ -298,7 +268,7 @@ export function SecuritySettingsTab() {
               aria-label={t("security2fa.recoveryTitle")}
             >
               <header>
-                <KeyRound size={15} aria-hidden="true" />
+                <KeyRound size={14} aria-hidden="true" />
                 <span>{t("security2fa.recoveryTitle")}</span>
               </header>
               <p>{t("security2fa.recoveryHint")}</p>
@@ -354,7 +324,7 @@ export function SecuritySettingsTab() {
               </ol>
               <div className="secCardFooterAction">
                 <Button
-                  className="primary"
+                  className="primary sm"
                   disabled={startSetup.isPending}
                   onClick={() => startSetup.mutate()}
                 >
@@ -434,10 +404,7 @@ export function SecuritySettingsTab() {
 
           {totpEnabled && (
             <>
-              <div
-                className="sec2FAProtectedBanner"
-                data-low={recoveryLeft <= 2}
-              >
+              <div className="sec2FAProtectedRow" data-low={recoveryLeft <= 2}>
                 <div>
                   <strong>{t("securityUI.totpActiveTitle")}</strong>
                   <small>
@@ -451,29 +418,31 @@ export function SecuritySettingsTab() {
                 </Badge>
               </div>
               {!manageMode ? (
-                <div className="row wrap">
-                  <Button
-                    className="subtle sm"
-                    onClick={() => {
-                      setManageMode("regen");
-                      setPassword("");
-                      setCode("");
-                    }}
-                  >
-                    <RefreshCw size={14} aria-hidden="true" />
-                    {t("security2fa.regenerateRecovery")}
-                  </Button>
-                  <Button
-                    className="danger sm"
-                    onClick={() => {
-                      setManageMode("disable");
-                      setPassword("");
-                      setCode("");
-                    }}
-                  >
-                    <ShieldAlert size={14} aria-hidden="true" />
-                    {t("security2fa.disableButton")}
-                  </Button>
+                <div className="secCardFooterAction">
+                  <div className="row wrap">
+                    <Button
+                      className="subtle sm"
+                      onClick={() => {
+                        setManageMode("regen");
+                        setPassword("");
+                        setCode("");
+                      }}
+                    >
+                      <RefreshCw size={13} aria-hidden="true" />
+                      {t("security2fa.regenerateRecovery")}
+                    </Button>
+                    <Button
+                      className="danger sm"
+                      onClick={() => {
+                        setManageMode("disable");
+                        setPassword("");
+                        setCode("");
+                      }}
+                    >
+                      <ShieldAlert size={13} aria-hidden="true" />
+                      {t("security2fa.disableButton")}
+                    </Button>
+                  </div>
                 </div>
               ) : (
                 <form
@@ -539,28 +508,21 @@ export function SecuritySettingsTab() {
         </SectionCard>
       </div>
 
-      <SectionCard
-        icon={<LogOut size={16} />}
-        title={t("securityUI.sessionsTitle")}
-        description={t("securityUI.sessionsDesc")}
-        actions={
-          <div className="row wrap">
-            <Badge>v{admin.data?.session_version ?? 1}</Badge>
-            <Button
-              className="danger sm"
-              disabled={revokeSessions.isPending}
-              onClick={() => revokeSessions.mutate()}
-            >
-              <LogOut size={14} aria-hidden="true" />
-              {t(
-                revokeSessions.isPending
-                  ? "loading"
-                  : "securityUI.revokeSessions",
-              )}
-            </Button>
-          </div>
-        }
-      />
+      {auditOpen && (
+        <SlideDrawer
+          title={t("auditLogs.title")}
+          subtitle={t("auditLogs.desc")}
+          width={860}
+          onClose={() => {
+            setAuditOpen(false);
+            onAuditClose?.();
+          }}
+        >
+          <Suspense fallback={<Skeleton />}>
+            <AuditLogsTab embedded />
+          </Suspense>
+        </SlideDrawer>
+      )}
     </div>
   );
 }

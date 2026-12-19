@@ -2,17 +2,22 @@ package hub
 
 import (
 	"encoding/json"
-	"github.com/go-chi/chi/v5"
-	"github.com/orbishub/orbishub/internal/model"
-	"github.com/orbishub/orbishub/internal/sub"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/orbishub/orbishub/internal/db"
+	"github.com/orbishub/orbishub/internal/model"
+	"github.com/orbishub/orbishub/internal/sub"
 )
 
 func (s *Server) templateRoutes(a chi.Router) {
-	a.Get("/api/templates", func(w http.ResponseWriter, r *http.Request) { v, e := s.store.ListTemplates(); result(w, v, e) })
+	a.Get("/api/templates", func(w http.ResponseWriter, r *http.Request) {
+		v, e := s.store.ListTemplates()
+		result(w, v, e)
+	})
 	a.Post("/api/templates/preview", s.previewTemplate)
 	a.Post("/api/templates", s.template)
 	a.Put("/api/templates/{id}", s.template)
@@ -38,28 +43,63 @@ func (s *Server) template(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	code := 201
+	var beforeTemplate model.SubTemplate
 	if r.Method == "PUT" {
 		t, e = s.store.GetTemplate(id)
 		if e != nil {
 			result(w, nil, e)
 			return
 		}
+
+		beforeTemplate = t
 		code = 200
+	}
+	var revMeta struct {
+		ExpectedRevision *int64 `json:"expected_revision"`
+	}
+	if json.Unmarshal(input, &revMeta) != nil {
+		fail(w, 400, "invalid expected_revision")
+		return
 	}
 	created := t.CreatedAt
 	if err := json.Unmarshal(input, &t); err != nil {
 		fail(w, http.StatusBadRequest, "invalid template")
 		return
 	}
+	var fields map[string]json.RawMessage
+	_ = json.Unmarshal(input, &fields)
+	if string(fields["rules_json"]) == "null" {
+		t.RulesJSON = ""
+	}
 	t.ID = id
 	t.CreatedAt = created
+	if r.Method == "PUT" && revMeta.ExpectedRevision != nil && *revMeta.ExpectedRevision > 0 && beforeTemplate.Revision != *revMeta.ExpectedRevision {
+		diff := db.ComputeJSONDiff(db.RedactSnapshotJSON(beforeTemplate), db.RedactSnapshotJSON(t))
+		reply(w, http.StatusConflict, map[string]any{
+			"error":            "template was modified concurrently; review diff and merge your draft",
+			"current_revision": beforeTemplate.Revision,
+			"current":          beforeTemplate,
+			"diff":             diff,
+		})
+		return
+	}
 	if err := sub.ValidateTemplate(t.Format, t.Content); err != nil {
 		fail(w, 400, err.Error())
 		return
 	}
-	t, e = s.store.SaveTemplate(t)
+	if _, err := sub.ParseVisualRules(t.RulesJSON); err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
+	actor := ""
+	if adm, ok := r.Context().Value(adminKey{}).(model.Admin); ok {
+		actor = adm.Username
+	}
+	t, e = s.store.SaveTemplateRevision(t, revMeta.ExpectedRevision, actor, "api", "template saved: "+t.Name)
 	if e != nil {
-		result(w, nil, e)
+		if !mapMembershipError(w, e) {
+			result(w, nil, e)
+		}
 		return
 	}
 	reply(w, code, t)
@@ -67,9 +107,10 @@ func (s *Server) template(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) previewTemplate(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Format  string `json:"format"`
-		Content string `json:"content"`
-		UserID  int64  `json:"user_id"`
+		Format    string `json:"format"`
+		Content   string `json:"content"`
+		RulesJSON string `json:"rules_json"`
+		UserID    int64  `json:"user_id"`
 	}
 	if !body(w, r, &in) {
 		return
@@ -97,7 +138,7 @@ func (s *Server) previewTemplate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, candidate := range users {
-			if candidate.Status(now.Unix()) == "active" {
+			if model.UserEffectiveStatus(candidate, candidate.Memberships, now.Unix()) == model.MembershipStatusActive {
 				u = candidate
 				break
 			}
@@ -121,7 +162,7 @@ func (s *Server) previewTemplate(w http.ResponseWriter, r *http.Request) {
 	if settings, err := s.cachedSettings(); err == nil {
 		autoRegions = settings.SubAutoRegionGroups
 	}
-	data, count, err := sub.RenderWithOptions(in.Format, eps, in.Content, sub.RenderOptions{
+	data, count, err := renderSubscriptionTemplate(in.Format, eps, model.SubTemplate{Content: in.Content, RulesJSON: in.RulesJSON}, sub.RenderOptions{
 		AutoRegionGroups: autoRegions,
 	})
 	if err != nil {

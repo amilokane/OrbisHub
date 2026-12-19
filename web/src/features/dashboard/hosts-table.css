@@ -1,29 +1,34 @@
-.card.fleetPanel {
+/* Open Fleet Matrix Section (Zero Outer Wrapper Box) */
+.fleetSection {
   width: 100%;
   min-width: 0;
-  padding: 0;
-  border-radius: 11px;
+  display: grid;
+  gap: 12px;
+  margin-top: 2px;
   container-type: inline-size;
 }
 
-.fleetHead,
-.fleetFoot {
-  padding: 10px 16px;
+.fleetHead {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px 14px;
+  padding: 2px 0;
 }
 
-.fleetHead {
-  min-height: 48px;
-  border-bottom: 1px solid var(--border);
+.fleetFoot {
+  padding: 8px 0 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .fleetHead h2 {
   margin: 0;
-  font-size: 14px;
-  font-weight: 620;
+  font-size: 14.5px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
   line-height: 1.4;
 }
 
@@ -107,9 +112,8 @@
 /* Heatmap Card Grid View (Default) */
 .heatHostGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(305px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 310px), 1fr));
   gap: 12px;
-  padding: 14px 16px;
 }
 
 .heatHostCard {
@@ -118,31 +122,25 @@
   flex-direction: column;
   justify-content: space-between;
   gap: 12px;
-  padding: 14px 15px;
-  border-radius: 11px;
+  padding: 14px 16px;
+  border-radius: 10px;
   border: 1px solid var(--border);
-  background: color-mix(in oklch, var(--foreground) 2.2%, var(--card));
-  box-shadow: inset 0 1px 0
-    color-mix(in oklch, var(--foreground) 4%, transparent);
-  transition: border-color 160ms ease, background-color 160ms ease, box-shadow
-    160ms ease;
+  background: var(--card);
+  transition: border-color 150ms ease, background-color 150ms ease;
   min-width: 0;
 }
 
 .heatHostCard:hover {
-  border-color: color-mix(in oklch, var(--foreground) 16%, var(--border));
-  background: color-mix(in oklch, var(--foreground) 3.8%, var(--card));
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
 }
 
 .heatHostCard[data-health="critical"] {
-  border-color: color-mix(in oklch, var(--destructive) 36%, var(--border));
-  box-shadow: inset 3px 0 0
-    color-mix(in oklch, var(--destructive) 72%, transparent), inset 0 1px 0
-    color-mix(in oklch, var(--foreground) 4%, transparent);
+  border-color: var(--border);
 }
 
 .heatHostCard[data-health="muted"] {
-  opacity: 0.68;
+  opacity: 0.72;
 }
 
 .heatHostTop {
@@ -170,10 +168,10 @@
 }
 
 .heatCarrierSection {
-  padding: 9px 10px;
-  border-radius: 9px;
-  border: 1px solid color-mix(in oklch, var(--foreground) 5%, transparent);
-  background: color-mix(in oklch, var(--foreground) 2.6%, transparent);
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--background);
 }
 
 .carrierHeatmap {
@@ -323,7 +321,9 @@
 .fleetScroll {
   overflow-x: auto;
   scrollbar-width: thin;
-  border-radius: 0 0 11px 11px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
 }
 
 .fleetMatrix {
@@ -337,7 +337,7 @@
 .fleetMatrix th,
 .fleetMatrix td {
   text-align: start;
-  padding: 9px 12px;
+  padding: 10px 12px;
   vertical-align: middle;
   font-weight: 400;
   border-bottom: 1px solid var(--border);
@@ -352,15 +352,21 @@
 }
 
 .fleetMatrix thead th {
-  background: color-mix(in oklch, var(--muted) 44%, var(--card));
+  background: var(--surface-header);
   font-size: 11px;
-  color: var(--muted-foreground);
-  padding-block: 7px;
-  font-weight: 500;
+  color: var(--text-3);
+  padding-block: 8px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
 }
 
 .fleetMatrix tbody tr:hover {
-  background: color-mix(in oklch, var(--muted) 40%, var(--card));
+  background: var(--surface-hover);
+}
+
+.fleetMatrix tbody tr[data-offline="true"] {
+  opacity: 0.76;
 }
 
 .fleetMatrix tbody tr:last-child > * {
@@ -416,7 +422,7 @@
   height: 7px;
   flex: none;
   border-radius: 50%;
-  background: var(--muted-foreground);
+  background: var(--destructive);
 }
 
 .fleetStatusDot[data-online="true"] {
@@ -502,8 +508,8 @@
   text-align: end;
 }
 
-.fleetPanel .trafficBar {
-  height: 4px;
+.fleetSection .trafficBar {
+  height: 3px;
 }
 
 .fleetLoad .fleetMeter[data-metric="cpu"] .trafficBar[data-level="normal"] {
@@ -582,13 +588,16 @@
 }
 
 .fleetEmpty {
-  padding: 16px;
+  padding: 20px 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  text-align: center;
 }
 
 @container (max-width: 640px) {
   .fleetHead {
     column-gap: 8px;
-    padding-inline: 12px;
   }
   .fleetFilters {
     order: 2;
@@ -596,6 +605,5 @@
   }
   .heatHostGrid {
     grid-template-columns: minmax(0, 1fr);
-    padding: 12px;
   }
 }

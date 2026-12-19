@@ -17,7 +17,12 @@ func scanInbound(row interface{ Scan(...any) error }) (i model.Inbound, e error)
 	return
 }
 func (s *Store) listInbounds(filter string, args ...any) ([]model.Inbound, error) {
-	rows, e := s.Reader().Query(`SELECT `+inCols+` FROM inbounds `+filter+` ORDER BY sort_order,id`, args...)
+	return queryInbounds(s.Reader(), filter, args...)
+}
+func queryInbounds(q interface {
+	Query(string, ...any) (*sql.Rows, error)
+}, filter string, args ...any) ([]model.Inbound, error) {
+	rows, e := q.Query(`SELECT `+inCols+` FROM inbounds `+filter+` ORDER BY sort_order,id`, args...)
 	if e != nil {
 		return nil, e
 	}
@@ -57,6 +62,13 @@ func (s *Store) CreateInbounds(planned []model.Inbound) ([]model.Inbound, error)
 		return nil, err
 	}
 	defer tx.Rollback()
+	created, err := createInboundsTx(tx, planned)
+	if err != nil {
+		return nil, err
+	}
+	return created, tx.Commit()
+}
+func createInboundsTx(tx *sql.Tx, planned []model.Inbound) ([]model.Inbound, error) {
 	created := make([]model.Inbound, 0, len(planned))
 	now := time.Now().UTC()
 	for _, i := range planned {
@@ -67,9 +79,7 @@ func (s *Store) CreateInbounds(planned []model.Inbound) ([]model.Inbound, error)
 		}
 		created = append(created, item)
 	}
-	if err = tx.Commit(); err != nil {
-		return nil, err
-	}
+
 	return created, nil
 }
 func (s *Store) UpdateInbound(i model.Inbound) error {
@@ -137,16 +147,17 @@ func (s *Store) AuthorizedUsers(n model.Node, ins []model.Inbound) (map[int64][]
 		return out, nil
 	}
 	now := time.Now().Unix()
-	rows, err := s.Reader().Query(`SELECT id,username,uuid,password,policy_json FROM users WHERE enabled AND suspended_until<=? AND (expire_at=0 OR expire_at>?) AND (traffic_limit=0 OR traffic_used<traffic_limit) ORDER BY id`, now, now)
+	rows, err := s.Reader().Query(`SELECT id,username,uuid,password,traffic_limit,traffic_used,expire_at,suspended_until,personal_access_disabled,policy_json FROM users WHERE enabled AND suspended_until<=? ORDER BY id`, now)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var users []model.User
+	var userIDs []int64
 	for rows.Next() {
 		var u model.User
 		var policy []byte
-		if err := rows.Scan(&u.ID, &u.Username, &u.UUID, &u.Password, &policy); err != nil {
+		if err := rows.Scan(&u.ID, &u.Username, &u.UUID, &u.Password, &u.TrafficLimit, &u.TrafficUsed, &u.ExpireAt, &u.SuspendedUntil, &u.PersonalAccessDisabled, &policy); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(policy, &u.Policy); err != nil {
@@ -154,27 +165,49 @@ func (s *Store) AuthorizedUsers(n model.Node, ins []model.Inbound) (map[int64][]
 		}
 		u.Enabled = true
 		users = append(users, u)
+		userIDs = append(userIDs, u.ID)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	if len(users) == 0 {
+		return out, nil
+	}
+	byUser, err := s.loadMembershipsByUserIDs(s.Reader(), userIDs, false)
+	if err != nil {
+		return nil, err
+	}
+	// Pre-filter to users who have at least one active grant at `now`.
+	activeUsers := make([]model.User, 0, len(users))
+	activeSources := make([][]model.EntitlementSource, 0, len(users))
+	for _, u := range users {
+		u.Memberships = byUser[u.ID]
+		sources := model.UserEntitlementSources(u, u.Memberships, now)
+		if slices.ContainsFunc(sources, func(src model.EntitlementSource) bool { return src.Usable }) {
+			activeSources = append(activeSources, sources)
+			activeUsers = append(activeUsers, u)
+		}
+	}
+	if len(activeUsers) == 0 {
+		return out, nil
 	}
 	// Share the ordered user list until an inbound needs its own filtered copy.
 	for _, in := range ins {
 		if !in.Enabled {
 			continue
 		}
-		allowed := users
+		allowed := activeUsers
 		filtered := false
-		for j := range users {
-			if !model.PolicyAllows(users[j].Policy, n, in) {
+		for j := range activeUsers {
+			if !model.SourcesAllowInbound(activeUsers[j], activeSources[j], n, in) {
 				if !filtered {
-					allowed = slices.Clone(users[:j])
+					allowed = slices.Clone(activeUsers[:j])
 					filtered = true
 				}
 				continue
 			}
 			if filtered {
-				allowed = append(allowed, users[j])
+				allowed = append(allowed, activeUsers[j])
 			}
 		}
 		if len(allowed) > 0 {

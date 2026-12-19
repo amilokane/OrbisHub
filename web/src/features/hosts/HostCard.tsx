@@ -1,7 +1,8 @@
+import { Wrench } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import type { LatencyTarget, Node } from "../../api";
-import { Card } from "../../components/ui";
+import { Badge, Card } from "../../components/ui";
 import { LatencyCell } from "../latency/LatencyCell";
 import { type HostAction, HostActions } from "./HostActions";
 import {
@@ -112,12 +113,39 @@ export function HostCard({
   targets: LatencyTarget[];
   onAction: (action: HostAction, id: number) => void;
 }) {
+  const { t } = useTranslation();
   return (
     <Card className="hostCard">
       <div className="hostCardHeader">
         <div className="hostCardHead">
           <HostIdentity node={node} wideLink />
           <div className="hostCardHeadRight">
+            {node.maintenance && node.maintenance.status !== "ended" && (
+              <Badge
+                className="warning"
+                title={node.maintenance.reason || undefined}
+              >
+                <Wrench size={11} aria-hidden="true" />
+                {t(`maintenance.status.${node.maintenance.status}`, {
+                  defaultValue: node.maintenance.status,
+                })}
+              </Badge>
+            )}
+            {node.active_task && (
+              <Badge
+                className={
+                  node.active_task.status === "failed" ||
+                  node.active_task.status === "rolled_back"
+                    ? "danger"
+                    : "warning"
+                }
+                title={node.active_task.error || node.active_task.task_type}
+              >
+                {t(`tasks.status.${node.active_task.status}`, {
+                  defaultValue: node.active_task.status,
+                })}
+              </Badge>
+            )}
             <ExpiryNotice node={node} />
             <HostActions node={node} onAction={onAction} />
           </div>

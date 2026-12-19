@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	_ "embed"
 	"encoding/json"
@@ -27,7 +28,7 @@ var schema string
 //go:embed schema_v5.sql
 var schemaV5 string
 
-const SchemaVersion = 9
+const SchemaVersion = 18
 
 type Store struct {
 	DB          *sql.DB
@@ -83,7 +84,14 @@ func Open(path string) (*Store, error) {
 	d.SetMaxIdleConns(1)
 	s := &Store{DB: d, readDB: d, admins: make(map[int64]model.Admin)}
 	if _, e = d.Exec(`PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL;PRAGMA busy_timeout=5000;PRAGMA foreign_keys=ON;CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY)`); e == nil {
-		e = s.migrate()
+		var v int
+		e = d.QueryRow("SELECT COALESCE(MAX(version),0) FROM schema_migrations").Scan(&v)
+		if e == nil && v > 0 && v < SchemaVersion {
+			e = s.snapshot(context.Background(), "upgrade")
+		}
+		if e == nil {
+			e = s.migrate()
+		}
 	}
 	if e != nil {
 		d.Close()
@@ -211,6 +219,75 @@ func (s *Store) migrate() error {
 			return e
 		}
 	}
+	if v < 10 {
+		if e = migrateSchemaV10(tx); e != nil {
+			return e
+		}
+	}
+	if v < 11 {
+		if e = migrateSchemaV11(tx); e != nil {
+			return e
+		}
+	}
+	if v < 12 {
+		if e = migrateSchemaV12(tx); e != nil {
+			return e
+		}
+		if _, e = tx.Exec(`INSERT INTO schema_migrations VALUES(12)`); e != nil {
+			return e
+		}
+	}
+	if v < 13 {
+		if e = migrateSchemaV13(tx); e != nil {
+			return e
+		}
+		if _, e = tx.Exec(`INSERT INTO schema_migrations VALUES(13)`); e != nil {
+			return e
+		}
+	}
+	if v < 14 {
+		if e = migrateSchemaV14(tx); e != nil {
+			return e
+		}
+		if _, e = tx.Exec(`INSERT INTO schema_migrations VALUES(14)`); e != nil {
+			return e
+		}
+	}
+	if v < 15 {
+		if e = migrateSchemaV15(tx); e != nil {
+			return e
+		}
+		if _, e = tx.Exec(`INSERT INTO schema_migrations VALUES(15)`); e != nil {
+			return e
+		}
+	}
+	if v < 16 {
+		if e = migrateSchemaV16(tx); e != nil {
+			return e
+		}
+		if _, e = tx.Exec(`INSERT INTO schema_migrations VALUES(16)`); e != nil {
+			return e
+		}
+	}
+	if v < 17 {
+		if e = migrateSchemaV17(tx); e != nil {
+			return e
+		}
+		if _, e = tx.Exec(`INSERT INTO schema_migrations VALUES(17)`); e != nil {
+			return e
+		}
+	}
+	if v < 18 {
+		if e = ensureTableColumn(tx, "clone_idempotency_keys", "fingerprint", "TEXT NOT NULL DEFAULT ''"); e != nil {
+			return e
+		}
+		if _, e = tx.Exec("CREATE TABLE IF NOT EXISTS traffic_cycle_totals(kind TEXT NOT NULL CHECK(kind IN ('node','user')),account_id INTEGER NOT NULL,day INTEGER NOT NULL,upload INTEGER NOT NULL,download INTEGER NOT NULL,PRIMARY KEY(kind,account_id,day)); INSERT INTO schema_migrations VALUES(18)"); e != nil {
+			return e
+		}
+		if e = normalizeFixedQuotas(tx); e != nil {
+			return e
+		}
+	}
 	if e = migrateLatencyEndpoints(tx); e != nil {
 		return e
 	}
@@ -232,6 +309,10 @@ func (s *Store) migrate() error {
 
 func ensureIndexes(tx *sql.Tx) error {
 	_, err := tx.Exec(`
+		CREATE INDEX IF NOT EXISTS idx_traffic_packs_user ON traffic_packs(user_id,expire_at,id);
+		CREATE INDEX IF NOT EXISTS idx_traffic_packs_expiry ON traffic_packs(expire_at) WHERE used_bytes<total_bytes;
+		CREATE INDEX IF NOT EXISTS idx_task_queue ON task_items(task_id,status,id);
+		CREATE INDEX IF NOT EXISTS idx_metrics_ts ON node_metrics_history(ts);
 		DROP INDEX IF EXISTS traffic_user;
 		DROP INDEX IF EXISTS tuning_node;
 		CREATE INDEX IF NOT EXISTS idx_sub_pull_time ON sub_pull_logs(pulled_at DESC, id DESC);
@@ -240,6 +321,11 @@ func ensureIndexes(tx *sql.Tx) error {
 		CREATE INDEX IF NOT EXISTS idx_relays_exit_inbound ON relays(exit_inbound_id);
 		CREATE INDEX IF NOT EXISTS idx_relays_exit_external ON relays(exit_external_id);
 		CREATE INDEX IF NOT EXISTS idx_users_policy_group ON users(policy_group_id);
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_group_memberships_current ON group_memberships(user_id, group_id) WHERE status <> 'left';
+		CREATE INDEX IF NOT EXISTS idx_group_memberships_user ON group_memberships(user_id, status);
+		CREATE INDEX IF NOT EXISTS idx_group_memberships_group ON group_memberships(group_id, status);
+		CREATE INDEX IF NOT EXISTS idx_group_memberships_expire ON group_memberships(expire_at);
+		CREATE INDEX IF NOT EXISTS idx_entitlement_intervals_lookup ON entitlement_intervals(user_id, inbound_id, effective_from, effective_to);
 	`)
 	return err
 }
@@ -473,6 +559,11 @@ func (s *Store) updateNode(n model.Node, replaceRouting bool) error {
 		'$.last_reset_month',json_extract(config,'$.last_reset_month')),updated_at=?3 WHERE id=?4`, string(b), replaceRouting, time.Now().UTC(), n.ID))
 }
 func (s *Store) SetNodeRouting(nodeID int64, routing *model.NodeRouting) error {
+	return setNodeRouting(s.DB, nodeID, routing)
+}
+func setNodeRouting(q interface {
+	Exec(string, ...any) (sql.Result, error)
+}, nodeID int64, routing *model.NodeRouting) error {
 	if err := routing.ValidateAllowedSources(); err != nil {
 		return err
 	}
@@ -480,7 +571,7 @@ func (s *Store) SetNodeRouting(nodeID int64, routing *model.NodeRouting) error {
 	if err != nil {
 		return err
 	}
-	return affected(s.DB.Exec(`UPDATE nodes SET config=json_set(config, '$.routing', json(?)),updated_at=? WHERE id=?`,
+	return affected(q.Exec(`UPDATE nodes SET config=json_set(config, '$.routing', json(?)),updated_at=? WHERE id=?`,
 		string(data), time.Now().UTC(), nodeID))
 }
 func (s *Store) DeleteNode(id int64) error {
@@ -522,7 +613,7 @@ func (s *Store) UpsertKernel(id int64, k model.NodeKernel) error {
 	return e
 }
 func (s *Store) GetAll() (model.SystemSettings, error) {
-	m := model.SystemSettings{SubPath: "sub", DefaultTheme: "system", TrafficRetentionDays: 365, LatencyTargets: []model.LatencyTarget{}, Version: version.Version}
+	m := model.SystemSettings{SubPath: "sub", DefaultTheme: "system", TrafficRetentionDays: 365, LatencyTargets: []model.LatencyTarget{}, FeaturePortal: true, Version: version.Version}
 	m.Telegram = model.DefaultTelegramConfig()
 	m.Bark = model.DefaultBarkConfig()
 	m.BackupSchedule = model.DefaultBackupScheduleConfig()
@@ -571,6 +662,10 @@ func (s *Store) GetAll() (model.SystemSettings, error) {
 			m.PortalAnnouncement = v
 		case "portal_allow_token_reset":
 			m.PortalAllowTokenReset = v == "1" || v == "true"
+		case "feature_tg_rider_bind":
+			m.FeatureTGRiderBind = v == "1" || v == "true"
+		case "feature_portal":
+			m.FeaturePortal = v == "1" || v == "true"
 		case "github_proxy":
 			m.GitHubProxy = v
 		case "hub_public_url":
@@ -637,6 +732,8 @@ func (s *Store) SetManyWithProbeChanges(m model.SystemSettings, changed map[int6
 		"unlock_probe_schedule_hours": strconv.Itoa(m.UnlockProbeScheduleHours),
 		"portal_announcement":         m.PortalAnnouncement,
 		"portal_allow_token_reset":    boolStr(m.PortalAllowTokenReset),
+		"feature_tg_rider_bind":       boolStr(m.FeatureTGRiderBind),
+		"feature_portal":              boolStr(m.FeaturePortal),
 	} {
 		if _, e = tx.Exec(`INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, k, v); e != nil {
 			return e
@@ -657,21 +754,13 @@ func (s *Store) SetManyWithProbeChanges(m model.SystemSettings, changed map[int6
 	return nil
 }
 func (s *Store) DashboardCounts() (m model.DashboardSummary, e error) {
-	e = s.Reader().QueryRow(`WITH active_users AS (
-			SELECT expire_at FROM users WHERE enabled AND (expire_at = 0 OR expire_at > unixepoch())
-				AND (suspended_until = 0 OR suspended_until <= unixepoch())
-				AND (traffic_limit = 0 OR traffic_used < traffic_limit)
-		)
+	e = s.Reader().QueryRow(`
 		SELECT (SELECT COUNT(*) FROM nodes),
 			(SELECT COUNT(*) FROM inbounds),
 			(SELECT COUNT(*) FROM inbounds WHERE enabled),
 			(SELECT COUNT(*) FROM external_nodes),
 			(SELECT COUNT(*) FROM external_nodes WHERE enabled),
 			(SELECT COUNT(*) FROM users),
-			(SELECT COUNT(*) FROM active_users),
-			(SELECT COUNT(*) FROM active_users WHERE expire_at BETWEEN unixepoch() AND unixepoch('now','+7 days')),
-			(SELECT COUNT(*) FROM active_users WHERE expire_at <= unixepoch('now','+14 days') AND expire_at > 0),
-			(SELECT COUNT(*) FROM users WHERE enabled AND (expire_at = 0 OR expire_at > unixepoch()) AND traffic_limit > 0 AND traffic_used >= traffic_limit),
 			(SELECT COUNT(*) FROM sub_pull_logs WHERE format <> 'portal' AND pulled_at >= unixepoch() - 86400),
 			(SELECT COUNT(DISTINCT client_ip) FROM sub_pull_logs WHERE format <> 'portal' AND pulled_at >= unixepoch() - 86400),
 			(SELECT COUNT(*) FROM certificates),
@@ -679,11 +768,24 @@ func (s *Store) DashboardCounts() (m model.DashboardSummary, e error) {
 			(SELECT COUNT(*) FROM certificates WHERE not_after > unixepoch() AND not_after <= unixepoch('now','+14 days')),
 			(SELECT COUNT(*) FROM certificates WHERE last_error <> '' OR not_after <= unixepoch())`).
 		Scan(&m.NodesTotal, &m.InboundsTotal, &m.InboundsEnabled, &m.ExternalNodesTotal, &m.ExternalNodesEnabled,
-			&m.UsersTotal, &m.UsersActive, &m.UsersExpiring, &m.UsersExpiring14d, &m.UsersExhausted,
+			&m.UsersTotal,
 			&m.Pulls24h, &m.PullIPs24h, &m.CertsTotal, &m.CertsExpiring, &m.CertsExpiring14d, &m.CertsFailed)
+	if e == nil {
+		var alertUsers []model.DashboardAlertUser
+		m.UsersActive, m.UsersExpiring, m.UsersExpiring14d, m.UsersExhausted, alertUsers, e = s.dashboardUserMetrics()
+		m.AlertUsers = alertUsers
+		_ = s.Reader().QueryRow(`SELECT
+			(SELECT COUNT(DISTINCT user_id) FROM group_memberships WHERE occupies_seat = 1 AND left_at = 0),
+			(SELECT COUNT(*) FROM group_memberships WHERE occupies_seat = 1 AND left_at = 0),
+			(SELECT COUNT(*) FROM policy_groups WHERE archived = 0)`).
+			Scan(&m.ActiveRiders, &m.OccupiedSeats, &m.GroupsTotal)
+	}
 	if e == nil {
 		m.TopUsers, e = s.queryUsers(usersWithPulls + ` WHERE users.id IN (SELECT id FROM users ORDER BY traffic_used DESC, id LIMIT 5)
 			GROUP BY users.id ORDER BY traffic_used DESC, users.id`)
+		if e == nil {
+			e = s.attachMemberships(m.TopUsers)
+		}
 	}
 	if e == nil {
 		m.RecentPulls, e = s.recentPulls()
@@ -695,34 +797,80 @@ func (s *Store) DashboardCounts() (m model.DashboardSummary, e error) {
 		m.RecentNotifications, e = s.NotificationLogs(6)
 	}
 	if e == nil {
-		m.AlertUsers, e = s.dashboardAlertUsers()
-	}
-	if e == nil {
 		m.AlertCerts, e = s.dashboardAlertCerts()
 	}
 	return
 }
 
-func (s *Store) dashboardAlertUsers() ([]model.DashboardAlertUser, error) {
-	rows, err := s.Reader().Query(`SELECT id, username, enabled, expire_at, traffic_limit, traffic_used
-		FROM users
-		WHERE enabled
-			AND (expire_at = 0 OR expire_at > unixepoch())
-			AND ((expire_at > 0 AND expire_at <= unixepoch('now', '+14 days')) OR (traffic_limit > 0 AND traffic_used >= traffic_limit))
-		ORDER BY id`)
+func (s *Store) dashboardUserMetrics() (active, expiring7d, expiring14d, exhausted int, alerts []model.DashboardAlertUser, err error) {
+	alerts = make([]model.DashboardAlertUser, 0)
+	users, err := s.queryUserRows(`SELECT `+userCols+`,0,0,NULL FROM users ORDER BY id`, false)
 	if err != nil {
-		return nil, err
+		return 0, 0, 0, 0, nil, err
 	}
-	defer rows.Close()
-	out := make([]model.DashboardAlertUser, 0)
-	for rows.Next() {
-		var u model.DashboardAlertUser
-		if err := rows.Scan(&u.ID, &u.Username, &u.Enabled, &u.ExpireAt, &u.TrafficLimit, &u.TrafficUsed); err != nil {
-			return nil, err
+	if err = s.attachMemberships(users); err != nil {
+		return 0, 0, 0, 0, nil, err
+	}
+	now := time.Now().Unix()
+	cut7 := now + 7*86400
+	cut14 := now + 14*86400
+	for _, u := range users {
+		eff := u.EffectiveStatus
+		if eff == "" {
+			eff = model.UserEffectiveStatus(u, u.Memberships, now)
 		}
-		out = append(out, u)
+		if eff == model.MembershipStatusActive {
+			active++
+			nextExp := u.NextExpireAt
+			if nextExp > now && nextExp <= cut7 {
+				expiring7d++
+			}
+			if nextExp > now && nextExp <= cut14 {
+				expiring14d++
+			}
+		}
+		sources := model.UserEntitlementSources(u, u.Memberships, now)
+		anyExhausted := false
+		anyExpiring14 := false
+		var alertExp, alertLimit, alertUsed int64
+		for _, src := range sources {
+			if src.Status == model.MembershipStatusExhausted {
+				anyExhausted = true
+				alertLimit = src.TrafficLimit
+				alertUsed = src.TrafficUsed
+			}
+			if src.Usable && src.ExpireAt > now && src.ExpireAt <= cut14 {
+				anyExpiring14 = true
+				if alertExp == 0 || src.ExpireAt < alertExp {
+					alertExp = src.ExpireAt
+				}
+			}
+		}
+		if u.Enabled && anyExhausted {
+			exhausted++
+		}
+		if u.Enabled && (anyExpiring14 || anyExhausted) {
+			if alertExp == 0 {
+				alertExp = u.NextExpireAt
+				if alertExp == 0 {
+					alertExp = u.ExpireAt
+				}
+			}
+			if alertLimit == 0 {
+				alertLimit = u.TrafficLimit
+				alertUsed = u.TrafficUsed
+			}
+			alerts = append(alerts, model.DashboardAlertUser{
+				ID:           u.ID,
+				Username:     u.Username,
+				Enabled:      u.Enabled,
+				ExpireAt:     alertExp,
+				TrafficLimit: alertLimit,
+				TrafficUsed:  alertUsed,
+			})
+		}
 	}
-	return out, rows.Err()
+	return active, expiring7d, expiring14d, exhausted, alerts, nil
 }
 
 func (s *Store) dashboardAlertCerts() ([]model.DashboardAlertCert, error) {

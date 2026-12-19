@@ -703,7 +703,13 @@ export default function UserForm({
   const [policyGroupId, setPolicyGroupId] = useState<string>(() =>
     u?.policy_group_id ? String(u.policy_group_id) : "",
   );
-  const [policy, set] = useState(() => policyDraft(u?.policy));
+  const initialPolicy =
+    u?.personal_access_disabled &&
+    u.memberships?.length === 1 &&
+    u.memberships[0].quota_source === "membership"
+      ? u.memberships[0].policy
+      : u?.policy;
+  const [policy, set] = useState(() => policyDraft(initialPolicy));
   function applyExpiry(preset: RenewalTerm) {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
@@ -803,15 +809,27 @@ export default function UserForm({
             method: u ? "PUT" : "POST",
             suffix: u ? `/${u.id}` : "",
             body: {
-              username: trimmedName,
-              enabled,
-              traffic_limit: Math.round(limitNum * 1024 ** 3),
-              reset_day: dayNum,
+              username: trimmedName !== u?.username ? trimmedName : undefined,
+              enabled: enabled !== u?.enabled ? enabled : undefined,
+              traffic_limit:
+                Math.round(limitNum * 1024 ** 3) !== u?.traffic_limit
+                  ? Math.round(limitNum * 1024 ** 3)
+                  : undefined,
+              reset_day: dayNum !== u?.reset_day ? dayNum : undefined,
               expire_at: expireAt,
-              policy_group_id: policyGroupId ? Number(policyGroupId) : 0,
-              clear_policy_group: !policyGroupId,
-              remark,
-              policy,
+              ...(!u || Number(policyGroupId) !== (u.policy_group_id ?? 0)
+                ? {
+                    policy_group_id: Number(policyGroupId),
+                    clear_policy_group: !policyGroupId,
+                  }
+                : {}),
+              remark: !u || remark !== (u.remark ?? "") ? remark : undefined,
+              policy:
+                !u ||
+                JSON.stringify(policy) !==
+                  JSON.stringify(policyDraft(initialPolicy))
+                  ? policy
+                  : undefined,
             },
           });
         }}

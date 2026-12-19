@@ -236,15 +236,17 @@
 }
 .userTableWrap {
   container: user-list / inline-size;
-  box-shadow: var(--shadow-card);
 }
 .userTable {
   table-layout: fixed;
 }
 .userTable th,
 .userTable td {
-  padding: 13px 10px;
+  padding: 11px 10px;
   vertical-align: middle;
+}
+.userTable tbody tr {
+  height: 58px;
 }
 .userTable th {
   padding-block: 10px;
@@ -258,16 +260,19 @@
   width: 22%;
 }
 .userTable th:nth-child(2) {
-  width: 21%;
+  width: 20%;
 }
 .userTable th:nth-child(3) {
   width: 12%;
 }
 .userTable th:nth-child(4) {
-  width: 14%;
+  width: 15%;
+}
+.userTable th:nth-child(5) {
+  width: auto;
 }
 .userTable th:nth-child(6) {
-  width: 13.5rem;
+  width: 12.5rem;
   text-align: end;
   padding-inline-end: 16px;
 }
@@ -275,7 +280,7 @@
   padding-inline-end: 16px;
 }
 :lang(zh) .userTable th:nth-child(6) {
-  width: 13rem;
+  width: 12rem;
 }
 .userIdentity,
 .userAccount,
@@ -287,7 +292,6 @@
 }
 .userIdentity {
   flex: 1;
-  gap: 10px;
 }
 .userIdentityText {
   min-width: 0;
@@ -296,14 +300,14 @@
 .userIdentityLine {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 6px;
   min-width: 0;
 }
 .userStatusGroup {
   display: inline-flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 4px;
   flex: none;
 }
@@ -311,31 +315,7 @@
   font-size: 10px;
   font-variant-numeric: tabular-nums;
   padding: 1px 6px;
-}
-.userAvatar {
-  --avatar-tone: var(--chart-1);
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 33px;
-  height: 33px;
-  border-radius: 10px;
-  background: color-mix(in oklch, var(--avatar-tone) 14%, var(--card));
-  color: color-mix(in oklch, var(--avatar-tone) 64%, var(--foreground));
-  font-size: 14px;
-  font-weight: 650;
-}
-.userAvatar[data-tone="1"] {
-  --avatar-tone: var(--chart-2);
-}
-.userAvatar[data-tone="2"] {
-  --avatar-tone: var(--chart-3);
-}
-.userAvatar[data-tone="3"] {
-  --avatar-tone: var(--chart-4);
-}
-.userAvatar[data-tone="4"] {
-  --avatar-tone: var(--chart-5);
+  white-space: nowrap;
 }
 .userName,
 .userIdentityText p {
@@ -346,10 +326,12 @@
   white-space: nowrap;
 }
 .userName {
+  flex: 0 1 auto;
+  min-width: 0;
   border-radius: 3px;
   font-size: 13px;
-  font-weight: 650;
-  letter-spacing: -.015em;
+  font-weight: 600;
+  letter-spacing: -.01em;
   text-align: start;
 }
 .userName:hover {
@@ -359,6 +341,14 @@
 .userIdentityText p {
   margin-top: 2px;
   font-size: 11px;
+}
+.userBadgeEllipsis {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
 }
 .badge.userStatus {
   flex: none;
@@ -386,8 +376,10 @@
 .userTrafficHead {
   justify-content: space-between;
   align-items: center;
-  gap: 0 8px;
+  flex-wrap: nowrap;
+  gap: 6px;
   line-height: 1.3;
+  white-space: nowrap;
 }
 .userTrafficHead strong {
   font-size: 13px;
@@ -437,14 +429,16 @@
 }
 .userExpiry {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 3px 6px;
+  gap: 5px;
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 .userExpiry,
 .userNoExpiry {
   font-size: 12px;
+  white-space: nowrap;
 }
 .userExpiry time,
 .userExpiry .badge {
@@ -453,14 +447,37 @@
 .userExpiry .badge {
   font-size: 10px;
 }
-.userPolicy,
-.userCardProperties {
-  display: flex;
-  flex-wrap: wrap;
+.userPolicy {
+  display: inline-flex;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
 }
-.userPolicy .badge,
+.userPolicy .badge {
+  min-width: 0;
+  max-width: 100%;
+  white-space: nowrap;
+}
+.userPolicyMore {
+  flex: none;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.userCardProperties {
+  display: grid;
+  gap: 7px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.userCardPropRow {
+  display: flex;
+  align-items: center;
+  min-height: 22px;
+  min-width: 0;
+}
 .userAllNodes,
 .userExternalGrant {
   white-space: nowrap;
@@ -480,14 +497,16 @@
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 4px;
+  gap: 3px;
   min-width: 0;
 }
 .userActivityPrimary {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 5px;
+  max-width: 100%;
+  overflow: hidden;
   font-size: 12px;
   color: var(--muted-foreground);
 }
@@ -519,11 +538,12 @@
   text-decoration: none;
 }
 .userCardProperties .userActivityCell {
-  flex-basis: 100%;
+  width: 100%;
   flex-direction: row;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 6px 10px;
+  justify-content: space-between;
+  gap: 8px;
 }
 .userTableActions,
 .userCardFooterActions {
@@ -559,25 +579,19 @@
   border-top: 1px solid var(--border);
 }
 .userCardHeader {
-  padding: 16px 14px 0 16px;
-  gap: 6px;
+  padding: 14px 14px 0 16px;
+  gap: 8px;
 }
 .userCardHeader .userIdentity {
   flex: 1;
 }
-.userCardHeader .userAvatar {
-  width: 38px;
-  height: 38px;
-  border-radius: 11px;
-  font-size: 16px;
-}
 .userCardHeader .userName {
-  font-size: 15px;
+  font-size: 14px;
 }
 .userCardBody {
   display: grid;
-  gap: 12px;
-  padding: 17px 16px 15px;
+  gap: 11px;
+  padding: 13px 16px 14px;
 }
 .userCardBody .userTraffic {
   gap: 7px;
@@ -607,9 +621,6 @@
 }
 .userCardMeta :is(.userExpiry, .userNoExpiry) {
   font-size: inherit;
-}
-.userCardProperties {
-  gap: 6px;
 }
 .userCardFooter {
   margin-top: auto;
@@ -950,4 +961,130 @@ dialog.userModalDialog > .uiDialogBody {
   .userModalTabs {
     padding-inline: 15px;
   }
+}
+
+.groupColorDot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  flex: none;
+}
+.groupColorDot.sm {
+  width: 7px;
+  height: 7px;
+}
+.groupColorPicker {
+  display: grid;
+  gap: 6px;
+  font-size: 12px;
+}
+.groupColorSwatch {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  border: 2px solid transparent;
+  cursor: pointer;
+  padding: 0;
+}
+.groupColorSwatch.active {
+  border-color: var(--foreground);
+  box-shadow: 0 0 0 2px var(--card) inset;
+}
+.userGroupBadges {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 3px;
+  max-width: 100%;
+  overflow: hidden;
+}
+.userGroupBadges .badge {
+  min-width: 0;
+  white-space: nowrap;
+}
+.groupAddMemberCard {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: color-mix(in oklch, var(--primary) 3%, var(--card));
+}
+.groupAddMemberCard h3 {
+  margin: 0;
+  font-size: 13px;
+}
+.groupPersonalChoice {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px dashed var(--border);
+  background: var(--card);
+}
+.groupPreviewBox {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in oklch, var(--info) 35%, var(--border));
+  background: color-mix(in oklch, var(--info) 6%, var(--card));
+  font-size: 12.5px;
+}
+.groupPreviewSection {
+  display: grid;
+  gap: 5px;
+}
+.groupPreviewWarn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+  color: var(--warning);
+  font-weight: 500;
+}
+.groupDuplicateList {
+  margin: 0;
+  padding-left: 16px;
+  display: grid;
+  gap: 4px;
+}
+.groupDuplicateList li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.groupMembersList {
+  display: grid;
+  gap: 8px;
+}
+.groupMemberRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--card);
+}
+.groupMemberRow.isLeft {
+  opacity: 0.65;
+}
+.groupMemberMain {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.groupMemberMeta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
 }

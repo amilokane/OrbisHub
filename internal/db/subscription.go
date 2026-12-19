@@ -8,7 +8,18 @@ import (
 // Subscription exports need node configuration and identity, without kernel
 // telemetry or inbound counts. ExportAll applies the remaining access policy.
 func (s *Store) SubscriptionNodes() ([]model.Node, error) {
-	rows, err := s.Reader().Query(`SELECT ` + nodeColumns + `,0 FROM nodes WHERE json_extract(config,'$.enabled') AND EXISTS(SELECT 1 FROM inbounds WHERE node_id=nodes.id AND enabled) ORDER BY id`)
+	rows, err := s.Reader().Query(`SELECT ` + nodeColumns + `,0 FROM nodes
+		WHERE json_extract(config,'$.enabled')
+		  AND EXISTS(SELECT 1 FROM inbounds WHERE node_id=nodes.id AND enabled)
+		  AND NOT EXISTS(
+			SELECT 1 FROM maintenance_windows mw
+			WHERE mw.node_id = nodes.id
+			  AND mw.exclude_from_sub = 1
+			  AND mw.status IN ('active','scheduled')
+			  AND mw.starts_at <= unixepoch()
+			  AND (mw.ends_at = 0 OR mw.ends_at > unixepoch())
+		  )
+		ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -33,22 +44,79 @@ func (s *Store) SubscriptionRelays() ([]model.Relay, error) {
 }
 
 func (s *Store) SubscriptionExternalNodes(p model.AccessPolicy) ([]model.ExternalNode, error) {
+	return s.subscriptionExternalNodesForPolicies([]model.AccessPolicy{p})
+}
+
+func (s *Store) SubscriptionExternalNodesForUser(u model.User, now int64) ([]model.ExternalNode, error) {
+	sources := model.UserEntitlementSources(u, u.Memberships, now)
+	policies := make([]model.AccessPolicy, 0, len(sources))
+	for _, src := range sources {
+		if src.Usable {
+			policies = append(policies, src.Policy)
+		}
+	}
+	return s.subscriptionExternalNodesForPolicies(policies)
+}
+
+func (s *Store) subscriptionExternalNodesForPolicies(policies []model.AccessPolicy) ([]model.ExternalNode, error) {
+	allowAll := false
+	subIDs := make([]int64, 0)
+	nodeIDs := make([]int64, 0)
+	seenSub := make(map[int64]bool)
+	seenNode := make(map[int64]bool)
+	for _, p := range policies {
+		switch p.ExternalMode {
+		case "all":
+			allowAll = true
+		case "subscriptions":
+			for _, id := range p.ExternalSubIDs {
+				if !seenSub[id] {
+					seenSub[id] = true
+					subIDs = append(subIDs, id)
+				}
+			}
+			for _, id := range p.ExternalNodeIDs {
+				if !seenNode[id] {
+					seenNode[id] = true
+					nodeIDs = append(nodeIDs, id)
+				}
+			}
+		case "nodes":
+			for _, id := range p.ExternalNodeIDs {
+				if !seenNode[id] {
+					seenNode[id] = true
+					nodeIDs = append(nodeIDs, id)
+				}
+			}
+		}
+	}
+	if !allowAll && len(subIDs) == 0 && len(nodeIDs) == 0 {
+		return nil, nil
+	}
 	query := `SELECT ` + externalNodeCols + `,COALESCE((SELECT name FROM external_subscriptions WHERE id=external_nodes.subscription_id),'') FROM external_nodes WHERE enabled`
 	var args []any
-	switch p.ExternalMode {
-	case "all":
-	case "subscriptions":
-		if len(p.ExternalSubIDs) == 0 {
-			return nil, nil
+	if !allowAll {
+		var cond string
+		if len(subIDs) > 0 {
+			raw, err := json.Marshal(subIDs)
+			if err != nil {
+				return nil, err
+			}
+			cond = "subscription_id IN (SELECT value FROM json_each(?))"
+			args = append(args, string(raw))
 		}
-		ids, err := json.Marshal(p.ExternalSubIDs)
-		if err != nil {
-			return nil, err
+		if len(nodeIDs) > 0 {
+			raw, err := json.Marshal(nodeIDs)
+			if err != nil {
+				return nil, err
+			}
+			if cond != "" {
+				cond += " OR "
+			}
+			cond += "id IN (SELECT value FROM json_each(?))"
+			args = append(args, string(raw))
 		}
-		query += " AND subscription_id IN (SELECT value FROM json_each(?))"
-		args = append(args, string(ids))
-	default:
-		return nil, nil
+		query += " AND (" + cond + ")"
 	}
 	rows, err := s.Reader().Query(query+" ORDER BY sort_order,id", args...)
 	if err != nil {

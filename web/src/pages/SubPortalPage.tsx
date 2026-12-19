@@ -21,7 +21,11 @@ import {
 import { Button, Card, Skeleton } from "../components/ui";
 import { AccountCard } from "../features/portal/AccountCard";
 import { EndpointDirectory } from "../features/portal/EndpointDirectory";
-import { SubscriptionCard } from "../features/portal/SubscriptionCard";
+import {
+  SubscriptionCard,
+  SubscriptionQRCard,
+} from "../features/portal/SubscriptionCard";
+import { TelegramBindCard } from "../features/portal/TelegramBindCard";
 import "../features/portal/portal.css";
 
 function portalQuery(segment: string, relay: string, loadError: string) {
@@ -287,29 +291,48 @@ export default function SubPortalPage() {
                 </div>
               </Card>
             )}
-            <AccountCard
-              info={info}
-              online={onlineCount}
-              total={monitoredCount}
-              onResetToken={
-                info.allow_token_reset && info.status !== "disabled"
-                  ? () => setConfirmReset(true)
-                  : undefined
-              }
-            />
-            <SubscriptionCard info={info}>
-              {residential.length > 0 && (
-                <RelayBinding
-                  key={relay}
-                  segment={segment}
-                  relay={relay}
-                  candidates={candidates}
-                  blocked={residential.every(
-                    (endpoint) => endpoint.block_cn_inbound,
-                  )}
+            <div className="portalMainGrid">
+              <div className="portalPrimaryCol">
+                <AccountCard
+                  info={info}
+                  online={onlineCount}
+                  total={monitoredCount}
+                  onResetToken={
+                    info.allow_token_reset && info.status !== "disabled"
+                      ? () => setConfirmReset(true)
+                      : undefined
+                  }
                 />
-              )}
-            </SubscriptionCard>
+                <SubscriptionCard info={info} hideQR>
+                  {residential.length > 0 && (
+                    <RelayBinding
+                      key={relay}
+                      segment={segment}
+                      relay={relay}
+                      candidates={candidates}
+                      blocked={residential.every(
+                        (endpoint) => endpoint.block_cn_inbound,
+                      )}
+                    />
+                  )}
+                </SubscriptionCard>
+              </div>
+              <aside className="portalSideRail">
+                <SubscriptionQRCard
+                  urls={{ ...info.urls, auto: info.urls.auto || info.sub_url }}
+                  profileName={info.username}
+                  disabled={info.status !== "active"}
+                />
+                <TelegramBindCard
+                  segment={segment}
+                  info={info}
+                  onRefresh={async () => {
+                    const res = await query.refetch({ cancelRefetch: false });
+                    return res.data;
+                  }}
+                />
+              </aside>
+            </div>
             <EndpointDirectory
               endpoints={endpoints}
               accountStatus={info.status}

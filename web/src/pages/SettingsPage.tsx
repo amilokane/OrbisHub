@@ -3,7 +3,6 @@ import {
   ArrowUpCircle,
   Bell,
   DatabaseBackup,
-  FileText,
   ShieldCheck,
   SlidersHorizontal,
 } from "lucide-react";
@@ -26,11 +25,6 @@ import "../features/settings/settings.css";
 const LatencySettingsCard = lazy(() =>
   import("../features/latency/LatencySettingsCard").then((m) => ({
     default: m.LatencySettingsCard,
-  })),
-);
-const AuditLogsTab = lazy(() =>
-  import("../features/settings/AuditLogsTab").then((m) => ({
-    default: m.AuditLogsTab,
   })),
 );
 const BackupSettingsTab = lazy(() =>
@@ -60,7 +54,6 @@ const tabs = [
   ["notifications", Bell],
   ["backup", DatabaseBackup],
   ["security", ShieldCheck],
-  ["audit", FileText],
   ["update", ArrowUpCircle],
 ] as const;
 
@@ -85,7 +78,10 @@ export default function SettingsPage() {
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty]);
-  const active = tabs.find(([key]) => key === params.get("tab"))?.[0];
+  const rawTab = params.get("tab");
+  const openAuditDrawer = rawTab === "audit" || params.get("view") === "audit";
+  const active =
+    rawTab === "audit" ? "security" : tabs.find(([key]) => key === rawTab)?.[0];
   const activeLink = useRef<HTMLAnchorElement>(null);
   useEffect(() => {
     const link = activeLink.current;
@@ -97,6 +93,7 @@ export default function SettingsPage() {
   function search(tab: (typeof tabs)[number][0]) {
     const next = new URLSearchParams(params);
     next.set("tab", tab);
+    next.delete("view");
     return { search: next.toString() };
   }
   if (!active) return <Navigate replace to={search("general")} />;
@@ -126,23 +123,10 @@ export default function SettingsPage() {
             aria-current={active === tab ? "page" : undefined}
           >
             <Icon size={15} strokeWidth={1.75} aria-hidden="true" />
-            {t(`settingsUI.tabs.${tab}`)}
+            <span>{t(`settingsUI.tabs.${tab}`)}</span>
           </Link>
         ))}
       </nav>
-      {target && (
-        <ConfirmDialog
-          variant="danger"
-          title={t("settingsUI.unsaved")}
-          message={t("settingsUI.discardPrompt")}
-          confirmLabel={t("settingsUI.discard")}
-          onClose={() => setTarget(undefined)}
-          onConfirm={() => {
-            setParams(search(target).search);
-            setTarget(undefined);
-          }}
-        />
-      )}
       <div className="settingsCanvas">
         <Suspense fallback={<Skeleton />}>
           {active === "backup" ? (
@@ -152,9 +136,14 @@ export default function SettingsPage() {
               onDirtyChange={changeDirty}
             />
           ) : active === "security" ? (
-            <SecuritySettingsTab />
-          ) : active === "audit" ? (
-            <AuditLogsTab />
+            <SecuritySettingsTab
+              initialAuditOpen={openAuditDrawer}
+              onAuditClose={() => {
+                if (openAuditDrawer) {
+                  setParams(search("security").search, { replace: true });
+                }
+              }}
+            />
           ) : active === "update" ? (
             <SystemUpdateTab />
           ) : !data ? (
@@ -175,6 +164,19 @@ export default function SettingsPage() {
           )}
         </Suspense>
       </div>
+      {target && (
+        <ConfirmDialog
+          variant="danger"
+          title={t("settingsUI.unsaved")}
+          message={t("settingsUI.discardPrompt")}
+          confirmLabel={t("settingsUI.discard")}
+          onClose={() => setTarget(undefined)}
+          onConfirm={() => {
+            setParams(search(target).search);
+            setTarget(undefined);
+          }}
+        />
+      )}
     </div>
   );
 }

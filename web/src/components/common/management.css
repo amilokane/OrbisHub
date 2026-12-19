@@ -386,6 +386,7 @@
   padding: 5px 9px;
   border-radius: 6px;
   text-align: start;
+  text-decoration: none;
   overflow-wrap: anywhere;
   font-size: 13px;
 }

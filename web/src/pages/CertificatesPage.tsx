@@ -88,19 +88,25 @@ export default function CertificatesPage() {
         </Button>
       </PageHeader>
       <div className="managementToolbar">
-        <SearchBox label={t("certSearch")} value={term} onChange={setSearch} />
-        <Select
-          aria-label={t("source")}
-          value={source}
-          onChange={(e) => setSource(e.target.value)}
-        >
-          <option value="">{t("allSources")}</option>
-          {providers.map((p) => (
-            <option key={p} value={p}>
-              {t(p)}
-            </option>
-          ))}
-        </Select>
+        <div className="toolbarGroup" style={{ flex: 1, minWidth: 0 }}>
+          <SearchBox
+            label={t("certSearch")}
+            value={term}
+            onChange={setSearch}
+          />
+          <Select
+            aria-label={t("source")}
+            value={source}
+            onChange={(e) => setSource(e.target.value)}
+          >
+            <option value="">{t("allSources")}</option>
+            {providers.map((p) => (
+              <option key={p} value={p}>
+                {t(p)}
+              </option>
+            ))}
+          </Select>
+        </div>
       </div>
       {q.error ? (
         <ErrorState error={q.error} retry={q.refetch} />
@@ -125,7 +131,15 @@ export default function CertificatesPage() {
             </Button>
           </EmptyState>
         ) : (
-          <EmptyState title={t("noCert")} desc={t("certHint")} />
+          <EmptyState title={t("noCert")} desc={t("certHint")}>
+            <Button
+              className="primary"
+              onClick={() => setModal({ kind: "form" })}
+            >
+              <Plus size={15} aria-hidden="true" />
+              {t("newCert")}
+            </Button>
+          </EmptyState>
         )
       ) : (
         <div className="nodeGrid">

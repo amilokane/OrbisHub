@@ -105,8 +105,19 @@ func relayRoleIP(n model.Node) string {
 func (s *Server) nodes(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "GET" {
 		ns, e := s.store.ListNodes()
+		nowUnix := time.Now().Unix()
+		maint, _ := s.store.ActiveMaintenanceMap(nowUnix)
+		badges, _ := s.store.ListNodeTaskBadges(nowUnix - 86400)
 		for i := range ns {
 			s.WS.merge(&ns[i])
+			if mw, ok := maint[ns[i].ID]; ok {
+				cp := mw
+				ns[i].Maintenance = &cp
+			}
+			if b, ok := badges[ns[i].ID]; ok {
+				cp := b
+				ns[i].ActiveTask = &cp
+			}
 		}
 		result(w, ns, e)
 		return
@@ -254,6 +265,9 @@ func (s *Server) node(w http.ResponseWriter, r *http.Request) {
 		}
 		if e == nil {
 			s.syncEntries(entries)
+			if !n.Enabled || n.PendingAction != "" {
+				_ = s.store.RevokeNodeEnrollments(id)
+			}
 			if n.PendingAction != "" {
 				s.beginNodeStop(n, s.WS.currentPeer(id))
 				s.clearOfflineAlert(id)
@@ -267,6 +281,11 @@ func (s *Server) node(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.WS.merge(&n)
+	if e == nil {
+		if mw, err := s.store.ActiveMaintenanceForNode(id, time.Now().Unix()); err == nil && mw != nil {
+			n.Maintenance = mw
+		}
+	}
 	if e == nil && r.Method == "DELETE" && n.PendingAction != "" {
 		reply(w, http.StatusAccepted, n)
 		return
@@ -300,6 +319,7 @@ func (s *Server) reset(w http.ResponseWriter, r *http.Request) {
 		result(w, nil, e)
 		return
 	}
+	_ = s.store.RevokeNodeEnrollments(id)
 	s.WS.Disconnect(id)
 	s.syncDependentRelaysAsync(id, s.restoreEpoch.Load())
 	n, e = s.store.GetNode(id)
@@ -410,6 +430,8 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 		UnlockProbeScheduleHours *int            `json:"unlock_probe_schedule_hours"`
 		PortalAnnouncement       *string         `json:"portal_announcement"`
 		PortalAllowTokenReset    *bool           `json:"portal_allow_token_reset"`
+		FeatureTGRiderBind       *bool           `json:"feature_tg_rider_bind"`
+		FeaturePortal            *bool           `json:"feature_portal"`
 		TrafficRetentionDays     json.RawMessage `json:"traffic_retention_days"`
 		LatencyTargets           json.RawMessage `json:"latency_targets"`
 		Telegram                 json.RawMessage `json:"telegram"`
@@ -486,6 +508,12 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.PortalAllowTokenReset != nil {
 		m.PortalAllowTokenReset = *in.PortalAllowTokenReset
+	}
+	if in.FeatureTGRiderBind != nil {
+		m.FeatureTGRiderBind = *in.FeatureTGRiderBind
+	}
+	if in.FeaturePortal != nil {
+		m.FeaturePortal = *in.FeaturePortal
 	}
 	if in.Webhook != nil {
 		existingSecret := m.Webhook.Secret

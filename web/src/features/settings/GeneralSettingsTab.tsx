@@ -55,6 +55,8 @@ const schema = z.object({
   unlock_probe_schedule_hours: z.number().int().min(0).max(168),
   portal_allow_token_reset: z.boolean(),
   portal_announcement: z.string().refine((v) => Array.from(v).length <= 2000),
+  feature_portal: z.boolean(),
+  feature_tg_rider_bind: z.boolean(),
 });
 
 const coreFields = [
@@ -70,10 +72,12 @@ const portalFields = [
   "sub_auto_region_groups",
   "portal_allow_token_reset",
   "portal_announcement",
+  "feature_portal",
+  "feature_tg_rider_bind",
 ] as const;
 
 const fields = [...coreFields, ...portalFields] as const;
-type GeneralField = (typeof fields)[number];
+type GeneralField = (typeof coreFields)[number] | (typeof portalFields)[number];
 
 const themeIcons = { system: Monitor, light: Sun, dark: Moon };
 
@@ -89,6 +93,8 @@ function values(settings: Settings) {
     unlock_probe_schedule_hours: settings.unlock_probe_schedule_hours ?? 0,
     portal_allow_token_reset: Boolean(settings.portal_allow_token_reset),
     portal_announcement: settings.portal_announcement ?? "",
+    feature_portal: settings.feature_portal ?? true,
+    feature_tg_rider_bind: Boolean(settings.feature_tg_rider_bind),
   };
 }
 
@@ -115,115 +121,123 @@ export function GeneralSettingsTab({
     return () => onDirtyChange?.(false);
   }, [isDirty, onDirtyChange]);
 
-  function renderFieldRow(field: GeneralField) {
+  function renderFieldItem(field: GeneralField) {
+    const isFeatureSwitch =
+      field === "feature_portal" || field === "feature_tg_rider_bind";
     const isSwitch =
       field === "sub_auto_region_groups" ||
-      field === "portal_allow_token_reset";
+      field === "portal_allow_token_reset" ||
+      isFeatureSwitch;
     const isMultiline = field === "portal_announcement";
-    const rowClass = [
-      "settingsRow",
-      isSwitch ? "isSwitch" : "",
-      isMultiline ? "isMultiline" : "",
-    ]
-      .filter(Boolean)
-      .join(" ");
+
+    if (isSwitch) {
+      const labelText = isFeatureSwitch
+        ? t(`settingsUI.features.${field}`)
+        : t(field);
+      const hintText = isFeatureSwitch
+        ? t(`settingsUI.features.${field}Hint`)
+        : t(`settingsUI.hints.${field}`);
+      return (
+        <label key={field} htmlFor={field} className="settingsSwitchRow">
+          <span className="settingsSwitchText">
+            <strong>{labelText}</strong>
+            <small id={`${field}-hint`}>{hintText}</small>
+          </span>
+          <Switch
+            id={field}
+            aria-describedby={`${field}-hint`}
+            {...register(field)}
+          />
+        </label>
+      );
+    }
 
     return (
-      <div key={field} className={rowClass}>
-        <div className="settingsRowLabel">
+      <div key={field} className="settingsFieldBlock">
+        <div className="settingsFieldHead">
           {field === "default_theme" ? (
             <strong id={`${field}-label`}>{t(field)}</strong>
           ) : (
             <label htmlFor={field}>{t(field)}</label>
           )}
-          <p id={`${field}-hint`}>{t(`settingsUI.hints.${field}`)}</p>
-        </div>
-        <div className={`settingsField${isSwitch ? " isSwitch" : ""}`}>
-          {field === "default_theme" ? (
-            <div
-              className="settingsThemeSegments"
-              role="radiogroup"
-              aria-labelledby={`${field}-label`}
-              aria-describedby={`${field}-hint`}
-            >
-              {themes.map((theme) => {
-                const Icon = themeIcons[theme];
-                return (
-                  <label key={theme}>
-                    <input type="radio" value={theme} {...register(field)} />
-                    <span>
-                      <Icon size={15} aria-hidden="true" />
-                      {t(theme)}
-                    </span>
-                  </label>
-                );
-              })}
-            </div>
-          ) : isSwitch ? (
-            <Switch
-              id={field}
-              aria-describedby={`${field}-hint`}
-              {...register(field)}
-            />
-          ) : field === "unlock_probe_schedule_hours" ? (
-            <Select
-              id={field}
-              aria-describedby={`${field}-hint`}
-              {...register(field, { valueAsNumber: true })}
-            >
-              <option value={0}>{t("settingsUI.unlockSchedule.off")}</option>
-              <option value={6}>{t("settingsUI.unlockSchedule.h6")}</option>
-              <option value={12}>{t("settingsUI.unlockSchedule.h12")}</option>
-              <option value={24}>{t("settingsUI.unlockSchedule.h24")}</option>
-            </Select>
-          ) : isMultiline ? (
-            <textarea
-              id={field}
-              rows={3}
-              aria-invalid={!!errors[field]}
-              placeholder={t("settingsUI.examples.portal_announcement")}
-              aria-describedby={`${field}-hint`}
-              {...register(field)}
-            />
-          ) : (
-            <Input
-              id={field}
-              className="font-mono"
-              type={field === "traffic_retention_days" ? "number" : "text"}
-              min={field === "traffic_retention_days" ? 0 : undefined}
-              aria-invalid={!!errors[field]}
-              aria-describedby={`${field}-hint${errors[field] ? ` ${field}-error` : ""}`}
-              placeholder={
-                field === "hub_public_url" || field === "github_proxy"
-                  ? t(`settingsUI.examples.${field}`)
-                  : undefined
-              }
-              {...register(field, {
-                valueAsNumber: field === "traffic_retention_days",
-              })}
-            />
-          )}
           {isMultiline && (
-            <small>
+            <small className="mono">
               {Array.from(watch("portal_announcement")).length} / 2000
             </small>
           )}
-          {errors[field] && (
-            <p
-              id={`${field}-error`}
-              className="settingsFieldError"
-              role="alert"
-            >
-              {t(
-                field === "sub_path"
-                  ? "pathError"
-                  : isMultiline
-                    ? "settingsUI.announcementTooLong"
-                    : "invalid",
-              )}
-            </p>
-          )}
         </div>
+        {field === "default_theme" ? (
+          <div
+            className="settingsThemeSegments"
+            role="radiogroup"
+            aria-labelledby={`${field}-label`}
+            aria-describedby={`${field}-hint`}
+          >
+            {themes.map((theme) => {
+              const Icon = themeIcons[theme];
+              return (
+                <label key={theme}>
+                  <input type="radio" value={theme} {...register(field)} />
+                  <span>
+                    <Icon size={14} aria-hidden="true" />
+                    {t(theme)}
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+        ) : field === "unlock_probe_schedule_hours" ? (
+          <Select
+            id={field}
+            aria-describedby={`${field}-hint`}
+            {...register(field, { valueAsNumber: true })}
+          >
+            <option value={0}>{t("settingsUI.unlockSchedule.off")}</option>
+            <option value={6}>{t("settingsUI.unlockSchedule.h6")}</option>
+            <option value={12}>{t("settingsUI.unlockSchedule.h12")}</option>
+            <option value={24}>{t("settingsUI.unlockSchedule.h24")}</option>
+          </Select>
+        ) : isMultiline ? (
+          <textarea
+            id={field}
+            rows={3}
+            aria-invalid={!!errors[field]}
+            placeholder={t("settingsUI.examples.portal_announcement")}
+            aria-describedby={`${field}-hint`}
+            {...register(field)}
+          />
+        ) : (
+          <Input
+            id={field}
+            className="font-mono"
+            type={field === "traffic_retention_days" ? "number" : "text"}
+            min={field === "traffic_retention_days" ? 0 : undefined}
+            aria-invalid={!!errors[field]}
+            aria-describedby={`${field}-hint${errors[field] ? ` ${field}-error` : ""}`}
+            placeholder={
+              field === "hub_public_url" || field === "github_proxy"
+                ? t(`settingsUI.examples.${field}`)
+                : undefined
+            }
+            {...register(field, {
+              valueAsNumber: field === "traffic_retention_days",
+            })}
+          />
+        )}
+        <p id={`${field}-hint`} className="settingsFieldHint">
+          {t(`settingsUI.hints.${field}`)}
+        </p>
+        {errors[field] && (
+          <p id={`${field}-error`} className="settingsFieldError" role="alert">
+            {t(
+              field === "sub_path"
+                ? "pathError"
+                : isMultiline
+                  ? "settingsUI.announcementTooLong"
+                  : "invalid",
+            )}
+          </p>
+        )}
       </div>
     );
   }
@@ -253,27 +267,40 @@ export function GeneralSettingsTab({
         }
       })}
     >
-      <SectionCard
-        icon={<SlidersHorizontal size={16} />}
-        title={t("settingsUI.groups.coreTitle")}
-        description={t("settingsUI.groups.coreDesc")}
-        flush
-      >
-        <fieldset className="settingsRowsGroup" disabled={isSubmitting}>
-          {coreFields.map(renderFieldRow)}
-        </fieldset>
-      </SectionCard>
+      <div className="settingsTwoCol">
+        <SectionCard
+          icon={<SlidersHorizontal size={15} />}
+          title={t("settingsUI.groups.coreTitle")}
+          description={t("settingsUI.groups.coreDesc")}
+        >
+          <fieldset className="settingsFieldStack" disabled={isSubmitting}>
+            {renderFieldItem("hub_public_url")}
+            {renderFieldItem("github_proxy")}
+            {renderFieldItem("default_theme")}
+            <div className="settingsFieldSplit">
+              {renderFieldItem("traffic_retention_days")}
+              {renderFieldItem("unlock_probe_schedule_hours")}
+            </div>
+          </fieldset>
+        </SectionCard>
 
-      <SectionCard
-        icon={<Globe size={16} />}
-        title={t("settingsUI.groups.portalTitle")}
-        description={t("settingsUI.groups.portalDesc")}
-        flush
-      >
-        <fieldset className="settingsRowsGroup" disabled={isSubmitting}>
-          {portalFields.map(renderFieldRow)}
-        </fieldset>
-      </SectionCard>
+        <SectionCard
+          icon={<Globe size={15} />}
+          title={t("settingsUI.groups.portalTitle")}
+          description={t("settingsUI.groups.portalDesc")}
+        >
+          <fieldset className="settingsFieldStack" disabled={isSubmitting}>
+            {renderFieldItem("sub_path")}
+            {renderFieldItem("portal_announcement")}
+            <div className="settingsSwitchGroup">
+              {renderFieldItem("feature_portal")}
+              {renderFieldItem("feature_tg_rider_bind")}
+              {renderFieldItem("portal_allow_token_reset")}
+              {renderFieldItem("sub_auto_region_groups")}
+            </div>
+          </fieldset>
+        </SectionCard>
+      </div>
 
       <UnsavedBar
         dirty={isDirty}

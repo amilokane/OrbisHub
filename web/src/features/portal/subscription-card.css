@@ -1,7 +1,8 @@
 .portalSubscription.card {
   display: grid;
-  gap: 18px;
-  padding: clamp(16px, 3vw, 24px);
+  gap: 16px;
+  padding: clamp(16px, 2.5vw, 20px);
+  border-radius: 10px;
 }
 .portalSubscriptionDetail,
 .portalClientSection,
@@ -107,24 +108,24 @@
   min-width: 0;
   margin: 0 0 8px;
   padding: 2px;
-  background: var(--muted);
+  background: var(--background);
   border: 1px solid var(--border);
   border-radius: 7px;
 }
 .portalQRMode .btn {
   min-width: 0;
-  min-height: 28px;
-  padding: 3px 6px;
+  min-height: 26px;
+  padding: 3px 8px;
   border: 0;
   border-radius: 5px;
   background: transparent;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: 11.5px;
 }
 .portalQRMode .btn[aria-pressed="true"] {
-  background: var(--card);
+  background: var(--surface-2);
   color: var(--foreground);
-  box-shadow: var(--shadow-card);
+  font-weight: 600;
 }
 .portalQRMode :disabled,
 .portalClientLinks :disabled,
@@ -164,8 +165,10 @@
   font-weight: 500;
 }
 .portalClientLinks .btn.portalRecommendedClient {
-  border-color: color-mix(in oklch, var(--info) 45%, var(--border));
-  background: color-mix(in oklch, var(--info) 8%, var(--background));
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+  color: var(--foreground);
+  font-weight: 600;
 }
 .portalClientLinks {
   display: grid;
@@ -188,44 +191,99 @@
 .portalClientLinks svg {
   color: var(--muted-foreground);
 }
-.portalClientLinks a:hover,
-.portalManualFormats summary:hover {
-  background: var(--muted);
+.portalClientLinks a:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
 }
 .portalManualFormats summary {
-  width: fit-content;
-  max-width: 100%;
-  padding: 4px 8px;
-  margin-inline-start: -8px;
-  border: 0;
-  background: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 12px;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--background);
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.portalManualFormats summary:hover {
+  color: var(--foreground);
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+}
+.portalManualSummaryLeft {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 .portalManualFormats summary::-webkit-details-marker {
   display: none;
 }
+.portalManualFormats summary svg {
+  transition: transform 150ms ease;
+}
 .portalManualFormats[open] summary svg {
   transform: rotate(180deg);
 }
-.portalManualFormats ul {
-  margin-top: 6px;
-  padding: 0 12px;
+.portalManualGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 10px 0 0;
+  padding: 0;
   list-style: none;
-  border: 1px solid var(--border);
-  border-radius: 8px;
 }
-.portalManualFormats li {
+.portalManualTile {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 6px 12px;
-  padding-block: 8px;
-  font-size: 13px;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--background);
+  min-width: 0;
 }
-.portalManualFormats li + li {
-  border-top: 1px solid var(--border);
+.portalManualInfo {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.portalManualInfo strong {
+  font-size: 12.5px;
+  font-weight: 560;
+  color: var(--foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.portalFormatExt {
+  flex: none;
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--card);
+  color: var(--text-3);
+  font: 550 10px / 1.4 var(--font-mono);
+}
+.portalFormatActions {
+  flex: none;
+  gap: 6px;
+}
+.portalFormatActions .btn.sm {
+  min-height: 27px;
+  padding: 3px 8px;
+  font-size: 11.5px;
+}
+@media (max-width: 620px) {
+  .portalManualGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 @media (min-width: 680px) {
   .portalSubscriptionDetail:has(.portalSubscriptionQR) {

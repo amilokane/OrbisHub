@@ -4,6 +4,8 @@ umask 077
 
 hub_url="${1:-}"
 token="${2:-${ORBISHUB_NODE_TOKEN:-}}"
+enroll_code="${ORBISHUB_ENROLL_CODE:-}"
+node_id="${ORBISHUB_NODE_ID:-}"
 version="${3:-latest}"
 image="${ORBISHUB_AGENT_IMAGE:-ghcr.io/amilokane/orbishub-agent:latest}"
 
@@ -19,12 +21,15 @@ hub_url_pattern='^https?://(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A
 if [[ ! $hub_url =~ $hub_url_pattern ]]; then
   die 'Hub URL must be a public HTTP(S) base URL without credentials, query, or fragment.'
 fi
-if [[ -z $token && -r /dev/tty ]]; then
-  IFS= read -r -s -p 'Node token from the Hub console: ' token < /dev/tty
+if [[ -z $token && -z $enroll_code && -r /dev/tty ]]; then
+  IFS= read -r -s -p 'Node token or enrollment code from the Hub console: ' token < /dev/tty
   printf '\n' > /dev/tty
 fi
-if [[ ! $token =~ ^[A-Za-z0-9_.-]+$ ]]; then
-  die 'A node token from the Hub console is required. Pass ORBISHUB_NODE_TOKEN or run from an interactive terminal.'
+if [[ -z $enroll_code && ! $token =~ ^[A-Za-z0-9_.-]+$ ]]; then
+  die 'A node token or ORBISHUB_ENROLL_CODE from the Hub console is required.'
+fi
+if [[ -n $enroll_code && ! $enroll_code =~ ^[A-Za-z0-9_.-]+$ ]]; then
+  die 'Invalid ORBISHUB_ENROLL_CODE format.'
 fi
 for tool in docker sha256sum curl; do
   command -v "$tool" >/dev/null || die "Install $tool before running this installer"
@@ -32,7 +37,12 @@ done
 docker compose version >/dev/null 2>&1 || die 'Install Docker Compose v2'
 docker info >/dev/null 2>&1 || die 'Start the Docker daemon before running this installer'
 
-install_id=$(printf '%s' "$token" | sha256sum | cut -c1-12)
+if [[ -n $node_id && $node_id =~ ^[0-9]+$ ]]; then
+  install_id="node-$node_id"
+else
+  seed="${token:-$enroll_code}"
+  install_id=$(printf '%s' "$seed" | sha256sum | cut -c1-12)
+fi
 install_dir="/opt/orbishub-agent-$install_id"
 project_name="orbishub-agent-$install_id"
 [[ ! -e $install_dir || -f $install_dir/.env ]] || die 'Unexpected existing installation directory'
@@ -54,6 +64,8 @@ cat > "$install_dir/.env" <<EOF
 ORBISHUB_PROJECT_NAME=$project_name
 ORBISHUB_HUB_URL=$hub_url
 ORBISHUB_NODE_TOKEN=$token
+ORBISHUB_ENROLL_CODE=$enroll_code
+ORBISHUB_NODE_ID=$node_id
 ORBISHUB_AGENT_IMAGE=$image
 ORBISHUB_TUNING_GID=$access_gid
 EOF
@@ -71,7 +83,8 @@ services:
       - NET_BIND_SERVICE
     environment:
       ORBISHUB_HUB_URL: ${ORBISHUB_HUB_URL:?set public Hub URL}
-      ORBISHUB_NODE_TOKEN: ${ORBISHUB_NODE_TOKEN:?set node token}
+      ORBISHUB_NODE_TOKEN: ${ORBISHUB_NODE_TOKEN:-}
+      ORBISHUB_ENROLL_CODE: ${ORBISHUB_ENROLL_CODE:-}
       ORBISHUB_DATA_DIR: /agent-data
       ORBISHUB_TUNING_GID: ${ORBISHUB_TUNING_GID:-}
     volumes:

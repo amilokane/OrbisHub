@@ -36,22 +36,57 @@ type RowProps = UserActionsProps &
   PolicyNames &
   Pick<UserListProps, "onSelect"> & { checked: boolean };
 
+function UserGroupBadges({ user }: { user: User }) {
+  const { t } = useTranslation();
+  const active = (user.memberships ?? []).filter((m) => m.status !== "left");
+  if (active.length === 0) return null;
+  const first = active[0];
+  const rest = active.length - 1;
+  const attention = user.attention_group_count ?? 0;
+  const allTitles = active
+    .map(
+      (m) =>
+        `${m.group_name || `#${m.group_id}`} · ${t(`usersUI.status.${m.effective_status || m.status}`, m.effective_status || m.status)}`,
+    )
+    .join("\n");
+  return (
+    <div className="userGroupBadges" title={allTitles}>
+      <Badge
+        className={
+          first.effective_status === "expired" ||
+          first.effective_status === "exhausted" ||
+          first.effective_status === "suspended"
+            ? "warning"
+            : "info"
+        }
+      >
+        <span
+          className="groupColorDot sm"
+          style={{ backgroundColor: first.group_color || "var(--primary)" }}
+          aria-hidden="true"
+        />
+        <span className="userBadgeEllipsis">
+          {first.group_name || `#${first.group_id}`}
+        </span>
+      </Badge>
+      {rest > 0 && <Badge>+{rest}</Badge>}
+      {attention > 0 && (
+        <Badge className="danger">
+          {t("policyGroups.attentionCount", { count: attention })}
+        </Badge>
+      )}
+    </div>
+  );
+}
+
 function Identity({
   user,
   onTraffic,
   statusNode,
 }: Pick<UserActionsProps, "user" | "onTraffic"> & { statusNode?: ReactNode }) {
   const { t } = useTranslation();
-  const letters = Array.from(user.username.trim());
-  const hash = letters.reduce(
-    (seed, letter) => (Math.imul(seed, 31) + letter.charCodeAt(0)) >>> 0,
-    0,
-  );
   return (
     <div className="userIdentity">
-      <span className="userAvatar" data-tone={hash % 5} aria-hidden="true">
-        {letters[0]?.toUpperCase()}
-      </span>
       <div className="userIdentityText">
         <div className="userIdentityLine">
           <button
@@ -67,6 +102,7 @@ function Identity({
           </button>
           {statusNode}
         </div>
+        <UserGroupBadges user={user} />
         {user.remark && <p title={user.remark}>{user.remark}</p>}
       </div>
     </div>
@@ -151,12 +187,14 @@ function UserTraffic({
           )}
         </span>
       </div>
-      <TrafficBar
-        size="sm"
-        value={user.traffic_used}
-        max={user.traffic_limit}
-        label={t("quota")}
-      />
+      {limited && (
+        <TrafficBar
+          size="sm"
+          value={user.traffic_used}
+          max={user.traffic_limit}
+          label={t("quota")}
+        />
+      )}
       {!compact && (
         <div className="userTrafficDetail">
           <span>
@@ -281,6 +319,15 @@ function Policy({
         `${t(`usersUI.display.${key}`, { count: values.length })} · ${values.join(", ")}`,
     )
     .join("\n");
+  const hasExt = hasExternalAccess(policy);
+  const extDetail = hasExt
+    ? policy.external_mode === "all"
+      ? t("usersUI.display.externalAll")
+      : `${t("externalNodes.subsTitle")} · ${(policy.external_sub_ids ?? [])
+          .map((id) => subNames.get(id) ?? `#${id}`)
+          .join(", ")}`
+    : "";
+  const fullDetails = [details, extDetail].filter(Boolean).join("\n");
   if (
     !groups.length ||
     (policy.mode === "filtered" &&
@@ -290,22 +337,25 @@ function Policy({
         (policy.require_inbound_id && !policy.inbound_ids?.length)))
   )
     return (
-      <div className="userPolicy">
-        {!hasExternalAccess(policy) && (
-          <Badge title={details}>{t("usersUI.display.noAccess")}</Badge>
-        )}
+      <div className="userPolicy" title={fullDetails || undefined}>
+        {!hasExt && <Badge>{t("usersUI.display.noAccess")}</Badge>}
         {extBadge}
       </div>
     );
+  const primary = groups[0];
+  const overflowCount = groups.length - 1 + (hasExt ? 1 : 0);
   return (
-    <div className="userPolicy" title={details}>
-      {groups.slice(0, 2).map(({ key, values }) => (
-        <Badge key={key}>
-          {t(`usersUI.display.${key}`, { count: values.length })}
-        </Badge>
-      ))}
-      {groups.length > 2 && <Badge title={details}>+{groups.length - 2}</Badge>}
-      {extBadge}
+    <div className="userPolicy" title={fullDetails}>
+      <Badge key={primary.key}>
+        <span className="userBadgeEllipsis">
+          {t(`usersUI.display.${primary.key}`, {
+            count: primary.values.length,
+          })}
+        </span>
+      </Badge>
+      {overflowCount > 0 && (
+        <Badge className="userPolicyMore">+{overflowCount}</Badge>
+      )}
     </div>
   );
 }
@@ -490,7 +540,7 @@ function UserRow(props: RowProps) {
         <UserTraffic user={user} compact />
       </td>
       <td data-label={t("usersUI.display.expiry")}>
-        <Expiry seconds={user.expire_at} />
+        <Expiry seconds={user.next_expire_at || user.expire_at} />
       </td>
       <td data-label={t("usersUI.display.policy")}>
         <Policy
@@ -555,7 +605,7 @@ function UserCard(props: RowProps) {
           <div>
             <CalendarDays size={14} aria-hidden="true" />
             <span className="sr-only">{t("expire_at")} </span>
-            <Expiry seconds={user.expire_at} />
+            <Expiry seconds={user.next_expire_at || user.expire_at} />
           </div>
           <div>
             <RotateCcw size={13} aria-hidden="true" />
@@ -563,13 +613,17 @@ function UserCard(props: RowProps) {
           </div>
         </div>
         <div className="userCardProperties">
-          <Policy
-            policy={user.policy}
-            nodeNames={props.nodeNames}
-            inboundNames={props.inboundNames}
-            subNames={props.subNames}
-          />
-          <AuditSummary user={user} onAudit={onAudit} />
+          <div className="userCardPropRow">
+            <Policy
+              policy={user.policy}
+              nodeNames={props.nodeNames}
+              inboundNames={props.inboundNames}
+              subNames={props.subNames}
+            />
+          </div>
+          <div className="userCardPropRow">
+            <AuditSummary user={user} onAudit={onAudit} />
+          </div>
         </div>
       </div>
       <footer className="userCardFooter">

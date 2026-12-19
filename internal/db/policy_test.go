@@ -61,6 +61,10 @@ func TestRestorePreservesAllIDHighWaterMarks(t *testing.T) {
 	}
 	b.Data.Users[0]["id"] = user.ID + 10
 	for _, version := range []int{b.SchemaVersion, 6, 5} {
+		b.FormatRevision = 0
+		if version == 18 {
+			b.FormatRevision = 1
+		}
 		b.SchemaVersion = version
 		if version == 5 {
 			b.Data.Sequences, b.Data.NodeRoutes = nil, nil
@@ -159,6 +163,7 @@ func TestDeleteAndRestorePrunePolicyReferences(t *testing.T) {
 	}
 	// Restore historical rows containing stale references, including a
 	// deleted inbound. A new endpoint must not inherit those grants.
+	backup.FormatRevision = 0
 	backup.SchemaVersion = 5
 	backup.Data.NodeRoutes, backup.Data.Sequences = nil, nil
 	backup.Data.Nodes, backup.Data.Inbounds = backup.Data.Nodes[1:], backup.Data.Inbounds[1:]

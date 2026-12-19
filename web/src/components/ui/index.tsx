@@ -1,4 +1,5 @@
 import { X } from "lucide-react";
+export { SlideDrawer } from "./SlideDrawer";
 import {
   type ComponentProps,
   type ReactNode,

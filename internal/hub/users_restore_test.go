@@ -62,6 +62,9 @@ func TestRestoreProtectsUserAndTemplateMutations(t *testing.T) {
 	router := chi.NewRouter()
 	s.userRoutes(router)
 	s.templateRoutes(router)
+	s.cloneAndHostTemplateRoutes(router)
+	s.revisionRoutes(router)
+	s.taskRoutes(router)
 	reader, writer := io.Pipe()
 	defer reader.Close()
 	defer writer.Close()
@@ -99,6 +102,11 @@ func TestRestoreProtectsUserAndTemplateMutations(t *testing.T) {
 	// Bodyless actions can queue at the same gate after capturing the old
 	// generation. Cover every mutation and check even unrelated fields.
 	for _, action := range []struct{ method, path, body string }{
+		{"POST", "/api/nodes/1/clone", `{"target_node_id":2}`},
+		{"POST", "/api/revisions/1/restore", ""},
+		{"POST", "/api/tasks", `{"type":"kernel_sync","node_ids":[1]}`},
+		{"POST", "/api/tasks/1/retry", ""},
+		{"PUT", "/api/auto-update", `{"enabled":true}`},
 		{http.MethodDelete, path, ""},
 		{http.MethodPost, path + "/reset-traffic", ""},
 		{http.MethodPost, path + "/reset-token", ""},

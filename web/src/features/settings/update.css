@@ -1,344 +1,40 @@
-.updPage {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 16px;
+.updNoticeText {
+  display: inline;
   min-width: 0;
-}
-
-/* Top Hub Version Hero Banner */
-.updHeroCard {
-  display: grid;
-  gap: 16px;
-  min-width: 0;
-}
-
-.updHeroCard[data-state="latest"] {
-  border-color: color-mix(in oklch, var(--success) 32%, var(--border));
-  background: linear-gradient(
-    135deg,
-    color-mix(in oklch, var(--success) 6%, var(--card)) 0%,
-    var(--card) 55%
-  );
-}
-
-.updHeroCard[data-state="available"] {
-  border-color: color-mix(in oklch, var(--warning) 38%, var(--border));
-  background: linear-gradient(
-    135deg,
-    color-mix(in oklch, var(--warning) 7%, var(--card)) 0%,
-    var(--card) 55%
-  );
-}
-
-.updHeroCard[data-state="error"] {
-  border-color: color-mix(in oklch, var(--destructive) 34%, var(--border));
-  background: linear-gradient(
-    135deg,
-    color-mix(in oklch, var(--destructive) 6%, var(--card)) 0%,
-    var(--card) 55%
-  );
-}
-
-.updHeroTop {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px 18px;
-}
-
-.updHeroTitle {
-  display: flex;
-  align-items: flex-start;
-  gap: 11px;
-  min-width: 0;
-  flex: 1 1 320px;
-}
-
-.updTitleRow {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-.updTitleRow h2 {
-  margin: 0;
-  font-size: 16px;
-  line-height: 1.35;
-}
-
-.updHeroTitle p {
-  margin: 4px 0 0;
-  font-size: 12.5px;
-  line-height: 1.5;
-  color: var(--muted-foreground);
-}
-
-.updHeroActions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-.updIconTile {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
-  border: 1px solid var(--border);
-  background: color-mix(in oklch, var(--muted) 75%, var(--card));
-  color: var(--foreground);
-}
-
-.updIconTile.sm {
-  width: 32px;
-  height: 32px;
-  border-radius: 9px;
-}
-
-.updIconTile.latest {
-  border-color: color-mix(in oklch, var(--success) 34%, var(--border));
-  background: color-mix(in oklch, var(--success) 12%, var(--card));
-  color: color-mix(in oklch, var(--success) 72%, var(--foreground));
-}
-
-.updIconTile.available {
-  border-color: color-mix(in oklch, var(--warning) 36%, var(--border));
-  background: color-mix(in oklch, var(--warning) 13%, var(--card));
-  color: color-mix(in oklch, var(--warning) 74%, var(--foreground));
-}
-
-.updIconTile.error {
-  border-color: color-mix(in oklch, var(--destructive) 34%, var(--border));
-  background: color-mix(in oklch, var(--destructive) 12%, var(--card));
-  color: color-mix(in oklch, var(--destructive) 78%, var(--foreground));
-}
-
-.updIconTile.info {
-  border-color: color-mix(in oklch, var(--info) 32%, var(--border));
-  background: color-mix(in oklch, var(--info) 12%, var(--card));
-  color: color-mix(in oklch, var(--info) 74%, var(--foreground));
-}
-
-/* 3-Box Version Comparison Strip */
-.updVersionGrid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-  margin: 0;
-}
-
-@container (max-width: 680px) {
-  .updVersionGrid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-.updVersionBox {
-  display: grid;
-  gap: 5px;
-  padding: 12px 14px;
-  border-radius: 10px;
-  border: 1px solid var(--border);
-  background: color-mix(in oklch, var(--card) 82%, var(--muted));
-}
-
-.updVersionBox[data-highlight="true"] {
-  border-color: color-mix(in oklch, var(--warning) 40%, var(--border));
-  background: color-mix(in oklch, var(--warning) 7%, var(--card));
-}
-
-.updVersionBox dt {
-  font-size: 11.5px;
-  color: var(--muted-foreground);
-}
-
-.updVersionBox dd {
-  margin: 0;
-}
-
-.updVersionNum {
-  font-family: var(--font-mono);
-  font-size: 17px;
-  font-weight: 700;
-  color: var(--foreground);
-  font-variant-numeric: tabular-nums;
-}
-
-.updVersionUnknown {
-  font-size: 14px;
-  color: var(--muted-foreground);
-}
-
-.updVersionDelta {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-.updDeltaTag {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  padding: 2px 7px;
-  border-radius: 99px;
-  background: color-mix(in oklch, var(--warning) 16%, var(--card));
-  color: color-mix(in oklch, var(--warning) 78%, var(--foreground));
-  font-size: 11px;
-  font-weight: 600;
-}
-
-.updModeRow {
-  display: flex;
-  align-items: center;
-  min-height: 24px;
-}
-
-.updVersionSub {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px;
-  font-size: 11.5px;
-  color: var(--muted-foreground);
-  font-variant-numeric: tabular-nums;
-}
-
-.updVersionSub code {
-  font-size: 11px;
-}
-
-/* Status / Error Callouts */
-.updStatusBanner {
-  display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  padding: 11px 13px;
-  border-radius: 10px;
-  border: 1px solid var(--border);
-  font-size: 12.5px;
-}
-
-.updStatusBanner svg {
-  flex: none;
-  margin-top: 2px;
-}
-
-.updStatusBanner.info {
-  border-color: color-mix(in oklch, var(--info) 36%, var(--border));
-  background: color-mix(in oklch, var(--info) 9%, var(--card));
-  color: color-mix(in oklch, var(--info) 78%, var(--foreground));
-}
-
-.updStatusBanner.danger {
-  border-color: color-mix(in oklch, var(--destructive) 36%, var(--border));
-  background: color-mix(in oklch, var(--destructive) 8%, var(--card));
-  color: color-mix(in oklch, var(--destructive) 82%, var(--foreground));
-}
-
-.updBannerBody {
-  display: grid;
-  gap: 3px;
-  min-width: 0;
-}
-
-.updBannerBody strong {
-  font-weight: 600;
   overflow-wrap: anywhere;
 }
 
-.updBannerBody small {
-  color: var(--muted-foreground);
-  font-size: 12px;
-}
-
 .updInlineLink {
-  color: color-mix(in oklch, var(--info) 76%, var(--foreground));
+  color: var(--foreground);
   text-decoration: underline;
   text-underline-offset: 2px;
 }
 
-/* Release Notes & Host Upgrade Command Cards */
-.updDetailGrid {
+/* Host upgrade command panel (only expanded on demand or when update available) */
+.updCmdPanel {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 16px;
-  align-items: start;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card, 10px);
+  background: var(--card);
 }
 
-.updDetailGrid.twoCol {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-@container (max-width: 780px) {
-  .updDetailGrid.twoCol {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-.updPanelCard {
-  display: grid;
-  align-content: start;
-  gap: 14px;
-  min-width: 0;
-}
-
-.updPanelHead {
+.updCmdHead {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 10px 14px;
-}
-
-.updPanelTitle {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  min-width: 0;
-}
-
-.updPanelTitle :is(h2, h3) {
-  margin: 0;
-  font-size: 15.5px;
-  line-height: 1.35;
-}
-
-.updPanelTitle p {
-  margin: 3px 0 0;
-  font-size: 12px;
-  line-height: 1.45;
-  color: var(--muted-foreground);
-}
-
-.updNotesBox {
-  margin: 0;
-  padding: 13px 15px;
-  max-height: 18rem;
-  overflow: auto;
-  border-radius: 10px;
-  border: 1px solid var(--border);
-  background: color-mix(in oklch, var(--muted) 45%, var(--card));
-  color: var(--foreground);
-  font-family: var(--font-sans);
-  font-size: 12.5px;
-  line-height: 1.65;
-  white-space: pre-wrap;
-  word-break: break-word;
+  gap: 8px;
 }
 
 .updCmdBox {
   margin: 0;
-  padding: 13px 15px;
+  padding: 10px 12px;
   overflow-x: auto;
-  border-radius: 10px;
+  border-radius: 6px;
   border: 1px solid var(--border);
-  background: color-mix(in oklch, var(--muted) 72%, var(--card));
+  background: var(--background);
   font-family: var(--font-mono);
   font-size: 12px;
   line-height: 1.55;
@@ -347,127 +43,117 @@
   word-break: break-all;
 }
 
-/* Fleet Stat Strip */
-.updStatStrip {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
+.updNotesBox {
   margin: 0;
+  padding: 0;
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.68;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
-@container (max-width: 640px) {
-  .updStatStrip {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+/* Flat Agent Table directly on canvas (Matches Dashboard Host Matrix) */
+.updFleetSection {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
 }
 
-.updStatBox {
-  padding: 10px 13px;
-  border-radius: 10px;
-  border: 1px solid var(--border);
-  background: color-mix(in oklch, var(--muted) 40%, var(--card));
-}
-
-.updStatBox dt {
-  font-size: 11.5px;
-  color: var(--muted-foreground);
-}
-
-.updStatBox dd {
-  margin: 3px 0 0;
-  font-size: 16px;
-  font-weight: 650;
-  font-variant-numeric: tabular-nums;
-}
-
-.updStatBox dd[data-tone="success"] {
-  color: color-mix(in oklch, var(--success) 72%, var(--foreground));
-}
-
-.updStatBox dd[data-tone="warning"] {
-  color: color-mix(in oklch, var(--warning) 76%, var(--foreground));
-}
-
-/* Agent Filters & Table */
-.updAgentToolbar {
+.updFleetHead {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 10px 14px;
 }
 
-.updFilterPills {
+.updFleetLeft {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
+  align-items: center;
+  gap: 12px;
+}
+
+.updFleetLeft h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.updFilterTabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   border: 0;
   margin: 0;
   padding: 0;
 }
 
-.updFilterPill {
+.updFilterTab {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  min-height: 28px;
-  padding: 3px 10px;
-  border: 1px solid var(--border);
-  border-radius: 99px;
-  background: var(--card);
+  min-height: 26px;
+  padding: 2px 9px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
   color: var(--muted-foreground);
   font: inherit;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms
-    ease;
 }
 
-.updFilterPill:hover {
-  background: var(--muted);
+.updFilterTab:hover {
   color: var(--foreground);
 }
 
-.updFilterPill[aria-pressed="true"] {
-  border-color: color-mix(in oklch, var(--info) 46%, var(--border));
-  background: color-mix(in oklch, var(--info) 12%, var(--card));
-  color: color-mix(in oklch, var(--info) 74%, var(--foreground));
+.updFilterTab[aria-pressed="true"] {
+  border-color: var(--border);
+  background: var(--surface-2);
+  color: var(--foreground);
   font-weight: 600;
 }
 
-.updPillCount {
-  font-size: 10.5px;
-  opacity: 0.78;
+.updTabCount {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-3);
   font-variant-numeric: tabular-nums;
 }
 
 .updAgentSearch {
-  width: min(100%, 240px);
+  width: min(100%, 220px);
 }
 
 .updAgentTableWrap {
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-card, 10px);
+  background: var(--card);
   overflow: auto;
 }
 
 .updAgentTable {
   width: 100%;
-  min-width: 600px;
+  min-width: 560px;
   border-collapse: collapse;
   font-size: 12.5px;
 }
 
 .updAgentTable :is(th, td) {
-  padding: 10px 12px;
+  padding: 10px 14px;
   text-align: start;
   vertical-align: middle;
 }
 
 .updAgentTable th {
-  background: color-mix(in oklch, var(--muted) 70%, var(--card));
-  color: var(--muted-foreground);
+  background: var(--surface-header);
+  color: var(--text-3);
+  font-size: 11.5px;
   font-weight: 600;
   border-bottom: 1px solid var(--border);
   white-space: nowrap;
@@ -475,6 +161,10 @@
 
 .updAgentTable td {
   border-top: 1px solid var(--border);
+}
+
+.updAgentTable tbody tr:hover {
+  background: var(--surface-hover);
 }
 
 .updColAction {
@@ -485,7 +175,7 @@
 .updHostLink {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   color: var(--foreground);
   text-decoration: none;
 }
@@ -497,18 +187,24 @@
 
 .updHostLink code {
   font-size: 11px;
-  color: var(--muted-foreground);
+  color: var(--text-3);
 }
 
 .updDot {
+  flex: none;
   width: 7px;
   height: 7px;
   border-radius: 99px;
-  background: var(--muted-foreground);
+  background: var(--text-3);
 }
 
 .updDot[data-online="true"] {
   background: var(--success);
+}
+
+.updStatusText {
+  font-size: 12px;
+  color: var(--muted-foreground);
 }
 
 .updAgentVerCell {
@@ -529,17 +225,20 @@
 }
 
 .updMutedDash {
-  color: var(--muted-foreground);
+  color: var(--text-3);
 }
 
 .updEmpty {
-  display: grid;
-  justify-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   gap: 8px;
-  padding: 30px 12px;
-  border-radius: 10px;
-  border: 1px dashed var(--border);
+  padding: 24px 16px;
+  border-radius: var(--radius-card, 10px);
+  border: 1px solid var(--border);
+  background: var(--card);
   color: var(--muted-foreground);
+  font-size: 12.5px;
 }
 
 .updEmpty p {

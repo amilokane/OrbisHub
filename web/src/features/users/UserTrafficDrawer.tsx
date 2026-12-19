@@ -170,6 +170,46 @@ export function UserTrafficDrawer({
                 <UserStatus user={user} />
               </dd>
             </div>
+            {(user.memberships?.length ?? 0) > 0 && (
+              <div>
+                <dt>{t("usersUI.tabs.groups")}</dt>
+                <dd className="stack">
+                  {user.memberships?.map((m) => (
+                    <div key={m.id} className="row wrap">
+                      <Badge
+                        className={
+                          m.effective_status === "active"
+                            ? "success"
+                            : m.effective_status === "grace" ||
+                                m.effective_status === "expired"
+                              ? "warning"
+                              : "danger"
+                        }
+                      >
+                        <span
+                          className="groupColorDot sm"
+                          style={{
+                            backgroundColor: m.group_color || "var(--primary)",
+                          }}
+                          aria-hidden="true"
+                        />
+                        {m.group_name || `#${m.group_id}`} ·{" "}
+                        {t(
+                          `usersUI.status.${m.effective_status || m.status}`,
+                          m.effective_status || m.status,
+                        )}
+                      </Badge>
+                      <small className="muted">
+                        {bytes(m.traffic_used)} /{" "}
+                        {m.quota_unlimited
+                          ? t("unlimited")
+                          : bytes(m.traffic_limit)}
+                      </small>
+                    </div>
+                  ))}
+                </dd>
+              </div>
+            )}
             <div>
               <dt>{t("quota")}</dt>
               <dd>

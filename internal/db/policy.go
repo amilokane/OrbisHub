@@ -55,9 +55,19 @@ func pruneUserPolicies(ctx context.Context, tx *sql.Tx) error {
 	if err != nil {
 		return err
 	}
+	extNodes, err := policyTargetIDs(ctx, tx, "SELECT id FROM external_nodes")
+	if err != nil {
+		return err
+	}
+	relays, err := policyTargetIDs(ctx, tx, "SELECT id FROM relays")
+	if err != nil {
+		return err
+	}
 	missingNode := func(id int64) bool { return !nodes[id] }
 	missingInbound := func(id int64) bool { return !inbounds[id] }
 	missingExtSub := func(id int64) bool { return !extSubs[id] }
+	missingExtNode := func(id int64) bool { return !extNodes[id] }
+	missingRelay := func(id int64) bool { return !relays[id] }
 	pruneTable := func(table string) error {
 		rows, err := tx.QueryContext(ctx, "SELECT id,policy_json FROM "+table)
 		if err != nil {
@@ -76,14 +86,23 @@ func pruneUserPolicies(ctx context.Context, tx *sql.Tx) error {
 				return err
 			}
 			nodeCount, inboundCount := len(p.NodeIDs), len(p.InboundIDs)
-			denied := len(p.DenyNodes) + len(p.DenyInbounds)
+			denied := len(p.DenyNodes) + len(p.DenyInbounds) + len(p.GlobalDenyNodes) + len(p.GlobalDenyInbounds) + len(p.DenyRelays)
 			extSubCount := len(p.ExternalSubIDs)
+			extNodeCount := len(p.ExternalNodeIDs)
+			relayCount := len(p.RelayIDs)
 			p.NodeIDs = slices.DeleteFunc(p.NodeIDs, missingNode)
 			p.InboundIDs = slices.DeleteFunc(p.InboundIDs, missingInbound)
 			p.DenyNodes = slices.DeleteFunc(p.DenyNodes, missingNode)
 			p.DenyInbounds = slices.DeleteFunc(p.DenyInbounds, missingInbound)
+			p.GlobalDenyNodes = slices.DeleteFunc(p.GlobalDenyNodes, missingNode)
+			p.GlobalDenyInbounds = slices.DeleteFunc(p.GlobalDenyInbounds, missingInbound)
 			p.ExternalSubIDs = slices.DeleteFunc(p.ExternalSubIDs, missingExtSub)
-			if nodeCount == len(p.NodeIDs) && inboundCount == len(p.InboundIDs) && denied == len(p.DenyNodes)+len(p.DenyInbounds) && extSubCount == len(p.ExternalSubIDs) {
+			p.ExternalNodeIDs = slices.DeleteFunc(p.ExternalNodeIDs, missingExtNode)
+			p.RelayIDs = slices.DeleteFunc(p.RelayIDs, missingRelay)
+			p.DenyRelays = slices.DeleteFunc(p.DenyRelays, missingRelay)
+			if nodeCount == len(p.NodeIDs) && inboundCount == len(p.InboundIDs) &&
+				denied == len(p.DenyNodes)+len(p.DenyInbounds)+len(p.GlobalDenyNodes)+len(p.GlobalDenyInbounds)+len(p.DenyRelays) &&
+				extSubCount == len(p.ExternalSubIDs) && extNodeCount == len(p.ExternalNodeIDs) && relayCount == len(p.RelayIDs) {
 				continue
 			}
 			if nodeCount > 0 && len(p.NodeIDs) == 0 {
@@ -91,6 +110,9 @@ func pruneUserPolicies(ctx context.Context, tx *sql.Tx) error {
 			}
 			if inboundCount > 0 && len(p.InboundIDs) == 0 {
 				p.RequireInboundID = true
+			}
+			if relayCount > 0 && len(p.RelayIDs) == 0 {
+				p.RequireRelayID = true
 			}
 			raw, err := json.Marshal(p)
 			if err != nil {
@@ -111,5 +133,8 @@ func pruneUserPolicies(ctx context.Context, tx *sql.Tx) error {
 	if err := pruneTable("users"); err != nil {
 		return err
 	}
-	return pruneTable("policy_groups")
+	if err := pruneTable("policy_groups"); err != nil {
+		return err
+	}
+	return pruneTable("group_memberships")
 }

@@ -407,12 +407,9 @@ export function EndpointDirectory({
           reg.label,
           reg.code,
           endpoint.subscription_name ?? "",
-          ...[
-            endpoint.protocol,
-            endpoint.transport,
-            endpoint.security,
-          ].flatMap((value) =>
-            value ? [value, stackLabel(value.trim().toLowerCase(), t)] : [],
+          ...[endpoint.protocol, endpoint.transport, endpoint.security].flatMap(
+            (value) =>
+              value ? [value, stackLabel(value.trim().toLowerCase(), t)] : [],
           ),
           ...(endpoint.tags ?? []),
         ].some((value) => value.toLocaleLowerCase().includes(needle));

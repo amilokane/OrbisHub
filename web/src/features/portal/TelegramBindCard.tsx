@@ -268,7 +268,11 @@ export function TelegramBindCard({
               )}
               <code className="portalInlineCode">{bindCmd}</code>
             </span>
-            <CopyButton className="sm ghost" value={bindCmd} label={t("copy")} />
+            <CopyButton
+              className="sm ghost"
+              value={bindCmd}
+              label={t("copy")}
+            />
           </div>
           <Button
             className="sm primary portalRailTgBtn"

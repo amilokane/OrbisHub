@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -658,6 +659,7 @@ func (s *Store) saveRelay(r model.Relay, create bool) (model.Relay, error) {
 	}
 	defer tx.Rollback()
 	now := time.Now().UTC()
+	var resetGrants bool
 	if create {
 		r, err = scanRelay(tx.QueryRow(`INSERT INTO relays
 		(name,mode,entry_inbound_id,exit_type,exit_inbound_id,exit_external_id,tags,enabled,sort_order,remark,extra_json,created_at,updated_at)
@@ -665,6 +667,13 @@ func (s *Store) saveRelay(r model.Relay, create bool) (model.Relay, error) {
 			r.Name, r.Mode, r.EntryInboundID, r.ExitType, r.ExitInboundID, r.ExitExternalID,
 			encodeTags(r.Tags), r.Enabled, r.SortOrder, r.Remark, encodeRelayExtra(r), now, now))
 	} else {
+		prev, readErr := scanRelay(tx.QueryRow(`SELECT `+relayCols+` FROM relays WHERE id=?`, r.ID))
+		if readErr != nil {
+			return r, readErr
+		}
+		if prev.Enabled && prev.Mode == "server_detour" && prev.ExitExternalID != nil {
+			resetGrants = !r.Enabled || r.Mode != prev.Mode || r.EntryInboundID != prev.EntryInboundID || !slices.Equal(relayExternalExitIDs(r), relayExternalExitIDs(prev))
+		}
 		err = affected(tx.Exec(`UPDATE relays SET name=?,mode=?,entry_inbound_id=?,exit_type=?,exit_inbound_id=?,
 		exit_external_id=?,tags=?,enabled=?,sort_order=?,remark=?,extra_json=?,updated_at=? WHERE id=?`,
 			r.Name, r.Mode, r.EntryInboundID, r.ExitType, r.ExitInboundID, r.ExitExternalID,
@@ -678,9 +687,14 @@ func (s *Store) saveRelay(r model.Relay, create bool) (model.Relay, error) {
 			return r, err
 		}
 	}
+	if resetGrants {
+		if err := prunePolicies(context.Background(), tx, nil, r.ID); err != nil {
+			return r, err
+		}
+	}
 	return r, tx.Commit()
 }
 
 func (s *Store) DeleteRelay(id int64) error {
-	return affected(s.DB.Exec(`DELETE FROM relays WHERE id=?`, id))
+	return s.deleteAndPruneUserPolicies(`DELETE FROM relays WHERE id=?`, id)
 }

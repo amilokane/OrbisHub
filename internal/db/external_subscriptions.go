@@ -5,13 +5,15 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/orbishub/orbishub/internal/model"
+	"github.com/orbishub/orbishub/internal/sub"
 )
 
-const externalSubCols = `id,name,url,user_agent,tags,filter_info,force_insecure,enabled,sync_interval_minutes,last_synced_at,node_count,last_error,upload_bytes,download_bytes,total_bytes,expire_at,created_at,updated_at`
+const externalSubCols = `id,name,url,user_agent,tags,filter_info,force_insecure,enabled,sync_interval_minutes,last_synced_at,node_count,last_error,upload_bytes,download_bytes,total_bytes,expire_at,created_at,updated_at,scope,owner_id,failures`
 
 func migrateExternalSubscriptions(tx *sql.Tx) error {
 	if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS external_subscriptions(
@@ -59,7 +61,7 @@ func scanExternalSubscription(row interface{ Scan(...any) error }) (model.Extern
 		&sub.FilterInfo, &sub.ForceInsecure, &sub.Enabled, &sub.SyncIntervalMinutes,
 		&sub.LastSyncedAt, &sub.NodeCount, &sub.LastError,
 		&sub.UploadBytes, &sub.DownloadBytes, &sub.TotalBytes, &sub.ExpireAt,
-		&sub.CreatedAt, &sub.UpdatedAt,
+		&sub.CreatedAt, &sub.UpdatedAt, &sub.Scope, &sub.OwnerID, &sub.Failures,
 	)
 	if err == nil {
 		err = json.Unmarshal([]byte(tags), &sub.Tags)
@@ -68,6 +70,7 @@ func scanExternalSubscription(row interface{ Scan(...any) error }) (model.Extern
 		}
 		sub.CreatedAt = sub.CreatedAt.UTC()
 		sub.UpdatedAt = sub.UpdatedAt.UTC()
+		sub.ReviewPending = sub.LastError == ErrReviewSubscription.Error()
 	}
 	return sub, err
 }
@@ -100,21 +103,43 @@ func (s *Store) GetExternalSubscription(id int64) (model.ExternalSubscription, e
 }
 
 func (s *Store) CreateExternalSubscription(sub model.ExternalSubscription) (model.ExternalSubscription, error) {
+	return insertExternalSubscription(s.DB, sub)
+}
+func insertExternalSubscription(q interface{ QueryRow(string, ...any) *sql.Row }, sub model.ExternalSubscription) (model.ExternalSubscription, error) {
 	now := time.Now().UTC()
-	return scanExternalSubscription(s.DB.QueryRow(`INSERT INTO external_subscriptions
+	return scanExternalSubscription(q.QueryRow(`INSERT INTO external_subscriptions
 		(name,url,user_agent,tags,filter_info,force_insecure,enabled,sync_interval_minutes,
-		 last_synced_at,node_count,last_error,upload_bytes,download_bytes,total_bytes,expire_at,created_at,updated_at)
-		VALUES(?,?,?,?,?,?,?,?,0,0,'',0,0,0,0,?,?) RETURNING `+externalSubCols,
+		 last_synced_at,node_count,last_error,upload_bytes,download_bytes,total_bytes,expire_at,created_at,updated_at,scope,owner_id)
+		VALUES(?,?,?,?,?,?,?,?,0,0,'',0,0,0,0,?,?,?,?) RETURNING `+externalSubCols,
 		sub.Name, sub.URL, sub.UserAgent, encodeTags(sub.Tags),
-		sub.FilterInfo, sub.ForceInsecure, sub.Enabled, sub.SyncIntervalMinutes, now, now))
+		sub.FilterInfo, sub.ForceInsecure, sub.Enabled, sub.SyncIntervalMinutes, now, now, sub.Scope, sub.OwnerID))
 }
 
 func (s *Store) UpdateExternalSubscription(sub model.ExternalSubscription) error {
-	return affected(s.DB.Exec(`UPDATE external_subscriptions
-		SET name=?,url=?,user_agent=?,tags=?,filter_info=?,force_insecure=?,enabled=?,sync_interval_minutes=?,updated_at=?
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = affected(tx.Exec(`UPDATE external_subscriptions
+		SET name=?,url=?,user_agent=?,tags=?,filter_info=?,force_insecure=?,enabled=?,sync_interval_minutes=?,updated_at=?,scope=?,owner_id=?
 		WHERE id=?`,
 		sub.Name, sub.URL, sub.UserAgent, encodeTags(sub.Tags),
-		sub.FilterInfo, sub.ForceInsecure, sub.Enabled, sub.SyncIntervalMinutes, time.Now().UTC(), sub.ID))
+		sub.FilterInfo, sub.ForceInsecure, sub.Enabled, sub.SyncIntervalMinutes, time.Now().UTC(), sub.Scope, sub.OwnerID, sub.ID)); err != nil {
+		return err
+	}
+	transferred, err := policyTargetIDs(context.Background(), tx, `UPDATE external_nodes SET scope=?,owner_id=?,updated_at=?
+		WHERE subscription_id=? AND (scope<>? OR owner_id<>?) RETURNING id`,
+		sub.Scope, sub.OwnerID, time.Now().UTC(), sub.ID, sub.Scope, sub.OwnerID)
+	if err != nil {
+		return err
+	}
+	if len(transferred) > 0 {
+		if err := prunePolicies(context.Background(), tx, transferred); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) DeleteExternalSubscription(id int64) error {
@@ -124,6 +149,11 @@ func (s *Store) DeleteExternalSubscription(id int64) error {
 var ErrPartialSubscription = errors.New("incomplete subscription would remove existing nodes")
 
 type SubscriptionSyncMeta struct {
+	Expected      *SubscriptionChanges
+	PreviewOnly   bool
+	Guard         bool
+	Rollback      bool
+	Changes       *SubscriptionChanges
 	ParseWarning  string
 	SyncedAt      int64
 	HasUserinfo   bool
@@ -200,11 +230,30 @@ func (s *Store) ReplaceSubscriptionNodes(subID int64, nodes []model.ExternalNode
 		return model.ExternalSubscription{}, nil, err
 	}
 	defer tx.Rollback()
-	var exists int
-	if err := tx.QueryRow(`SELECT 1 FROM external_subscriptions WHERE id=?`, subID).Scan(&exists); err != nil {
+	return replaceSubscriptionNodes(tx, subID, nodes, meta)
+}
+
+// ImportSubscription commits the source and its previewed snapshot together.
+func (s *Store) ImportSubscription(source model.ExternalSubscription, nodes []model.ExternalNode, meta SubscriptionSyncMeta) (model.ExternalSubscription, []model.ExternalNode, error) {
+	tx, err := s.DB.Begin()
+	if err != nil {
 		return model.ExternalSubscription{}, nil, err
 	}
-	rows, err := tx.Query(`SELECT `+externalNodeCols+` FROM external_nodes WHERE subscription_id=? ORDER BY id`, subID)
+	defer tx.Rollback()
+	created, err := insertExternalSubscription(tx, source)
+	if err != nil {
+		return model.ExternalSubscription{}, nil, err
+	}
+	return replaceSubscriptionNodes(tx, created.ID, nodes, meta)
+}
+
+func replaceSubscriptionNodes(tx *sql.Tx, subID int64, nodes []model.ExternalNode, meta SubscriptionSyncMeta) (model.ExternalSubscription, []model.ExternalNode, error) {
+	var scope string
+	var owner int64
+	if err := tx.QueryRow(`SELECT scope,owner_id FROM external_subscriptions WHERE id=?`, subID).Scan(&scope, &owner); err != nil {
+		return model.ExternalSubscription{}, nil, err
+	}
+	rows, err := tx.Query(`SELECT `+externalNodeCols+` FROM external_nodes WHERE subscription_id=? ORDER BY sort_order,id`, subID)
 	if err != nil {
 		return model.ExternalSubscription{}, nil, err
 	}
@@ -216,6 +265,46 @@ func (s *Store) ReplaceSubscriptionNodes(subID int64, nodes []model.ExternalNode
 	// Only a complete snapshot is allowed to cascade deletes into relays.
 	if meta.ParseWarning != "" && len(removed) > 0 {
 		return model.ExternalSubscription{}, nil, ErrPartialSubscription
+	}
+	if meta.Rollback {
+		missing := map[int64]bool{}
+		for _, n := range old {
+			missing[n.ID] = true
+		}
+		for i, n := range nodes {
+			ids[i] = n.ID
+			delete(missing, n.ID)
+		}
+		removed = nil
+		for _, n := range old {
+			if missing[n.ID] {
+				removed = append(removed, n.ID)
+			}
+		}
+	}
+	changes, err := subscriptionChanges(tx, old, nodes, ids, removed)
+	if err != nil {
+		return model.ExternalSubscription{}, nil, err
+	}
+	if meta.Expected != nil && !changes.sameAs(*meta.Expected) {
+		return model.ExternalSubscription{}, nil, ErrReviewSubscription
+	}
+	if meta.Changes != nil {
+		*meta.Changes = changes
+	}
+	if meta.PreviewOnly {
+		return model.ExternalSubscription{}, nil, nil
+	}
+	if meta.Guard && len(removed) > 0 && (len(removed)*2 >= len(old) || len(changes.Relays) > 0) {
+		return model.ExternalSubscription{}, nil, ErrReviewSubscription
+	}
+	if changes.Blocked {
+		return model.ExternalSubscription{}, nil, ErrDedicatedExit
+	}
+	if len(old) > 0 && (changes.Added+changes.Modified+len(removed) > 0) {
+		if err := saveExternalSnapshot(tx, subID, old); err != nil {
+			return model.ExternalSubscription{}, nil, err
+		}
 	}
 	const chunkSize = 400
 	for start := 0; start < len(removed); start += chunkSize {
@@ -231,11 +320,11 @@ func (s *Store) ReplaceSubscriptionNodes(subID int64, nodes []model.ExternalNode
 		}
 	}
 	stmt, err := tx.Prepare(`INSERT INTO external_nodes
-		(id,name,protocol,host,port,config_json,raw_uri,tags,enabled,sort_order,remark,created_at,updated_at,subscription_id)
-		VALUES(NULLIF(?,0),?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+		(id,name,protocol,host,port,config_json,raw_uri,tags,enabled,sort_order,remark,created_at,updated_at,subscription_id,scope,owner_id,alias,favorite,hidden)
+		VALUES(NULLIF(?,0),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
 		 name=excluded.name,protocol=excluded.protocol,host=excluded.host,port=excluded.port,
 		 config_json=excluded.config_json,raw_uri=excluded.raw_uri,tags=excluded.tags,
-		 sort_order=excluded.sort_order,updated_at=excluded.updated_at
+		 sort_order=excluded.sort_order,updated_at=excluded.updated_at WHERE external_nodes.subscription_id=excluded.subscription_id
 		RETURNING ` + externalNodeCols)
 	if err != nil {
 		return model.ExternalSubscription{}, nil, err
@@ -253,21 +342,31 @@ func (s *Store) ReplaceSubscriptionNodes(subID int64, nodes []model.ExternalNode
 			sortOrder = i
 		}
 		row, err := scanExternalNode(stmt.QueryRow(ids[i], n.Name, n.Protocol, n.Host, n.Port, n.ConfigJSON,
-			n.RawURI, encodeTags(n.Tags), n.Enabled, sortOrder, n.Remark, now, now, subID))
+			n.RawURI, encodeTags(n.Tags), n.Enabled, sortOrder, n.Remark, now, now, subID, scope, owner, n.Alias, n.Favorite, n.Hidden))
 		if err != nil {
 			return model.ExternalSubscription{}, nil, err
 		}
 		inserted = append(inserted, row)
 	}
+	if len(removed) > 0 {
+		if err := pruneUserPolicies(context.Background(), tx); err != nil {
+			return model.ExternalSubscription{}, nil, err
+		}
+	}
+	if meta.Rollback {
+		if _, err := tx.Exec("UPDATE external_subscriptions SET enabled=0 WHERE id=?", subID); err != nil {
+			return model.ExternalSubscription{}, nil, err
+		}
+	}
 	var updated model.ExternalSubscription
 	if meta.HasUserinfo {
 		updated, err = scanExternalSubscription(tx.QueryRow(`UPDATE external_subscriptions
-			SET last_synced_at=?,node_count=?,last_error=?,upload_bytes=?,download_bytes=?,total_bytes=?,expire_at=?,updated_at=?
+			SET failures=0,last_synced_at=?,node_count=?,last_error=?,upload_bytes=?,download_bytes=?,total_bytes=?,expire_at=?,updated_at=?
 			WHERE id=? RETURNING `+externalSubCols,
 			syncedAt, len(inserted), meta.ParseWarning, meta.UploadBytes, meta.DownloadBytes, meta.TotalBytes, meta.ExpireAt, now, subID))
 	} else {
 		updated, err = scanExternalSubscription(tx.QueryRow(`UPDATE external_subscriptions
-			SET last_synced_at=?,node_count=?,last_error=?,updated_at=?
+			SET failures=0,last_synced_at=?,node_count=?,last_error=?,updated_at=?
 			WHERE id=? RETURNING `+externalSubCols,
 			syncedAt, len(inserted), meta.ParseWarning, now, subID))
 	}
@@ -281,6 +380,135 @@ func (s *Store) ReplaceSubscriptionNodes(subID int64, nodes []model.ExternalNode
 }
 
 func (s *Store) RecordSubscriptionSyncError(subID int64, errMsg string) error {
-	return affected(s.DB.Exec(`UPDATE external_subscriptions SET last_error=?,updated_at=? WHERE id=?`,
+	return affected(s.DB.Exec(`UPDATE external_subscriptions SET failures=failures+1,last_error=?,updated_at=? WHERE id=?`,
 		errMsg, time.Now().UTC(), subID))
+}
+
+var ErrReviewSubscription = errors.New("large removal or relay dependency; review before applying")
+var ErrDedicatedExit = errors.New("detach active airport relays before removing their exits")
+
+type SubscriptionChanges struct {
+	Blocked   bool     `json:"blocked,omitempty"`
+	Added     int      `json:"added"`
+	Modified  int      `json:"modified"`
+	Unchanged int      `json:"unchanged"`
+	Removed   []string `json:"removed"`
+	Relays    []string `json:"relays"`
+}
+
+func (c SubscriptionChanges) sameAs(other SubscriptionChanges) bool {
+	return c.Blocked == other.Blocked && c.Added == other.Added && c.Modified == other.Modified && c.Unchanged == other.Unchanged && slices.Equal(c.Removed, other.Removed) && slices.Equal(c.Relays, other.Relays)
+}
+
+func subscriptionChanges(tx *sql.Tx, old, nodes []model.ExternalNode, ids, removed []int64) (SubscriptionChanges, error) {
+	changes := SubscriptionChanges{Removed: []string{}, Relays: []string{}}
+	prev := make(map[int64]model.ExternalNode, len(old))
+	for _, n := range old {
+		prev[n.ID] = n
+	}
+	for i, n := range nodes {
+		a, exists := prev[ids[i]]
+		switch {
+		case !exists:
+			changes.Added++
+		case a.Name != n.Name || a.Protocol != n.Protocol || a.Host != n.Host || a.Port != n.Port || a.ConfigJSON != n.ConfigJSON || !slices.Equal(a.Tags, n.Tags) || a.SortOrder != i:
+			changes.Modified++
+		default:
+			changes.Unchanged++
+		}
+	}
+	if len(removed) == 0 {
+		return changes, nil
+	}
+	gone := map[int64]bool{}
+	for _, id := range removed {
+		gone[id] = true
+		changes.Removed = append(changes.Removed, prev[id].Name)
+	}
+	rows, err := tx.Query("SELECT " + relayCols + " FROM relays ORDER BY id")
+	if err != nil {
+		return changes, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		r, err := scanRelay(rows)
+		if err != nil {
+			return changes, err
+		}
+		for _, id := range relayExternalExitIDs(r) {
+			if gone[id] {
+				if r.Enabled && r.Mode == "server_detour" && prev[id].Scope != "" {
+					changes.Blocked = true
+				}
+				changes.Relays = append(changes.Relays, r.Name)
+				break
+			}
+		}
+	}
+	return changes, rows.Err()
+}
+
+type ExternalVersion struct {
+	ID        int64     `json:"id"`
+	CreatedAt time.Time `json:"created_at"`
+	Count     int       `json:"count"`
+}
+
+func saveExternalSnapshot(tx *sql.Tx, source int64, nodes []model.ExternalNode) error {
+	// Scope and local preferences are read from the live source on rollback.
+	for i := range nodes {
+		n := &nodes[i]
+		n.OwnerID, n.Scope = 0, ""
+		n.SubscriptionID = nil
+		n.CreatedAt, n.UpdatedAt = time.Time{}, time.Time{}
+	}
+	raw, err := json.Marshal(nodes)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.Exec("INSERT INTO external_snapshots(subscription_id,created_at,snapshot_json) VALUES(?,?,?)", source, time.Now().UTC(), string(raw)); err != nil {
+		return err
+	}
+	_, err = tx.Exec("DELETE FROM external_snapshots WHERE subscription_id=? AND id NOT IN (SELECT id FROM external_snapshots WHERE subscription_id=? ORDER BY id DESC LIMIT 5)", source, source)
+	return err
+}
+func (s *Store) ExternalVersions(source int64) ([]ExternalVersion, error) {
+	rows, err := s.Reader().Query("SELECT id,created_at,json_array_length(snapshot_json) FROM external_snapshots WHERE subscription_id=? ORDER BY id DESC", source)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ExternalVersion{}
+	for rows.Next() {
+		var v ExternalVersion
+		if err := rows.Scan(&v.ID, &v.CreatedAt, &v.Count); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+func decodeExternalSnapshot(raw string) ([]model.ExternalNode, error) {
+	var nodes []model.ExternalNode
+	if json.Unmarshal([]byte(raw), &nodes) != nil || len(nodes) == 0 {
+		return nil, ErrInvalidBackup
+	}
+	seen := map[int64]bool{}
+	for _, n := range nodes {
+		if seen[n.ID] || n.ID <= 0 || strings.TrimSpace(n.Name) == "" {
+			return nil, ErrInvalidBackup
+		}
+		seen[n.ID] = true
+		if _, err := sub.ExternalNodeToEndpoint(n); err != nil {
+			return nil, ErrInvalidBackup
+		}
+	}
+	return nodes, nil
+}
+func (s *Store) ExternalSnapshot(source, version int64) ([]model.ExternalNode, error) {
+	var raw string
+	if err := s.Reader().QueryRow("SELECT snapshot_json FROM external_snapshots WHERE id=? AND subscription_id=?", version, source).Scan(&raw); err != nil {
+		return nil, err
+	}
+	return decodeExternalSnapshot(raw)
 }

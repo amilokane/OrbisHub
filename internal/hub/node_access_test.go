@@ -59,7 +59,7 @@ func TestNodeAccessWritesAndBackup(t *testing.T) {
 	config := backup.Data.Nodes[0]["config"].(string)
 	for _, version := range []int{5, 6, 7, db.SchemaVersion} {
 		backup.FormatRevision = 0
-		if version == 18 {
+		if version >= 18 {
 			backup.FormatRevision = 1
 		}
 		backup.SchemaVersion = version

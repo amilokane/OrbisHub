@@ -353,7 +353,15 @@ export interface ExternalNodeConfig {
   hy2_hop_interval?: number;
   tuic_congestion?: string;
 }
-export interface ExternalNode {
+export interface ExternalAccess {
+  scope: "" | "private" | "shared" | "paused";
+  owner_id: number;
+}
+export interface ExternalNode extends ExternalAccess {
+  alias?: string;
+  favorite?: boolean;
+  hidden?: boolean;
+  region?: string;
   id: number;
   subscription_id?: number;
   name: string;
@@ -369,7 +377,8 @@ export interface ExternalNode {
   created_at: string;
   updated_at: string;
 }
-export interface ExternalSubscription {
+export interface ExternalSubscription extends ExternalAccess {
+  review_pending?: boolean;
   id: number;
   name: string;
   url: string;
@@ -390,6 +399,15 @@ export interface ExternalSubscription {
   updated_at: string;
 }
 export interface ExternalSubscriptionSyncResult {
+  preview_token?: string;
+  changes?: {
+    blocked?: boolean;
+    added: number;
+    modified: number;
+    unchanged: number;
+    removed: string[];
+    relays: string[];
+  };
   subscription: ExternalSubscription;
   synced: number;
   filtered_info: number;
@@ -450,6 +468,7 @@ export interface PolicyGroup {
   updated_at: string;
 }
 export interface GroupMembership {
+  pack_remaining?: number;
   id: number;
   user_id: number;
   username?: string;
@@ -593,6 +612,13 @@ export interface UserOnlineIPsResponse {
   window_seconds: number;
 }
 export interface Node {
+  provider?: string;
+  country?: string;
+  city?: string;
+  datacenter?: string;
+  plan?: string;
+  upload_mbps?: number;
+  download_mbps?: number;
   access_logs?: Record<
     string,
     { queued: number; dropped: number; delivery_errors?: number }
@@ -1324,6 +1350,9 @@ export interface AccessPolicy {
   external_mode?: "" | "none" | "all" | "subscriptions" | "nodes";
   external_sub_ids?: number[];
   external_node_ids?: number[];
+  shared_external_ids?: number[];
+  shared_relay_ids?: number[];
+  deny_external_subs?: number[];
   relay_ids?: number[];
   deny_relays?: number[];
   require_relay_id?: boolean;

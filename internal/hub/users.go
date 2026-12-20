@@ -35,6 +35,7 @@ func (s *Server) userRoutes(a chi.Router) {
 	})
 	a.Post("/api/users", s.user)
 	a.Post("/api/users/batch", s.batchUsers)
+	a.Post("/api/users/{id}/preview", s.previewSubscription)
 	a.Get("/api/users/logs/activity", s.listUserActivityLogs)
 	a.Get("/api/users/logs/activity/export", s.exportUserActivityLogs)
 	a.Get("/api/users/logs/access", s.listUserAccessLogs)
@@ -159,11 +160,16 @@ func (s *Server) user(w http.ResponseWriter, r *http.Request) {
 	default:
 		var req struct {
 			db.UserPatch
-			UUID     string `json:"uuid"`
-			Password string `json:"password"`
+			ExpectedUpdatedAt *time.Time `json:"expected_updated_at"`
+			UUID              string     `json:"uuid"`
+			Password          string     `json:"password"`
 		}
 		if json.Unmarshal(input, &req) != nil {
 			fail(w, http.StatusBadRequest, "invalid JSON")
+			return
+		}
+		if req.ExpectedUpdatedAt != nil && !u.UpdatedAt.Equal(*req.ExpectedUpdatedAt) {
+			fail(w, 409, "account changed, reload and preview again")
 			return
 		}
 		if u.ID == 0 {
@@ -541,6 +547,16 @@ func (s *Server) syncUsersBatch(changes []userSyncChange, epoch uint64) {
 	}
 	now := time.Now().Unix()
 	targets := map[db.NodeKernelRef]p.KickUserPayload{}
+	for _, change := range changes {
+		if change.next.ID == 0 {
+			for _, in := range allInbounds {
+				if in.RestrictedRelayID != 0 {
+					targets[db.NodeKernelRef{NodeID: in.NodeID, KernelType: in.KernelType}] = p.KickUserPayload{}
+				}
+			}
+			break
+		}
+	}
 	for _, n := range ns {
 		ins := inboundsByNode[n.ID]
 		for _, change := range changes {

@@ -28,9 +28,14 @@ export function splitTags(value: string) {
 
 export function invalidateExternalNodes() {
   return Promise.all(
-    ["external-nodes", "external-subscriptions", "relays"].map((key) =>
-      client.invalidateQueries({ queryKey: [key] }),
-    ),
+    [
+      "external-nodes",
+      "external-subscriptions",
+      "relays",
+      "inbounds",
+      "users",
+      "policy-groups",
+    ].map((key) => client.invalidateQueries({ queryKey: [key] })),
   );
 }
 

@@ -125,7 +125,7 @@ func TestDetourCyclesRejectedOnCreateUpdateEnableAndRestore(t *testing.T) {
 	b.Data.Relays[2]["exit_inbound_id"] = ids[0]
 	for _, version := range []int{5, 6, 7} {
 		b.FormatRevision = 0
-		if version == 18 {
+		if version >= 18 {
 			b.FormatRevision = 1
 		}
 		b.SchemaVersion = version

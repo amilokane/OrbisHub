@@ -44,7 +44,7 @@ func (s *Store) SubscriptionRelays() ([]model.Relay, error) {
 }
 
 func (s *Store) SubscriptionExternalNodes(p model.AccessPolicy) ([]model.ExternalNode, error) {
-	return s.subscriptionExternalNodesForPolicies([]model.AccessPolicy{p})
+	return s.subscriptionExternalNodesForPolicies([]model.AccessPolicy{p}, 0)
 }
 
 func (s *Store) SubscriptionExternalNodesForUser(u model.User, now int64) ([]model.ExternalNode, error) {
@@ -55,16 +55,30 @@ func (s *Store) SubscriptionExternalNodesForUser(u model.User, now int64) ([]mod
 			policies = append(policies, src.Policy)
 		}
 	}
-	return s.subscriptionExternalNodesForPolicies(policies)
+	nodes, err := s.subscriptionExternalNodesForPolicies(policies, u.ID)
+	if err != nil {
+		return nil, err
+	}
+	out := nodes[:0]
+	for _, n := range nodes {
+		for _, src := range sources {
+			if model.SourceAllowsExternal(u, src, n) {
+				out = append(out, n)
+				break
+			}
+		}
+	}
+	return out, nil
 }
 
-func (s *Store) subscriptionExternalNodesForPolicies(policies []model.AccessPolicy) ([]model.ExternalNode, error) {
+func (s *Store) subscriptionExternalNodesForPolicies(policies []model.AccessPolicy, owner int64) ([]model.ExternalNode, error) {
 	allowAll := false
 	subIDs := make([]int64, 0)
 	nodeIDs := make([]int64, 0)
 	seenSub := make(map[int64]bool)
 	seenNode := make(map[int64]bool)
 	for _, p := range policies {
+		nodeIDs = append(nodeIDs, p.SharedExternalIDs...)
 		switch p.ExternalMode {
 		case "all":
 			allowAll = true
@@ -90,10 +104,10 @@ func (s *Store) subscriptionExternalNodesForPolicies(policies []model.AccessPoli
 			}
 		}
 	}
-	if !allowAll && len(subIDs) == 0 && len(nodeIDs) == 0 {
+	if owner == 0 && !allowAll && len(subIDs) == 0 && len(nodeIDs) == 0 {
 		return nil, nil
 	}
-	query := `SELECT ` + externalNodeCols + `,COALESCE((SELECT name FROM external_subscriptions WHERE id=external_nodes.subscription_id),'') FROM external_nodes WHERE enabled`
+	query := `SELECT ` + externalNodeCols + `,COALESCE((SELECT name FROM external_subscriptions WHERE id=external_nodes.subscription_id),'') FROM external_nodes WHERE enabled AND NOT hidden`
 	var args []any
 	if !allowAll {
 		var cond string
@@ -116,9 +130,16 @@ func (s *Store) subscriptionExternalNodesForPolicies(policies []model.AccessPoli
 			cond += "id IN (SELECT value FROM json_each(?))"
 			args = append(args, string(raw))
 		}
+		if owner > 0 {
+			if cond != "" {
+				cond += " OR "
+			}
+			cond += "owner_id=?"
+			args = append(args, owner)
+		}
 		query += " AND (" + cond + ")"
 	}
-	rows, err := s.Reader().Query(query+" ORDER BY sort_order,id", args...)
+	rows, err := s.Reader().Query(query+" ORDER BY favorite DESC,sort_order,id", args...)
 	if err != nil {
 		return nil, err
 	}

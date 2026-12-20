@@ -1,6 +1,5 @@
 import {
   Copy,
-  ExternalLink,
   FileUp,
   MapPin,
   Pencil,
@@ -42,57 +41,51 @@ export function HostActions({
   const { t } = useTranslation();
   const available = node.enabled && !node.pending_action;
   const returning = hasConnected(node);
-  const actions: ActionMenuItem[] = [];
-  if (available && returning) {
-    actions.push({
-      id: "deploy",
-      label: t("deployment.redeploy"),
-      icon: <Terminal size={14} />,
-      onSelect: () => onAction("deploy", node.id),
-    });
-  }
+  const general: ActionMenuItem[] = [];
   if (!detail) {
-    actions.unshift({
-      id: "details",
-      label: t("hostViews.details"),
-      icon: <ExternalLink size={14} />,
-      to: `/hosts/${node.id}`,
-    });
-    actions.push(
-      {
-        id: "targets",
-        label: t("latencyUI.configure"),
-        icon: <MapPin size={14} />,
-        onSelect: () => onAction("targets", node.id),
-      },
+    general.push(
       {
         id: "edit",
         label: t("edit"),
-        icon: <Pencil size={14} />,
+        icon: <Pencil size={16} />,
         onSelect: () => onAction("edit", node.id),
+      },
+      {
+        id: "targets",
+        label: t("latencyUI.configure"),
+        icon: <MapPin size={16} />,
+        onSelect: () => onAction("targets", node.id),
       },
     );
   }
-  actions.push(
-    {
-      id: "maintenance",
-      label: t("maintenance.action"),
-      icon: <Wrench size={14} />,
-      onSelect: () => onAction("maintenance", node.id),
-    },
+  general.push({
+    id: "maintenance",
+    label: t("maintenance.action"),
+    icon: <Wrench size={16} />,
+    onSelect: () => onAction("maintenance", node.id),
+  });
+  const configuration: ActionMenuItem[] = [
     {
       id: "importConfig",
       label: t("importConfig.action"),
-      icon: <FileUp size={14} />,
+      icon: <FileUp size={16} />,
       onSelect: () => onAction("importConfig", node.id),
     },
     {
       id: "clone",
       label: t("clone.action"),
-      icon: <Copy size={14} />,
+      icon: <Copy size={16} />,
       onSelect: () => onAction("clone", node.id),
     },
-  );
+  ];
+  if (available && returning) {
+    configuration.push({
+      id: "deploy",
+      label: t("deployment.redeploy"),
+      icon: <Terminal size={16} />,
+      onSelect: () => onAction("deploy", node.id),
+    });
+  }
   return (
     <div
       className={detail ? "detailHeaderActions" : "compactActions hostActions"}
@@ -103,9 +96,9 @@ export function HostActions({
           onClick={() => onAction(returning ? "check" : "deploy", node.id)}
         >
           {returning ? (
-            <Radio size={14} aria-hidden="true" />
+            <Radio size={16} aria-hidden="true" />
           ) : (
-            <Terminal size={14} aria-hidden="true" />
+            <Terminal size={16} aria-hidden="true" />
           )}
           {t(returning ? "deployment.check" : "hostDetail.deploy")}
         </Button>
@@ -119,23 +112,22 @@ export function HostActions({
       <ActionMenu
         aria-label={t("hostsUI.more", { name: node.name })}
         groups={[
+          general,
+          configuration,
           [
-            ...actions,
             {
               id: "reset",
-              label: t(detail ? "hostDetail.resetToken" : "reset"),
-              icon: <RotateCcw size={14} />,
+              label: t("hostDetail.resetToken"),
+              icon: <RotateCcw size={16} />,
               disabled: Boolean(node.pending_action),
               onSelect: () => onAction("reset", node.id),
             },
-          ],
-          [
             {
               id: "remove",
               label: t(
                 node.pending_action === "delete" ? "forceRemove" : "remove",
               ),
-              icon: <Trash2 size={14} />,
+              icon: <Trash2 size={16} />,
               danger: true,
               onSelect: () => onAction("remove", node.id),
             },

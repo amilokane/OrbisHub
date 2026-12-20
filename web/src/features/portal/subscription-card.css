@@ -1,9 +1,340 @@
-.portalSubscription.card {
+/* ===== Portal Split Subscription Card (v5) ===== */
+.card.portalSubSplit {
   display: grid;
-  gap: 16px;
-  padding: clamp(16px, 2.5vw, 20px);
+  grid-template-columns: 1.08fr 1fr;
+  align-items: stretch;
+  padding: 0;
   border-radius: 10px;
 }
+.portalMidGrid.withRail .card.portalSubSplit {
+  grid-template-columns: minmax(0, 1fr);
+}
+.portalSubLeft {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 18px;
+  min-width: 0;
+}
+.portalSubLeftTop {
+  display: grid;
+  gap: 0;
+  min-width: 0;
+}
+.portalSubHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.portalSubHead h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+.portalSubBadgeHint {
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+.portalSubDesc {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+.portalUrlToolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 12px;
+  min-width: 0;
+}
+.portalUrlBox {
+  flex: 1;
+  min-width: 0;
+  height: 35px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-2);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 4px 0 10px;
+}
+.portalUrlBox > svg {
+  flex: none;
+  color: var(--text-3);
+}
+.portalUrlText {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  color: var(--foreground);
+}
+.portalUrlEye {
+  border: 0;
+  background: transparent;
+  color: var(--text-3);
+  padding: 5px;
+  border-radius: 5px;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.portalUrlEye:hover {
+  color: var(--foreground);
+  background: var(--surface-hover);
+}
+.portalUrlBtns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.btn.portalCopyBtn {
+  min-height: 35px;
+}
+.btn.iconBtn.portalQrBtn {
+  width: 35px;
+  height: 35px;
+  min-height: 35px;
+}
+.portalQrWrap {
+  position: relative;
+}
+.portalQrPopover {
+  position: absolute;
+  inset-inline-end: 0;
+  top: calc(100% + 6px);
+  z-index: 25;
+  width: 212px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-popover);
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  text-align: center;
+}
+.portalQrPopover .qr,
+.portalQrPopover .portalQRPaused {
+  display: block;
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: white;
+}
+.portalQrPopover .portalQRPaused {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+  background: var(--surface-2);
+}
+.portalQrCaption {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text-3);
+}
+.portalSubLeftBottom {
+  display: grid;
+  gap: 10px;
+}
+.portalSubFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.portalSubFootLinks {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.portalResetConfirm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in oklch, var(--destructive) 30%, var(--border));
+  background: color-mix(in oklch, var(--destructive) 6%, var(--card));
+  font-size: 12px;
+  color: var(--destructive);
+  font-weight: 540;
+}
+.portalResetConfirmActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-inline-start: auto;
+}
+
+/* Right / Bottom Client Import Pane */
+.portalSubRight {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 18px;
+  border-left: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface-2) 32%, var(--card));
+  border-radius: 0 10px 10px 0;
+  min-width: 0;
+}
+.portalMidGrid.withRail .portalSubRight {
+  border-left: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0 0 10px 10px;
+}
+.portalSubRightHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.portalSubRightTitle {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.portalSubRightTitle h3 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 650;
+}
+.portalPlatformSeg {
+  margin: 0;
+  max-width: 100%;
+  overflow-x: auto;
+}
+.portalPlatformSeg button {
+  font-size: 12px;
+  padding: 3px 8px;
+}
+.portalClientGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.portalMidGrid.withRail .portalClientGrid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.portalClientTile {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 12.5px;
+  font-weight: 550;
+  text-decoration: none;
+  min-width: 0;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.portalClientTile:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+.portalClientTile:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.portalClientTileLhs {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.portalClientTileLhs > svg {
+  flex: none;
+  color: var(--muted-foreground);
+}
+.portalClientTile:hover .portalClientTileLhs > svg {
+  color: var(--foreground);
+}
+.portalClientTileName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.badge.portalRecBadge {
+  flex: none;
+  padding: 0 5px;
+  font-size: 10px;
+}
+.portalClientArrow {
+  flex: none;
+  color: var(--text-3);
+}
+.portalSubAddon {
+  grid-column: 1 / -1;
+  padding: 12px 18px;
+  border-top: 1px solid var(--border);
+}
+.portalFmtDrawer {
+  grid-column: 1 / -1;
+  padding: 12px 18px;
+  border-top: 1px solid var(--border);
+  background: var(--card);
+  border-radius: 0 0 10px 10px;
+}
+.portalFmtGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 6px;
+}
+.portalFmtTile {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-2);
+  min-width: 0;
+}
+.portalFmtInfo {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.portalFmtInfo strong {
+  font-size: 12.5px;
+  font-weight: 550;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.portalFmtActions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+/* ===== Shared / Admin UserShareModal Styles ===== */
 .portalSubscriptionDetail,
 .portalClientSection,
 .portalLinkFields {
@@ -27,7 +358,7 @@
   border: 1px solid var(--border);
   border-radius: 7px;
   background: var(--muted);
-  font-size: 13px;
+  font-size: 12.5px;
 }
 .portalLinkFieldRow {
   display: grid;
@@ -61,7 +392,6 @@
   overflow-wrap: anywhere;
   word-break: break-all;
 }
-/* Size the read-only field to its wrapped URL, including a bound relay name. */
 .portalLinkField::after {
   content: attr(data-url);
   visibility: hidden;
@@ -104,15 +434,17 @@
 }
 .portalQRMode {
   display: inline-flex;
+  width: 100%;
   max-width: 100%;
   min-width: 0;
-  margin: 0 0 8px;
+  margin: 0;
   padding: 2px;
-  background: var(--background);
+  background: var(--surface-2);
   border: 1px solid var(--border);
   border-radius: 7px;
 }
 .portalQRMode .btn {
+  flex: 1;
   min-width: 0;
   min-height: 26px;
   padding: 3px 8px;
@@ -123,8 +455,9 @@
   font-size: 11.5px;
 }
 .portalQRMode .btn[aria-pressed="true"] {
-  background: var(--surface-2);
+  background: var(--card);
   color: var(--foreground);
+  box-shadow: 0 0 0 1px var(--border);
   font-weight: 600;
 }
 .portalQRMode :disabled,
@@ -154,21 +487,11 @@
   flex-wrap: wrap;
   gap: 8px;
 }
-.portalClientTitle {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 7px;
-}
 .badge.portalDeviceBadge {
   gap: 4px;
+  font-size: 10.5px;
+  padding: 1px 6px;
   font-weight: 500;
-}
-.portalClientLinks .btn.portalRecommendedClient {
-  border-color: var(--border-strong);
-  background: var(--surface-2);
-  color: var(--foreground);
-  font-weight: 600;
 }
 .portalClientLinks {
   display: grid;
@@ -280,8 +603,40 @@
   padding: 3px 8px;
   font-size: 11.5px;
 }
+
+@media (max-width: 920px) {
+  .card.portalSubSplit {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .portalSubRight {
+    border-left: 0;
+    border-top: 1px solid var(--border);
+    border-radius: 0 0 10px 10px;
+  }
+  .portalMidGrid.withRail .portalClientGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 @media (max-width: 620px) {
   .portalManualGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 560px) {
+  .portalUrlToolbar {
+    flex-wrap: wrap;
+  }
+  .portalUrlBox {
+    flex-basis: 100%;
+  }
+  .portalUrlBtns {
+    width: 100%;
+  }
+  .portalCopyBtn {
+    flex: 1;
+  }
+  .portalClientGrid,
+  .portalMidGrid.withRail .portalClientGrid {
     grid-template-columns: minmax(0, 1fr);
   }
 }

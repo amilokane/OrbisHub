@@ -27,7 +27,7 @@ import {
 } from "../api";
 import { NodeForm } from "../components/NodeForm";
 import { ConfirmDialog, ErrorState } from "../components/common";
-import { Card, Dialog, Skeleton } from "../components/ui";
+import { Card, Skeleton } from "../components/ui";
 import { kernelIssues, kernelTotals } from "../features/dashboard/health";
 import { Deployment } from "../features/hosts/Deployment";
 import type { HostAction } from "../features/hosts/HostActions";
@@ -370,9 +370,7 @@ function Detail({ id }: { id: number }) {
             />
           )}
           {modal === "edit" && (
-            <Dialog title={t("edit")} onClose={close}>
-              <NodeForm node={n} done={saved} onCancel={close} />
-            </Dialog>
+            <NodeForm node={n} done={saved} onCancel={close} />
           )}
           {modal === "targets" && settings.data && (
             <LatencyTargetsModal

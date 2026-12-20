@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/orbishub/orbishub/internal/db"
 	"github.com/orbishub/orbishub/internal/model"
 	"github.com/orbishub/orbishub/internal/sub"
 )
@@ -409,6 +410,103 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request, token stri
 	h.Set("Profile-Update-Interval", "24")
 	h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": unsafeFilename.ReplaceAllString(u.Username, "_") + suffix}))
 	w.Write(b)
+}
+
+// previewSubscription uses the same entitlement, availability and template path as a pull.
+func (s *Server) previewSubscription(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		db.UserPatch
+		Format            string     `json:"format"`
+		ExpectedUpdatedAt *time.Time `json:"expected_updated_at"`
+	}
+	if !body(w, r, &req) {
+		return
+	}
+	s.gate.Lock()
+	defer s.gate.Unlock()
+	if !s.requestEpochCurrent(w, r) {
+		return
+	}
+	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	u, err := s.store.GetUser(id)
+	if err != nil {
+		result(w, nil, err)
+		return
+	}
+	if req.ExpectedUpdatedAt != nil && !u.UpdatedAt.Equal(*req.ExpectedUpdatedAt) {
+		fail(w, 409, "account changed, reload and preview again")
+		return
+	}
+	now := time.Now()
+	settings, err := s.cachedSettings()
+	if err != nil {
+		result(w, nil, err)
+		return
+	}
+	names := func(user model.User) ([]string, error) {
+		eps, err := s.endpoints(user, now)
+		if err != nil {
+			return nil, err
+		}
+		tpl, err := s.resolveSubscriptionTemplate(req.Format, user, "")
+		if err != nil {
+			return nil, err
+		}
+		if _, _, err = renderSubscriptionTemplate(req.Format, eps, tpl, sub.RenderOptions{AutoRegionGroups: settings.SubAutoRegionGroups}); err != nil {
+			return nil, err
+		}
+		if tpl.RulesJSON != "" {
+			rules, err := sub.ParseVisualRules(tpl.RulesJSON)
+			if err != nil {
+				return nil, err
+			}
+			eps = sub.OrderEndpoints(eps, rules)
+		}
+		return sub.ClientNames(req.Format, eps), nil
+	}
+	before, err := names(u)
+	if err != nil {
+		fail(w, 400, "unable to render current subscription")
+		return
+	}
+	req.Apply(&u)
+	if !validAccessPolicy(u.Policy) || u.TrafficLimit < 0 || u.ExpireAt < 0 {
+		fail(w, 400, "invalid policy or quota")
+		return
+	}
+	if req.ClearGroup {
+		u.PersonalAccessDisabled = false
+		u.Memberships = nil
+	} else if len(u.Memberships) == 1 {
+		m := &u.Memberships[0]
+		if m.QuotaSource == model.QuotaSourceLegacyUser || u.PersonalAccessDisabled {
+			if req.Policy != nil {
+				m.Policy = *req.Policy
+			}
+			if req.TrafficLimit != nil {
+				m.TrafficLimit = *req.TrafficLimit
+				m.QuotaUnlimited = m.TrafficLimit == 0
+			}
+			if req.ExpireAt != nil {
+				m.ExpireAt = *req.ExpireAt
+				m.GraceUntil = 0
+				g, err := s.store.GetPolicyGroup(m.GroupID)
+				if err != nil {
+					result(w, nil, err)
+					return
+				}
+				if m.ExpireAt > 0 {
+					m.GraceUntil = m.ExpireAt + int64(g.GraceDays)*86400
+				}
+			}
+		}
+	}
+	after, err := names(u)
+	if err != nil {
+		fail(w, 400, "unable to render subscription draft")
+		return
+	}
+	reply(w, 200, map[string][]string{"before": before, "after": after})
 }
 
 func renderSubscriptionTemplate(f string, eps []sub.Endpoint, t model.SubTemplate, opts sub.RenderOptions) ([]byte, int, error) {

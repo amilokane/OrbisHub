@@ -28,7 +28,7 @@ var schema string
 //go:embed schema_v5.sql
 var schemaV5 string
 
-const SchemaVersion = 18
+const SchemaVersion = 19
 
 type Store struct {
 	DB          *sql.DB
@@ -285,6 +285,33 @@ func (s *Store) migrate() error {
 			return e
 		}
 		if e = normalizeFixedQuotas(tx); e != nil {
+			return e
+		}
+	}
+	if v < 19 {
+		for _, table := range []string{"external_nodes", "external_subscriptions"} {
+			if e = ensureTableColumn(tx, table, "scope", "TEXT NOT NULL DEFAULT ''"); e != nil {
+				return e
+			}
+			if e = ensureTableColumn(tx, table, "owner_id", "INTEGER NOT NULL DEFAULT 0"); e != nil {
+				return e
+			}
+		}
+		for _, column := range []struct{ table, name, definition string }{
+			{"external_nodes", "alias", "TEXT NOT NULL DEFAULT ''"},
+			{"external_nodes", "favorite", "INTEGER NOT NULL DEFAULT 0"},
+			{"external_nodes", "hidden", "INTEGER NOT NULL DEFAULT 0"},
+			{"external_subscriptions", "failures", "INTEGER NOT NULL DEFAULT 0"},
+		} {
+			if e = ensureTableColumn(tx, column.table, column.name, column.definition); e != nil {
+				return e
+			}
+		}
+		if _, e = tx.Exec(`CREATE TABLE IF NOT EXISTS external_snapshots(
+ id INTEGER PRIMARY KEY,subscription_id INTEGER NOT NULL REFERENCES external_subscriptions(id) ON DELETE CASCADE,
+ created_at DATETIME NOT NULL,snapshot_json TEXT NOT NULL);
+ CREATE INDEX IF NOT EXISTS external_snapshot_source ON external_snapshots(subscription_id,id);
+ INSERT INTO schema_migrations VALUES(19)`); e != nil {
 			return e
 		}
 	}

@@ -140,6 +140,8 @@ func eventFlagEnabled(e model.TelegramEvents, event string) bool {
 	switch event {
 	case "host_offline", "host_online":
 		return e.HostOffline
+	case "subscription_alert":
+		return e.QuotaAlert || e.ExpiryAlert
 	case "quota_alert":
 		return e.QuotaAlert
 	case "latency_alert":
@@ -479,6 +481,32 @@ func (s *Server) checkScheduledAlerts(now time.Time, nodes []model.Node) error {
 	adminAlertsOn := anyAlertChannelEnabled(settings) && (cfg.Events.QuotaAlert || cfg.Events.ExpiryAlert)
 	if !adminAlertsOn && !riderNotifyOn {
 		return nil
+	}
+	if adminAlertsOn {
+		sources, err := s.store.ListExternalSubscriptions()
+		if err != nil {
+			return err
+		}
+		for _, source := range sources {
+			if source.Scope == "paused" {
+				continue
+			}
+			kind, warning := "", ""
+			if cfg.Events.QuotaAlert && source.TotalBytes > 0 && float64(source.UploadBytes)+float64(source.DownloadBytes) >= float64(source.TotalBytes)*0.9 {
+				kind, warning = "quota", "剩余流量不足 10%"
+			}
+			if cfg.Events.ExpiryAlert && source.ExpireAt > now.Unix() && source.ExpireAt <= now.Add(7*24*time.Hour).Unix() {
+				kind, warning = "week", "将在 7 天内到期"
+				if source.ExpireAt <= now.Add(24*time.Hour).Unix() {
+					kind, warning = "day", "将在 24 小时内到期"
+				}
+			}
+			if kind != "" {
+				s.notifyRendered("subscription_alert", fmt.Sprintf("airport:%d:%s:%d", source.ID, kind, source.ExpireAt), func(st model.SystemSettings, ts time.Time) notify.Message {
+					return notify.BuildGeneric("subscription_alert", "机场订阅提醒", fmt.Sprintf("订阅源 #%d · %s", source.ID, warning), st.HubPublicURL, ts)
+				}, 7*24*time.Hour)
+			}
+		}
 	}
 	quota := func(kind string, resourceID int64, name string, used, limit int64) {
 		if limit <= 0 {

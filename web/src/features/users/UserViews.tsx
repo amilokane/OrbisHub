@@ -263,6 +263,10 @@ function ExternalPrivilegeBadge({
     );
   }
   const ids = policy.external_sub_ids ?? [];
+  const lines =
+    (policy.external_node_ids?.length ?? 0) +
+    (policy.shared_external_ids?.length ?? 0) +
+    (policy.shared_relay_ids?.length ?? 0);
   const names = ids.map((id) => subNames.get(id) ?? `#${id}`).join(", ");
   return (
     <Badge
@@ -270,7 +274,9 @@ function ExternalPrivilegeBadge({
       title={`${t("externalNodes.subsTitle")} · ${names}`}
     >
       <Lock size={11} aria-hidden="true" />
-      {t("usersUI.display.externalSubs", { count: ids.length })}
+      {lines
+        ? t("usersUI.form.exactLines", { n: lines })
+        : t("usersUI.display.externalSubs", { count: ids.length })}
     </Badge>
   );
 }
@@ -327,7 +333,17 @@ function Policy({
           .map((id) => subNames.get(id) ?? `#${id}`)
           .join(", ")}`
     : "";
-  const fullDetails = [details, extDetail].filter(Boolean).join("\n");
+  const exact =
+    (policy.external_node_ids?.length ?? 0) +
+    (policy.shared_external_ids?.length ?? 0) +
+    (policy.shared_relay_ids?.length ?? 0);
+  const fullDetails = [
+    details,
+    extDetail,
+    exact ? t("usersUI.form.exactLines", { n: exact }) : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
   if (
     !groups.length ||
     (policy.mode === "filtered" &&

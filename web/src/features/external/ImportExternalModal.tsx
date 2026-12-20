@@ -2,205 +2,254 @@ import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { type ExternalNode, api, client } from "../../api";
-import {
-  Button,
-  Dialog,
-  Input,
-  Label,
-  Select,
-  Tabs,
-} from "../../components/ui";
-import { splitTags } from "./model";
+import { api } from "../../api";
+import { Button, Dialog, Input, Label, Select } from "../../components/ui";
+import { ExternalAccessFields, initialAccess } from "./ExternalAccessFields";
+import { ExternalNodeForm } from "./ExternalNodeFormModal";
+import { guessNameFromUrl, intervalPresets } from "./ExternalSubscriptionModal";
+import { invalidateExternalNodes, splitTags } from "./model";
 
-interface ImportResult {
-  imported: ExternalNode[];
-  errors: string[];
+interface Preview {
+  preview_token: string;
+  names: string[];
+  duplicates: number;
+  errors: string[] | null;
+  filtered_info: number;
 }
-
-const importModes = ["url", "text"] as const;
 
 export function ImportExternalModal({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
-  const [mode, setMode] = useState<(typeof importModes)[number]>("url");
-  const [url, setUrl] = useState("");
-  const [userAgent, setUserAgent] = useState("");
-  const [content, setContent] = useState("");
-  const [tags, setTags] = useState("");
-  const [filterInfo, setFilterInfo] = useState(true);
-  const [forceInsecure, setForceInsecure] = useState(false);
-  const [result, setResult] = useState<ImportResult | null>(null);
-  const load = useMutation({
-    mutationFn: () =>
-      api<ImportResult>(
-        "external-nodes/import",
-        "POST",
-        mode === "url"
-          ? {
-              url: url.trim(),
-              user_agent: userAgent || undefined,
-              tags: splitTags(tags),
-              filter_info: filterInfo,
-              force_insecure: forceInsecure,
-            }
-          : {
-              content,
-              tags: splitTags(tags),
-              filter_info: filterInfo,
-              force_insecure: forceInsecure,
-            },
-      ),
-    onSuccess: async (response) => {
-      await client.invalidateQueries({ queryKey: ["external-nodes"] });
-      if (response.errors.length) setResult(response);
-      else {
-        toast.success(
-          t("externalNodes.imported", { n: response.imported.length }),
-        );
-        onClose();
-      }
-    },
-  });
-  const canSubmit =
-    !load.isPending &&
-    (mode === "url" ? url.trim().length > 0 : content.trim().length > 0);
+  const [manual, setManual] = useState(false);
   return (
-    <Dialog title={t("externalNodes.import")} onClose={onClose}>
-      {result ? (
-        <div className="stack">
-          <output>
-            {t("externalNodes.imported", { n: result.imported.length })}
-          </output>
-          <div className="externalImportErrors" role="alert">
-            <p>
-              {t("externalNodes.importErrors", { n: result.errors.length })}
-            </p>
-            <ul>
-              {result.errors.map((err) => {
-                const line = /^line (\d+): (.*)$/.exec(err);
-                return (
-                  <li key={err}>
-                    {line
-                      ? t("externalNodes.lineError", {
-                          line: line[1],
-                          reason: line[2],
-                        })
-                      : err}
-                  </li>
-                );
-              })}
-            </ul>
-          </div>
-          <div className="externalFooter">
-            <Button
-              onClick={() => {
-                setResult(null);
-                setUrl("");
-                setContent("");
-                load.reset();
-              }}
-            >
-              {t("externalNodes.importMore")}
-            </Button>
-            <Button className="primary" onClick={onClose}>
-              {t("close")}
-            </Button>
-          </div>
-        </div>
-      ) : (
-        <form
-          className="externalForm"
-          onSubmit={(e) => {
-            e.preventDefault();
-            load.mutate();
-          }}
+    <Dialog title={t("externalNodes.addTitle")} onClose={onClose}>
+      <fieldset className="segmented" aria-label={t("externalNodes.inputMode")}>
+        <button
+          type="button"
+          aria-pressed={!manual}
+          onClick={() => setManual(false)}
         >
-          <Tabs
-            items={importModes}
-            value={mode}
-            set={(next) => {
-              setMode(next);
-              load.reset();
-            }}
-            label={(m) => t(`externalNodes.importModes.${m}`)}
-          />
-          {mode === "url" ? (
-            <>
-              <Label>
-                {t("externalNodes.subscriptionUrl")}
-                <Input
-                  type="url"
-                  required
-                  className="font-mono"
-                  spellCheck={false}
-                  autoCapitalize="none"
-                  placeholder={t("externalNodes.subscriptionUrlPlaceholder")}
-                  value={url}
-                  onChange={(e) => setUrl(e.target.value)}
-                />
-              </Label>
-              <Label>
-                {t("externalNodes.subscriptionUA")}
-                <Select
-                  value={userAgent}
-                  onChange={(e) => setUserAgent(e.target.value)}
-                >
-                  <option value="">{t("externalNodes.uaAuto")}</option>
-                  <option value="clash-verge/v2.0.0">Clash / Mihomo</option>
-                  <option value="v2rayN/6.60">v2rayN (Base64 / URI)</option>
-                </Select>
-              </Label>
-            </>
-          ) : (
-            <Label>
-              {t("externalNodes.importContent")}
-              <textarea
-                className="externalCode"
-                rows={9}
-                required
-                spellCheck={false}
-                autoCapitalize="none"
-                placeholder={t("externalNodes.importHint")}
-                value={content}
-                onChange={(e) => setContent(e.target.value)}
-              />
-            </Label>
-          )}
+          {t("externalNodes.pasteConfig")}
+        </button>
+        <button
+          type="button"
+          aria-pressed={manual}
+          onClick={() => setManual(true)}
+        >
+          {t("externalNodes.manual")}
+        </button>
+      </fieldset>
+      <div hidden={manual}>
+        <PasteForm onClose={onClose} />
+      </div>
+      <div hidden={!manual}>
+        <ExternalNodeForm onClose={onClose} />
+      </div>
+    </Dialog>
+  );
+}
+
+function revealPreview(element: HTMLElement | null) {
+  element?.scrollIntoView({ block: "nearest" });
+}
+
+function PasteForm({ onClose }: { onClose: () => void }) {
+  const { t } = useTranslation();
+  const [content, setContent] = useState("");
+  const [name, setName] = useState<string>();
+  const [saveSource, setSaveSource] = useState(true);
+  const [interval, setInterval] = useState(360);
+  const [access, setAccess] = useState(initialAccess());
+  const [tags, setTags] = useState("");
+  const [ua, setUa] = useState("");
+  const [filter, setFilter] = useState(true);
+  const [insecure, setInsecure] = useState(false);
+  const isURL = /^https?:\/\/\S+$/i.test(content.trim());
+  const persist = isURL && saveSource;
+  const sourceName = name ?? guessNameFromUrl(content);
+  const payload = {
+    preview: true,
+    content: content.trim(),
+    save_source: persist,
+    name: persist ? sourceName.trim() : "",
+    sync_interval_minutes: interval,
+    ...access,
+    tags: splitTags(tags),
+    user_agent: isURL ? ua : "",
+    filter_info: filter,
+    force_insecure: insecure,
+  };
+  const load = useMutation({
+    mutationFn: (body: typeof payload) =>
+      api<Preview>("external-nodes/import", "POST", body),
+  });
+  const save = useMutation({
+    mutationFn: (preview_token: string) =>
+      api<{ count: number }>("external-nodes/import", "POST", {
+        preview_token,
+      }),
+    onSuccess: async (res) => {
+      await invalidateExternalNodes();
+      toast.success(t("externalNodes.imported", { n: res.count }));
+      onClose();
+    },
+    onError: () => load.reset(),
+  });
+  const preview =
+    load.data && JSON.stringify(load.variables) === JSON.stringify(payload)
+      ? load.data
+      : null;
+  const busy = load.isPending || save.isPending;
+  return (
+    <form
+      className="externalForm"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (busy) return;
+        if (preview?.preview_token) save.mutate(preview.preview_token);
+        else {
+          save.reset();
+          load.mutate(payload);
+        }
+      }}
+    >
+      <Label>
+        {t("externalNodes.importContent")}
+        <textarea
+          className="externalCode"
+          rows={isURL ? 2 : 5}
+          placeholder={t("externalNodes.importHint")}
+          autoCapitalize="none"
+          spellCheck={false}
+          required
+          value={content}
+          onChange={(e) => setContent(e.target.value)}
+        />
+      </Label>
+      {isURL && (
+        <fieldset
+          className="segmented"
+          aria-label={t("externalNodes.importModes.url")}
+        >
+          <button
+            type="button"
+            aria-pressed={saveSource}
+            onClick={() => setSaveSource(true)}
+          >
+            {t("externalNodes.persist")}
+          </button>
+          <button
+            type="button"
+            aria-pressed={!saveSource}
+            onClick={() => setSaveSource(false)}
+          >
+            {t("externalNodes.once")}
+          </button>
+        </fieldset>
+      )}
+      {persist && (
+        <div className="formGrid">
+          <Label>
+            {t("externalNodes.subName")}
+            <Input
+              required
+              value={sourceName}
+              onChange={(e) => setName(e.target.value)}
+            />
+          </Label>
+          <Label>
+            {t("externalNodes.syncInterval")}
+            <Select
+              value={interval}
+              onChange={(e) => setInterval(Number(e.target.value))}
+            >
+              {intervalPresets.map((n) => (
+                <option key={n} value={n}>
+                  {n
+                    ? t("externalNodes.intervalHours", { h: n / 60 })
+                    : t("externalNodes.intervalManual")}
+                </option>
+              ))}
+            </Select>
+          </Label>
+        </div>
+      )}
+      <ExternalAccessFields value={access} set={setAccess} />
+      <details className="externalOptions">
+        <summary>{t("externalNodes.advanced")}</summary>
+        <div className="stack">
           <Label>
             {t("tags")}
             <Input value={tags} onChange={(e) => setTags(e.target.value)} />
           </Label>
-          <label
-            className="row"
-            style={{ gap: "0.5rem", alignItems: "center", cursor: "pointer" }}
-          >
+          {isURL && (
+            <Label>
+              {t("externalNodes.subscriptionUA")}
+              <Select value={ua} onChange={(e) => setUa(e.target.value)}>
+                <option value="">{t("externalNodes.uaAuto")}</option>
+                <option value="clash-verge/v2.0.0">Clash / Mihomo</option>
+                <option value="v2rayN/6.60">v2rayN</option>
+              </Select>
+            </Label>
+          )}
+          <label className="externalSelectToggle">
             <input
               type="checkbox"
-              checked={filterInfo}
-              onChange={(e) => setFilterInfo(e.target.checked)}
+              className="externalCheckbox"
+              checked={filter}
+              onChange={(e) => setFilter(e.target.checked)}
             />
-            <span>{t("externalNodes.filterInfo")}</span>
+            {t("externalNodes.filterInfo")}
           </label>
-          <label
-            className="row"
-            style={{ gap: "0.5rem", alignItems: "center", cursor: "pointer" }}
-          >
+          <label className="externalSelectToggle">
             <input
               type="checkbox"
-              checked={forceInsecure}
-              onChange={(e) => setForceInsecure(e.target.checked)}
+              className="externalCheckbox"
+              checked={insecure}
+              onChange={(e) => setInsecure(e.target.checked)}
             />
-            <span>{t("externalNodes.forceInsecure")}</span>
+            {t("externalNodes.forceInsecure")}
           </label>
-          {load.error && <p role="alert">{load.error.message}</p>}
-          <div className="externalFooter">
-            <Button onClick={onClose}>{t("cancel")}</Button>
-            <Button className="primary" type="submit" disabled={!canSubmit}>
-              {load.isPending ? t("loading") : t("externalNodes.submitImport")}
-            </Button>
-          </div>
-        </form>
+        </div>
+      </details>
+      {preview && (
+        <details className="externalImportErrors" ref={revealPreview}>
+          <summary>
+            {t("externalNodes.summary", {
+              n: preview.names.length,
+              filtered: preview.filtered_info,
+              duplicates: preview.duplicates,
+              failed: preview.errors?.length ?? 0,
+            })}
+          </summary>
+          <ul>
+            {[...preview.names, ...(preview.errors ?? [])].map((line, i) => (
+              <li key={String(i) + line}>{line}</li>
+            ))}
+          </ul>
+        </details>
       )}
-    </Dialog>
+      {(load.error || save.error) && (
+        <p role="alert">{(load.error || save.error)?.message}</p>
+      )}
+      <div className="externalFooter">
+        <Button onClick={onClose}>{t("cancel")}</Button>
+        <Button
+          className="primary"
+          type="submit"
+          disabled={
+            busy ||
+            !content.trim() ||
+            (persist && !sourceName.trim()) ||
+            preview?.names.length === 0
+          }
+        >
+          {busy
+            ? t("loading")
+            : preview
+              ? t("externalNodes.confirmImport", { n: preview.names.length })
+              : t("externalNodes.preview")}
+        </Button>
+      </div>
+    </form>
   );
 }

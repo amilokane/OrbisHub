@@ -36,6 +36,7 @@ import {
 import { Expiry } from "./UserViews";
 import { invalidateUserData } from "./userOperations";
 
+import { PolicyFields, policyDraft } from "./PolicyFields";
 function toLocalDate(seconds: number): string {
   if (!seconds) return "";
   const d = new Date(seconds * 1000);
@@ -158,7 +159,7 @@ function PreviewSummary({ preview }: { preview: MembershipChangePreview }) {
   );
 }
 
-function EditMembershipModal({
+export function EditMembershipModal({
   membership,
   onClose,
   onSaved,
@@ -168,6 +169,8 @@ function EditMembershipModal({
   onSaved: () => void;
 }) {
   const { t } = useTranslation();
+  const [policy, setPolicy] = useState(() => policyDraft(membership.policy));
+  const [original] = useState(membership);
   const [statusVal, setStatusVal] = useState(membership.status);
   const [holdSeat, setHoldSeat] = useState(membership.hold_seat);
   const [expiry, setExpiry] = useState(() => toLocalDate(membership.expire_at));
@@ -185,7 +188,11 @@ function EditMembershipModal({
   const [preview, setPreview] = useState<MembershipChangePreview | null>(null);
 
   const buildPayload = () => ({
-    expected_revision: membership.revision,
+    expected_revision: original.revision,
+    policy:
+      JSON.stringify(policy) !== JSON.stringify(policyDraft(membership.policy))
+        ? policy
+        : undefined,
     status: statusVal === membership.status ? undefined : statusVal,
     hold_seat: holdSeat === membership.hold_seat ? undefined : holdSeat,
     expire_at:
@@ -239,7 +246,12 @@ function EditMembershipModal({
       variant="modal"
       size="md"
       title={t("policyGroups.editMemberTitle", {
-        name: membership.username || `#${membership.user_id}`,
+        name: [
+          membership.username || `#${membership.user_id}`,
+          membership.group_name,
+        ]
+          .filter(Boolean)
+          .join(" · "),
       })}
       onClose={onClose}
       footer={
@@ -255,7 +267,9 @@ function EditMembershipModal({
           </Button>
           <Button
             className="primary"
-            disabled={save.isPending}
+            disabled={
+              save.isPending || original.revision !== membership.revision
+            }
             onClick={() => save.mutate()}
           >
             {t("save")}
@@ -263,7 +277,10 @@ function EditMembershipModal({
         </>
       }
     >
-      <div className="stack">
+      <div className="stack" onChange={() => setPreview(null)}>
+        {original.revision !== membership.revision && (
+          <p role="alert">{t("usersUI.form.memberConflict")}</p>
+        )}
         <div className="formGrid">
           <Label>
             {t("policyGroups.memberStatus")}
@@ -382,6 +399,18 @@ function EditMembershipModal({
           <Input value={note} onChange={(e) => setNote(e.target.value)} />
         </Label>
 
+        <details className="userPolicyExclusions">
+          <summary>{t("usersUI.form.tabs.policyGuard")}</summary>
+          <section className="userFormSection">
+            <PolicyFields
+              policy={policy}
+              set={(p) => {
+                setPolicy(p);
+                setPreview(null);
+              }}
+            />
+          </section>
+        </details>
         {preview && <PreviewSummary preview={preview} />}
       </div>
     </Dialog>

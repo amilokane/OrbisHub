@@ -68,24 +68,13 @@ func (s *Store) bookTraffic(node int64, stream string, sequence int64, entries [
 	}
 	// Preload valid inbounds for this node once per batch.
 	inboundsByID := make(map[int64]model.Inbound)
-	if rows, err := tx.Query(`SELECT `+inCols+` FROM inbounds WHERE node_id=?`, node); err != nil {
+	inbounds, err := queryInbounds(tx, "WHERE node_id=?", node)
+	if err != nil {
 		return cross, err
-	} else {
-		for rows.Next() {
-			in, err := scanInbound(rows)
-			if err != nil {
-				rows.Close()
-				return cross, err
-			}
-			inboundsByID[in.ID] = in
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return cross, err
-		}
-		rows.Close()
 	}
-
+	for _, in := range inbounds {
+		inboundsByID[in.ID] = in
+	}
 	type membershipTrafficState struct {
 		m         *model.GroupMembership
 		deltaUp   int64

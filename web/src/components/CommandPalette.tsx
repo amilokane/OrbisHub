@@ -109,7 +109,8 @@ export function CommandPalette({
         group: "pages",
         title: t("nodes"),
         subtitle: t("nodeTabs.managed"),
-        keywords: "inbounds nodes protocols singbox xray 节点 入站 编排",
+        keywords:
+          "inbounds nodes protocols singbox xray 节点 入站 编排 节点编排",
         to: "/inbounds?tab=managed",
         icon: <Network size={15} />,
       },

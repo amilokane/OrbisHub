@@ -156,6 +156,12 @@ type NodeRouting struct {
 }
 
 type ExternalNode struct {
+	Alias            string    `json:"alias,omitempty"`
+	Favorite         bool      `json:"favorite,omitempty"`
+	Hidden           bool      `json:"hidden,omitempty"`
+	Region           string    `json:"region,omitempty"`
+	Scope            string    `json:"scope"`
+	OwnerID          int64     `json:"owner_id"`
 	ID               int64     `json:"id"`
 	SubscriptionID   *int64    `json:"subscription_id,omitempty"`
 	SubscriptionName string    `json:"-"`
@@ -174,6 +180,10 @@ type ExternalNode struct {
 }
 
 type ExternalSubscription struct {
+	ReviewPending       bool      `json:"review_pending,omitempty"`
+	Failures            int       `json:"failures,omitempty"`
+	Scope               string    `json:"scope"`
+	OwnerID             int64     `json:"owner_id"`
 	ID                  int64     `json:"id"`
 	Name                string    `json:"name"`
 	URL                 string    `json:"url"`
@@ -277,6 +287,13 @@ type SyncResult struct {
 }
 
 type Node struct {
+	Provider               string                    `json:"provider,omitempty"`
+	Country                string                    `json:"country,omitempty"`
+	City                   string                    `json:"city,omitempty"`
+	Datacenter             string                    `json:"datacenter,omitempty"`
+	Plan                   string                    `json:"plan,omitempty"`
+	UploadMbps             float64                   `json:"upload_mbps,omitempty"`
+	DownloadMbps           float64                   `json:"download_mbps,omitempty"`
 	SupportsLinkTest       bool                      `json:"supports_link_test,omitempty"`
 	TCPAlgorithm           string                    `json:"tcp_algorithm,omitempty"`
 	TCPSampledAt           int64                     `json:"tcp_sampled_at,omitempty"`
@@ -341,21 +358,24 @@ type NodeKernel struct {
 	LastError  string `json:"last_error"`
 }
 type Inbound struct {
-	ID         int64     `json:"id"`
-	NodeID     int64     `json:"node_id"`
-	KernelType string    `json:"kernel_type"`
-	Name       string    `json:"name"`
-	Protocol   string    `json:"protocol"`
-	Listen     string    `json:"listen"`
-	Port       int       `json:"port"`
-	ShareHost  string    `json:"share_host"`
-	SharePort  int       `json:"share_port"`
-	CertID     *int64    `json:"cert_id"`
-	ConfigJSON string    `json:"config_json"`
-	Enabled    bool      `json:"enabled"`
-	SortOrder  int       `json:"sort_order"`
-	CreatedAt  time.Time `json:"created_at"`
-	UpdatedAt  time.Time `json:"updated_at"`
+	RestrictedRelayID     int64     `json:"restricted_relay_id,omitempty"`
+	RestrictedSourceID    int64     `json:"-"`
+	RestrictedUnavailable bool      `json:"restricted_unavailable,omitempty"`
+	ID                    int64     `json:"id"`
+	NodeID                int64     `json:"node_id"`
+	KernelType            string    `json:"kernel_type"`
+	Name                  string    `json:"name"`
+	Protocol              string    `json:"protocol"`
+	Listen                string    `json:"listen"`
+	Port                  int       `json:"port"`
+	ShareHost             string    `json:"share_host"`
+	SharePort             int       `json:"share_port"`
+	CertID                *int64    `json:"cert_id"`
+	ConfigJSON            string    `json:"config_json"`
+	Enabled               bool      `json:"enabled"`
+	SortOrder             int       `json:"sort_order"`
+	CreatedAt             time.Time `json:"created_at"`
+	UpdatedAt             time.Time `json:"updated_at"`
 }
 type Certificate struct {
 	ID            int64     `json:"id"`
@@ -435,16 +455,19 @@ type AccessPolicy struct {
 	RequireInboundID bool `json:"require_inbound_id,omitempty"`
 	// ExternalMode controls external / airport node visibility independently of
 	// managed nodes: "" / "none" (default private isolation), "all", "subscriptions", or "nodes".
-	ExternalMode    string           `json:"external_mode,omitempty"`
-	ExternalSubIDs  []int64          `json:"external_sub_ids,omitempty"`
-	ExternalNodeIDs []int64          `json:"external_node_ids,omitempty"`
-	RelayIDs        []int64          `json:"relay_ids,omitempty"`
-	DenyRelays      []int64          `json:"deny_relays,omitempty"`
-	RequireRelayID  bool             `json:"require_relay_id,omitempty"`
-	MaxOnlineIPs    int              `json:"max_online_ips,omitempty"`
-	IPBurstAction   string           `json:"ip_burst_action,omitempty"` // "" | "alert_only" | "temp_suspend"
-	IPBurstMinutes  int              `json:"ip_burst_minutes,omitempty"`
-	TemplateIDs     map[string]int64 `json:"template_ids,omitempty"`
+	ExternalMode      string           `json:"external_mode,omitempty"`
+	ExternalSubIDs    []int64          `json:"external_sub_ids,omitempty"`
+	SharedRelayIDs    []int64          `json:"shared_relay_ids,omitempty"`
+	SharedExternalIDs []int64          `json:"shared_external_ids,omitempty"`
+	DenyExternalSubs  []int64          `json:"deny_external_subs,omitempty"`
+	ExternalNodeIDs   []int64          `json:"external_node_ids,omitempty"`
+	RelayIDs          []int64          `json:"relay_ids,omitempty"`
+	DenyRelays        []int64          `json:"deny_relays,omitempty"`
+	RequireRelayID    bool             `json:"require_relay_id,omitempty"`
+	MaxOnlineIPs      int              `json:"max_online_ips,omitempty"`
+	IPBurstAction     string           `json:"ip_burst_action,omitempty"` // "" | "alert_only" | "temp_suspend"
+	IPBurstMinutes    int              `json:"ip_burst_minutes,omitempty"`
+	TemplateIDs       map[string]int64 `json:"template_ids,omitempty"`
 }
 type SubTemplate struct {
 	ID        int64     `json:"id"`
@@ -686,6 +709,9 @@ func PolicyAllowsRelay(p AccessPolicy, r Relay) bool {
 func PolicyAllows(p AccessPolicy, n Node, i Inbound) bool {
 	if slices.Contains(p.DenyNodes, n.ID) || slices.Contains(p.DenyInbounds, i.ID) {
 		return false
+	}
+	if i.RestrictedRelayID != 0 {
+		return !i.RestrictedUnavailable && slices.Contains(p.SharedRelayIDs, i.RestrictedRelayID) && !slices.Contains(p.DenyRelays, i.RestrictedRelayID)
 	}
 	if p.Mode == "" || p.Mode == "all" {
 		return true

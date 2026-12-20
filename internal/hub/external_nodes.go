@@ -10,17 +10,31 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"github.com/orbishub/orbishub/internal/db"
 	"github.com/orbishub/orbishub/internal/kernel/spec"
 	"github.com/orbishub/orbishub/internal/model"
 	"github.com/orbishub/orbishub/internal/notify"
 	"github.com/orbishub/orbishub/internal/sub"
 )
+
+func (s *Server) validateExternalScope(scope string, owner int64) error {
+	if !model.ValidExternalScope(scope) || owner < 0 || (scope == "" && owner != 0) {
+		return errors.New("invalid external node scope or owner")
+	}
+	if owner != 0 {
+		if _, err := s.store.GetUser(owner); err != nil {
+			return errors.New("select an existing subscription account")
+		}
+	}
+	return nil
+}
 
 func editExternalNode(raw json.RawMessage, n model.ExternalNode) (model.ExternalNode, error) {
 	var change struct {
@@ -54,6 +68,7 @@ func editExternalNode(raw json.RawMessage, n model.ExternalNode) (model.External
 			}
 		}
 	}
+	n.Alias = strings.TrimSpace(n.Alias)
 	n.Name = strings.TrimSpace(n.Name)
 	if n.Name == "" {
 		return n, errors.New("external node name is required")
@@ -78,6 +93,9 @@ func (s *Server) lockExternalMutation(w http.ResponseWriter, r *http.Request) bo
 func (s *Server) externalNodes(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		nodes, err := s.store.ListExternalNodes()
+		for i := range nodes {
+			nodes[i].Region = sub.DetectRegion(nodes[i].Name, nodes[i].Tags)
+		}
 		result(w, nodes, err)
 		return
 	}
@@ -104,6 +122,10 @@ func (s *Server) externalNodes(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if r.Method == http.MethodDelete {
+		if hasDedicatedEntry(entries) {
+			fail(w, http.StatusConflict, db.ErrDedicatedExit.Error())
+			return
+		}
 		err := s.store.DeleteExternalNode(id)
 		if err == nil {
 			s.syncEntries(entries)
@@ -111,8 +133,25 @@ func (s *Server) externalNodes(w http.ResponseWriter, r *http.Request) {
 		result(w, ok, err)
 		return
 	}
+	original := n
 	n, err := editExternalNode(raw, n)
 	if err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
+	n.SubscriptionID = original.SubscriptionID
+	if original.ID != 0 && !n.UpdatedAt.Equal(original.UpdatedAt) {
+		fail(w, 409, "external node changed, reload before saving")
+		return
+	}
+	if original.SubscriptionID != nil {
+		n.Scope, n.OwnerID = original.Scope, original.OwnerID
+	}
+	if (original.Scope != n.Scope || original.OwnerID != n.OwnerID) && len(entries) > 0 {
+		fail(w, 409, "remove the active relay references before changing the scope")
+		return
+	}
+	if err := s.validateExternalScope(n.Scope, n.OwnerID); err != nil {
 		fail(w, 400, err.Error())
 		return
 	}
@@ -146,8 +185,121 @@ func (s *Server) externalNodes(w http.ResponseWriter, r *http.Request) {
 	result(w, n, err)
 }
 
+type externalPreview struct {
+	epoch   uint64
+	expires time.Time
+	source  model.ExternalSubscription
+	nodes   []model.ExternalNode
+	meta    db.SubscriptionSyncMeta
+}
+
+func (s *Server) cacheExternalPreview(source model.ExternalSubscription, nodes []model.ExternalNode, meta db.SubscriptionSyncMeta) string {
+	now := time.Now()
+	if s.externalPreviews == nil {
+		s.externalPreviews = make(map[string]*externalPreview)
+	}
+	var oldest string
+	for key, p := range s.externalPreviews {
+		if p.epoch != s.restoreEpoch.Load() || now.After(p.expires) {
+			delete(s.externalPreviews, key)
+			continue
+		}
+		if oldest == "" || p.expires.Before(s.externalPreviews[oldest].expires) {
+			oldest = key
+		}
+	}
+	if len(s.externalPreviews) >= 5 {
+		delete(s.externalPreviews, oldest)
+	}
+	token := uuid.NewString()
+	s.externalPreviews[token] = &externalPreview{epoch: s.restoreEpoch.Load(), expires: now.Add(5 * time.Minute), source: source, nodes: nodes, meta: meta}
+	return token
+}
+
+// Confirmation consumes the short-lived snapshot once, without a second fetch.
+func (s *Server) applyExternalPreview(w http.ResponseWriter, r *http.Request, token string) {
+	if !s.lockExternalMutation(w, r) {
+		return
+	}
+	defer s.gate.Unlock()
+	p := s.externalPreviews[token]
+	if p == nil || time.Now().After(p.expires) || p.epoch != s.restoreEpoch.Load() {
+		fail(w, 409, "preview expired, preview again")
+		return
+	}
+	if err := s.validateExternalScope(p.source.Scope, p.source.OwnerID); err != nil {
+		fail(w, 409, err.Error())
+		return
+	}
+	var err error
+	if p.source.ID != 0 {
+		current, getErr := s.store.GetExternalSubscription(p.source.ID)
+		if getErr != nil || !current.UpdatedAt.Equal(p.source.UpdatedAt) || current.OwnerID != p.source.OwnerID || current.Scope != p.source.Scope {
+			fail(w, 409, "subscription changed, preview again")
+			return
+		}
+		entries, getErr := s.store.DetourEntriesForSubscription(current.ID)
+		if getErr != nil {
+			result(w, nil, getErr)
+			return
+		}
+		meta := p.meta
+		meta.Guard = false
+		meta.Expected, meta.Changes = meta.Changes, nil
+		_, _, err = s.store.ReplaceSubscriptionNodes(current.ID, p.nodes, meta)
+		if errors.Is(err, db.ErrDedicatedExit) {
+			delete(s.externalPreviews, token)
+			fail(w, http.StatusConflict, err.Error())
+			return
+		}
+		if errors.Is(err, db.ErrReviewSubscription) {
+			delete(s.externalPreviews, token)
+			fail(w, 409, "dependencies changed, preview again")
+			return
+		}
+		if err == nil {
+			s.syncEntries(entries)
+		}
+	} else if p.source.URL != "" {
+		if !s.checkNewSource(w, p.source.URL) {
+			return
+		}
+		_, _, err = s.store.ImportSubscription(p.source, p.nodes, p.meta)
+	} else {
+		_, err = s.store.CreateExternalNodes(p.nodes)
+	}
+	if err != nil {
+		result(w, nil, err)
+		return
+	}
+	delete(s.externalPreviews, token)
+	reply(w, 200, map[string]int{"count": len(p.nodes)})
+}
+
+func (s *Server) checkNewSource(w http.ResponseWriter, rawURL string) bool {
+	sources, err := s.store.ListExternalSubscriptions()
+	if err != nil {
+		result(w, nil, err)
+		return false
+	}
+	for _, source := range sources {
+		if source.URL == rawURL {
+			fail(w, 409, "subscription already exists: "+source.Name)
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Server) importExternalNodes(w http.ResponseWriter, r *http.Request) {
 	var input struct {
+		Preview       bool     `json:"preview"`
+		Token         string   `json:"preview_token"`
+		SaveSource    bool     `json:"save_source"`
+		Name          string   `json:"name"`
+		Interval      int      `json:"sync_interval_minutes"`
+		Scope         *string  `json:"scope"`
+		OwnerID       int64    `json:"owner_id"`
 		URL           string   `json:"url"`
 		Content       string   `json:"content"`
 		UserAgent     string   `json:"user_agent"`
@@ -158,6 +310,10 @@ func (s *Server) importExternalNodes(w http.ResponseWriter, r *http.Request) {
 	if !body(w, r, &input) {
 		return
 	}
+	if input.Token != "" {
+		s.applyExternalPreview(w, r, input.Token)
+		return
+	}
 	subURL := strings.TrimSpace(input.URL)
 	content := strings.TrimSpace(input.Content)
 	if subURL == "" && isSingleHTTPURL(content) {
@@ -166,9 +322,10 @@ func (s *Server) importExternalNodes(w http.ResponseWriter, r *http.Request) {
 	}
 	var nodes []model.ExternalNode
 	var errs []string
+	var meta db.SubscriptionSyncMeta
 	if subURL != "" {
 		var err error
-		nodes, errs, _, err = s.fetchAndParseSubscription(r.Context(), subURL, strings.TrimSpace(input.UserAgent))
+		nodes, errs, meta, err = s.fetchAndParseSubscription(r.Context(), subURL, strings.TrimSpace(input.UserAgent))
 		if err != nil {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
@@ -190,12 +347,71 @@ func (s *Server) importExternalNodes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.gate.Unlock()
+	scope := ""
+	if input.Scope != nil {
+		scope = *input.Scope
+	} else if input.Preview {
+		scope = "private"
+	}
+	if err := s.validateExternalScope(scope, input.OwnerID); err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
+	for i := range nodes {
+		nodes[i].Scope, nodes[i].OwnerID = scope, input.OwnerID
+	}
+	if input.Preview {
+		source := model.ExternalSubscription{Scope: scope, OwnerID: input.OwnerID}
+		if input.SaveSource {
+			if subURL == "" || strings.TrimSpace(input.Name) == "" || input.Interval < 0 || input.Interval > maxSubSyncIntervalMinutes {
+				fail(w, 400, "invalid subscription name, URL or interval")
+				return
+			}
+			if !s.checkNewSource(w, subURL) {
+				return
+			}
+			source.Name, source.URL, source.SyncIntervalMinutes = strings.TrimSpace(input.Name), subURL, input.Interval
+			source.Enabled, source.FilterInfo, source.ForceInsecure = true, filterInfo, input.ForceInsecure
+			source.Tags, source.UserAgent = input.Tags, strings.TrimSpace(input.UserAgent)
+		}
+		unique := uniqueExternalNodes(nodes)
+		names := make([]string, 0, len(unique))
+		for _, n := range unique {
+			names = append(names, n.Name+" · "+n.Protocol)
+		}
+		now := time.Now()
+		token := ""
+		if len(unique) > 0 {
+			meta.SyncedAt = now.Unix()
+			token = s.cacheExternalPreview(source, unique, meta)
+		}
+		reply(w, 200, map[string]any{"preview_token": token, "names": names, "duplicates": len(nodes) - len(unique), "errors": errs, "filtered_info": filteredCount})
+		return
+	}
 	imported, err := s.store.CreateExternalNodes(nodes)
 	if err != nil {
 		result(w, nil, err)
 		return
 	}
 	reply(w, http.StatusOK, map[string]any{"imported": imported, "errors": errs, "filtered_info": filteredCount})
+}
+
+func uniqueExternalNodes(nodes []model.ExternalNode) []model.ExternalNode {
+	type key struct {
+		protocol, host, name, config string
+		port                         int
+	}
+	seen := make(map[key]bool, len(nodes))
+	return slices.DeleteFunc(nodes, func(n model.ExternalNode) bool {
+		k := key{n.Protocol, strings.ToLower(n.Host), n.Name, n.ConfigJSON, n.Port}
+		duplicate := seen[k]
+		seen[k] = true
+		return duplicate
+	})
+}
+
+func hasDedicatedEntry(entries []model.Inbound) bool {
+	return slices.ContainsFunc(entries, func(in model.Inbound) bool { return in.RestrictedRelayID != 0 })
 }
 
 func (s *Server) batchDeleteExternalNodes(w http.ResponseWriter, r *http.Request) {
@@ -221,14 +437,21 @@ func (s *Server) batchDeleteExternalNodes(w http.ResponseWriter, r *http.Request
 	)
 	if input.All {
 		entries, err = s.store.DetourEntriesForAllExternals()
-		if err == nil {
-			deleted, err = s.store.DeleteAllExternalNodes()
-		}
 	} else {
 		entries, err = s.store.DetourEntriesForExternals(input.IDs)
-		if err == nil {
-			deleted, err = s.store.DeleteExternalNodes(input.IDs)
-		}
+	}
+	if err != nil {
+		result(w, nil, err)
+		return
+	}
+	if hasDedicatedEntry(entries) {
+		fail(w, http.StatusConflict, db.ErrDedicatedExit.Error())
+		return
+	}
+	if input.All {
+		deleted, err = s.store.DeleteAllExternalNodes()
+	} else {
+		deleted, err = s.store.DeleteExternalNodes(input.IDs)
 	}
 	if err != nil {
 		result(w, nil, err)
@@ -343,14 +566,14 @@ func (s *Server) fetchAndParseSubscription(ctx context.Context, rawURL, userAgen
 func fetchSubscriptionBody(ctx context.Context, client *http.Client, rawURL, ua string) ([]byte, db.SubscriptionSyncMeta, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return nil, db.SubscriptionSyncMeta{}, err
+		return nil, db.SubscriptionSyncMeta{}, errors.New("invalid subscription request")
 	}
 	if ua != "" {
 		req.Header.Set("User-Agent", ua)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, db.SubscriptionSyncMeta{}, err
+		return nil, db.SubscriptionSyncMeta{}, errors.New("upstream connection failed")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -426,4 +649,23 @@ func parseNonNegInt64(raw string) (int64, error) {
 		return math.MaxInt64, nil
 	}
 	return int64(f), nil
+}
+
+func (s *Server) externalVisibility(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IDs    []int64 `json:"ids"`
+		Hidden *bool   `json:"hidden"`
+	}
+	if !body(w, r, &req) {
+		return
+	}
+	if len(req.IDs) == 0 || req.Hidden == nil {
+		fail(w, 400, "select nodes and visibility")
+		return
+	}
+	if !s.lockExternalMutation(w, r) {
+		return
+	}
+	defer s.gate.Unlock()
+	result(w, ok, s.store.SetExternalHidden(req.IDs, *req.Hidden))
 }

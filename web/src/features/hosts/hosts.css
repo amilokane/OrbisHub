@@ -470,6 +470,23 @@
   flex: none;
   justify-content: flex-end;
 }
+:is(.hostActions, .detailHeaderActions) .actionMenu {
+  min-width: min(200px, calc(100vw - 16px));
+  padding: 5px;
+}
+:is(.hostActions, .detailHeaderActions) .actionMenuItem {
+  min-height: 36px;
+  gap: 10px;
+  padding-inline: 11px;
+}
+:is(.hostActions, .detailHeaderActions) .actionMenuItem:not(.danger) > span {
+  color: var(--muted-foreground);
+}
+@media (pointer: coarse), (max-width: 760px) {
+  :is(.hostActions, .detailHeaderActions) .actionMenuItem {
+    min-height: 44px;
+  }
+}
 @media (max-width: 540px) {
   .hostToolbar .managementSearch {
     flex-basis: 100%;

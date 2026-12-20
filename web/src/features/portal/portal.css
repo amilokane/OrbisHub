@@ -6,7 +6,7 @@
 .portalHeader {
   position: sticky;
   top: 0;
-  z-index: 20;
+  z-index: 30;
   background: color-mix(in srgb, var(--background) 88%, transparent);
   backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--border);
@@ -18,17 +18,7 @@
   margin-inline: auto;
 }
 .portalBar,
-.portalTools,
-.portalAccountHead,
-.portalHeadTools,
-.portalIdentity,
-.portalMetricHead,
-.portalUsage,
-.portalTransfers,
-.portalTransfers span,
-.portalExpiry,
-.portalMetricLabel,
-.portalReset {
+.portalTools {
   display: flex;
   align-items: center;
 }
@@ -50,185 +40,66 @@
 .portalContent {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 18px;
-  padding-block: clamp(18px, 3.5vw, 30px) 48px;
-}
-
-/* Balanced 2-Column Main Portal Workspace */
-.portalMainGrid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 264px;
-  gap: 16px;
-  align-items: start;
-}
-.portalPrimaryCol,
-.portalSideRail {
-  display: grid;
-  gap: 16px;
-  min-width: 0;
-}
-.card.portalRailQRCard {
-  display: grid;
-  justify-items: center;
-  gap: 10px;
-  padding: 16px;
-  border-radius: 10px;
-  text-align: center;
-}
-.portalRailQRCard .qr,
-.portalRailQRCard .portalQRPaused {
-  display: block;
-  width: 156px;
-  max-width: 100%;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: white;
-}
-.portalRailQRCard .portalQRPaused {
-  display: grid;
-  place-items: center;
-  aspect-ratio: 1;
-  background: var(--surface-2);
-  color: var(--muted-foreground);
-}
-.portalRailQRCaption {
-  margin: 0;
-  font-size: 11.5px;
-  line-height: 1.45;
-  color: var(--text-3);
-}
-
-/* Compact Rail Telegram Reminder Tile */
-.card.portalRailTgCard {
-  display: grid;
-  gap: 11px;
-  padding: 14px 16px;
-  border-radius: 10px;
-}
-.portalRailTgHead {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.portalRailTgTitle {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 13px;
-  color: var(--foreground);
-}
-.portalRailTgTitle svg {
-  color: var(--muted-foreground);
-  flex: none;
-}
-.portalRailTgBody {
-  display: grid;
-  gap: 10px;
-}
-.portalRailTgDesc {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--muted-foreground);
-}
-.portalRailTgBtn {
-  width: 100%;
-}
-.portalRailTgStatus {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 12px;
-  color: var(--foreground);
-}
-.portalRailTgSwitches {
-  display: grid;
-  gap: 6px;
-  padding-top: 8px;
-  border-top: 1px solid var(--border);
-}
-.portalRailTgSwitch {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12px;
-  color: var(--muted-foreground);
-  cursor: pointer;
-}
-.portalRailTgFoot {
-  font-size: 11px;
-  line-height: 1.45;
-  color: var(--text-3);
-}
-.portalTgDialogBody {
-  display: grid;
-  gap: 12px;
-}
-.portalTgDialogFoot {
-  display: flex;
-  justify-content: flex-end;
-  padding-top: 4px;
-}
-.portalEmptyInline {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 8px 10px;
-  padding: 18px 16px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--card);
-  color: var(--muted-foreground);
-  font-size: 12.5px;
-}
-.portalEmptyInline strong {
-  color: var(--foreground);
-  font-weight: 560;
+  gap: 14px;
+  padding-block: clamp(16px, 3vw, 24px) 52px;
 }
 
 /* Slim Announcement Strip */
-.portalAnnouncement {
+.card.portalAnnouncement {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 10px;
-  padding: 11px 15px;
-  border-radius: 9px;
-  border: 1px solid var(--border);
-  border-inline-start: 2px solid var(--foreground);
-  background: var(--card);
-}
-.portalAnnouncement svg {
-  color: var(--muted-foreground);
-  flex: none;
-  margin-top: 2px;
-}
-.portalAnnouncement strong {
-  display: block;
+  padding: 9px 12px 9px 14px;
+  border-radius: 10px;
   font-size: 12.5px;
-  margin-bottom: 2px;
+}
+.portalAnnouncement > svg {
+  color: var(--text-3);
+  flex: none;
 }
 .portalAnnouncement p {
+  flex: 1;
+  min-width: 0;
   margin: 0;
   font-size: 12.5px;
   color: var(--muted-foreground);
   white-space: pre-wrap;
 }
 
-/* Account Card + Connected Hairline KPI Strip */
+/* ===== 1. Compact Account Strip ===== */
 .card.portalAccount {
   padding: 0;
   overflow: hidden;
   border-radius: 10px;
 }
-.portalAccountHead {
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 13px 18px;
-  background: var(--surface-header);
-  border-bottom: 1px solid var(--border);
+.portalAccountStrip {
+  display: grid;
+  align-items: stretch;
+}
+.portalAccountStrip.cols-5 {
+  grid-template-columns: auto 1.35fr 0.95fr 0.9fr 1.1fr;
+}
+.portalAccountStrip.cols-4 {
+  grid-template-columns: auto 1.4fr 1fr 1.1fr;
+}
+.portalAccountStrip.cols-3 {
+  grid-template-columns: auto 1.45fr 1fr;
+}
+.portalStripCell {
+  padding: 13px 16px;
+  display: grid;
+  gap: 4px;
+  align-content: center;
+  min-width: 0;
+}
+.portalStripCell + .portalStripCell {
+  border-left: 1px solid var(--border);
+}
+.portalStripWho {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding-inline-end: 20px;
 }
 .portalAvatar {
   display: grid;
@@ -240,246 +111,337 @@
   border: 1px solid var(--border);
   color: var(--foreground);
   background: var(--surface-2);
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 650;
 }
-.portalIdentity {
-  flex: 1 1 min-content;
-  flex-wrap: wrap;
-  gap: 6px 10px;
+.portalStripIdentity {
+  display: grid;
+  gap: 3px;
+  justify-items: start;
   min-width: 0;
 }
-.portalIdentity h1 {
+.portalStripIdentity h1 {
   margin: 0;
-  font-size: clamp(16px, 2.4vw, 19px);
+  font-size: 15px;
+  font-weight: 650;
   letter-spacing: -0.02em;
-  overflow-wrap: anywhere;
-}
-.portalHeadTools {
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.portalAvailability {
-  border-radius: 99px;
-  padding: 3px 9px;
+  line-height: 1.2;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: var(--font-mono);
 }
-.portalAccountNotice {
+.portalStripHead {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
+  justify-content: space-between;
   gap: 8px;
-  margin: 0;
-  padding: 10px 18px;
-  border-bottom: 1px solid var(--border);
-  border-inline-start: 2px solid var(--destructive);
-  color: var(--foreground);
-  background: var(--background);
-  font-size: 12.5px;
 }
-.portalAccountNotice svg {
-  flex: none;
-  margin-top: 2px;
+.portalStripLabel {
+  font-size: 11.5px;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.portalStripVal {
+  font-family: var(--font-mono);
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  color: var(--foreground);
+  white-space: nowrap;
+}
+.portalStripVal small {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-3);
+  margin-inline-start: 3px;
+  letter-spacing: 0;
+}
+.portalStripVal.warn {
+  color: var(--warning);
+}
+.portalStripVal.bad {
   color: var(--destructive);
 }
-.portalAccountMetrics {
+.portalThinBar {
+  display: flex;
+  height: 3.5px;
+  border-radius: 99px;
+  background: var(--surface-2);
+  overflow: hidden;
+  margin-top: 1px;
+}
+.portalThinBar i {
+  display: block;
+  height: 100%;
+}
+.portalThinUp {
+  background: var(--foreground);
+}
+.portalThinDown {
+  background: var(--text-3);
+}
+.portalSpark {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 22px;
+  margin-top: 1px;
+}
+.portalSpark i {
+  flex: 1;
+  border-radius: 2px;
+  background: var(--border-strong);
+  min-height: 2px;
+  transition: background-color 120ms ease;
+}
+.portalSpark i:hover {
+  background: var(--muted-foreground);
+}
+.portalSpark i.last {
+  background: var(--foreground);
+}
+.portalStripAlert {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  border-top: 1px solid var(--border);
+  font-size: 12.5px;
+}
+.portalStripAlert svg {
+  flex: none;
+}
+.portalStripAlert.warning {
+  color: color-mix(in oklch, var(--warning) 70%, var(--foreground));
+  background: color-mix(in oklch, var(--warning) 6%, var(--card));
+}
+.portalStripAlert.destructive {
+  color: color-mix(in oklch, var(--destructive) 70%, var(--foreground));
+  background: color-mix(in oklch, var(--destructive) 6%, var(--card));
+}
+
+/* ===== 2. Mid Workspace: Subscription + Option 2 Right Rail ===== */
+.portalMidGrid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1px;
-  background: var(--border);
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  align-items: stretch;
 }
-.portalAccountMetrics.hasDaily {
-  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) minmax(0, 1fr);
+.portalMidGrid.withRail {
+  grid-template-columns: minmax(0, 1fr) 304px;
 }
-.portalMetricCell {
+.portalRailCol {
+  display: grid;
+  min-width: 0;
+}
+
+/* Option 2: Equal-Height Right Rail Telegram Card */
+.card.portalRailTgCard {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 10px;
-  padding: 16px 18px;
-  background: var(--card);
-  min-width: 0;
+  padding: 0;
+  border-radius: 10px;
+  overflow: hidden;
 }
-.portalMetricHead {
+.portalRailTgHead {
+  display: flex;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
+  padding: 14px 16px 12px;
 }
-.portalMetricCell h2,
-.portalMetricLabel {
+.portalRailTgBrand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+.portalRailTgIcon {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted-foreground);
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.portalRailTgHeading {
+  display: grid;
+  gap: 3px;
+  justify-items: start;
+  min-width: 0;
+}
+.portalRailTgHeading h2 {
   margin: 0;
-  color: var(--muted-foreground);
-  font-size: 12px;
-  font-weight: 540;
-  gap: 5px;
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
 }
-.portalUsage {
-  flex-wrap: wrap;
-  gap: 4px 10px;
-}
-.portalUsage strong {
-  font-family: var(--font-mono);
-  font-size: clamp(20px, 2.6vw, 24px);
-  letter-spacing: -0.04em;
-  line-height: 1.15;
-}
-.portalLimit {
-  font-family: var(--font-mono);
-  font-size: 13px;
+.portalRailTgSubLabel {
+  font-size: 11.5px;
   color: var(--text-3);
 }
-.portalPercent {
-  font: 560 11.5px / 1.3 var(--font-mono);
-  color: var(--muted-foreground);
+.portalRailTgStatusBadge {
+  max-width: 165px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.portalTransfers {
-  flex-wrap: wrap;
-  gap: 4px 14px;
+.portalRailTgRows {
+  border-top: 1px solid var(--border);
+  flex: 1;
+  display: grid;
+  align-content: center;
 }
-.portalTransfers span,
-.portalReset {
-  gap: 4px;
-  color: var(--text-3);
-  font: 11.5px / 1.4 var(--font-mono);
+.portalRailTgRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 16px;
+  cursor: pointer;
 }
-.portalTransfers b {
+.portalRailTgRow + .portalRailTgRow {
+  border-top: 1px solid var(--border);
+}
+.portalRailTgRowText {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+.portalRailTgRowText strong {
+  font-size: 12.5px;
   font-weight: 560;
   color: var(--foreground);
 }
-.portalExpiry {
-  font-family: var(--font-mono);
-  font-size: 18px;
+.portalRailTgRowText small {
+  font-size: 11px;
+  color: var(--text-3);
+  line-height: 1.35;
+}
+.portalRailTgFoot {
+  border-top: 1px solid var(--border);
+  padding: 8px 16px;
+  font-size: 11.5px;
+  color: var(--text-3);
+  background: color-mix(in srgb, var(--surface-2) 45%, var(--card));
+}
+.portalRailTgUnbound {
+  display: grid;
+  gap: 12px;
+  flex: 1;
+  align-content: space-between;
+  padding: 4px 16px 16px;
+}
+.portalRailTgDesc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--muted-foreground);
+}
+.portalRailTgPending {
+  display: grid;
+  gap: 10px;
+  flex: 1;
+  align-content: center;
+  padding: 12px 16px 14px;
+  border-top: 1px solid var(--border);
+}
+.portalRailTgCodeRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.portalRailTgCode {
+  font-size: 16px;
   font-weight: 600;
-  letter-spacing: -0.02em;
+  letter-spacing: 0.1em;
+  padding: 3px 10px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 6px;
+  background: var(--surface-2);
   color: var(--foreground);
 }
-.portalDailyBars {
-  display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 6px;
-  align-items: end;
-}
-.portalDailyBarCol {
-  display: grid;
-  justify-items: center;
-  gap: 4px;
-}
-.portalDailyBarTrack {
-  width: 100%;
-  max-width: 22px;
-  height: 44px;
+.portalRailTgCmd {
   display: flex;
-  align-items: flex-end;
-  border-radius: 3px;
-  background: var(--surface-2);
-  overflow: hidden;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  flex-wrap: wrap;
 }
-.portalDailyBarFill {
-  width: 100%;
-  background: var(--chart-1);
-  border-radius: 2px 2px 0 0;
-  transition: height 0.2s ease;
-}
-.portalDailyBarCol small {
-  font-size: 10.5px;
-  color: var(--text-3);
+.portalInlineCode {
   font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-2);
+  color: var(--foreground);
+}
+.portalRailTgBtn {
+  width: 100%;
 }
 
-/* Telegram Rider Binding Card */
-.card.portalTelegramCard {
-  display: grid;
-  gap: 14px;
-  padding: 15px 18px;
-  border-radius: 10px;
-}
-.portalTelegramHead {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 12px;
-}
-.portalTelegramTitle {
-  display: flex;
-  align-items: flex-start;
-  gap: 11px;
-  min-width: 0;
-  flex: 1 1 240px;
-}
-.portalTelegramTitle > svg {
-  flex: none;
-  margin-top: 3px;
-  color: var(--muted-foreground);
-}
-.portalTelegramTitleLine {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.portalTelegramTitle h2 {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-}
-.portalTelegramTitle p {
-  margin: 3px 0 0;
-  font-size: 12px;
-  line-height: 1.45;
-  color: var(--muted-foreground);
-}
-.portalTelegramPrefs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border);
-}
-.portalTelegramPrefItem {
+/* Subtle Link Buttons shared by Subscription & Telegram */
+.portalLinkBtn {
   display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 12px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--background);
-  font-size: 12.5px;
-  font-weight: 500;
-  cursor: pointer;
-}
-.portalTelegramStep {
-  display: grid;
-  gap: 10px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border);
-}
-.portalTelegramStepActions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.portalTelegramManualHint {
-  margin: 0;
+  gap: 4px;
+  padding: 0;
+  min-height: 24px;
+  border: 0;
+  background: transparent;
   font-size: 12px;
-  color: var(--muted-foreground);
+  font-weight: 500;
+  color: var(--text-3);
+  text-decoration: none;
+  transition: color 140ms ease;
 }
-.portalTelegramCmdRow {
+.portalLinkBtn:hover,
+.portalLinkBtn.active {
+  color: var(--foreground);
+}
+.portalLinkBtn.danger:hover {
+  color: var(--destructive);
+}
+.portalLinkBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.portalLinkBtn svg.rotated {
+  transform: rotate(180deg);
+}
+.portalLinkBtn svg {
+  transition: transform 150ms ease;
+}
+
+.portalEmptyInline {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: center;
   flex-wrap: wrap;
-  gap: 8px;
-  padding: 8px 12px;
+  gap: 8px 10px;
+  padding: 20px 16px;
   border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--background);
-}
-.portalTelegramCmdRow code {
-  padding: 0;
-  background: transparent;
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--muted-foreground);
   font-size: 12.5px;
+}
+.portalEmptyInline strong {
   color: var(--foreground);
+  font-weight: 560;
 }
 
 /* Monochrome Relay Binding Inset */
@@ -487,7 +449,7 @@
   display: grid;
   min-width: 0;
   gap: 7px;
-  padding: 14px;
+  padding: 13px 14px;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--background);
@@ -512,7 +474,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin-top: 4px;
+  margin-top: 3px;
 }
 .portalRelayControls input {
   flex: 1 1 220px;
@@ -527,27 +489,43 @@
   margin: 0;
 }
 
-@media (max-width: 820px) {
-  .portalMainGrid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .portalSideRail {
+@media (max-width: 920px) {
+  .portalAccountStrip.cols-5,
+  .portalAccountStrip.cols-4,
+  .portalAccountStrip.cols-3 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    align-items: stretch;
   }
-}
-@media (max-width: 720px) {
-  .portalAccountMetrics,
-  .portalAccountMetrics.hasDaily {
+  .portalStripWho {
+    grid-column: 1 / -1;
+    border-bottom: 1px solid var(--border);
+  }
+  .portalStripCell:nth-child(2) {
+    border-left: 0;
+  }
+  .portalStripCell:nth-child(4) {
+    border-left: 0;
+    border-top: 1px solid var(--border);
+  }
+  .portalStripCell:nth-child(5) {
+    border-top: 1px solid var(--border);
+  }
+  .portalMidGrid.withRail {
     grid-template-columns: minmax(0, 1fr);
   }
 }
 @media (max-width: 560px) {
-  .portalSideRail {
+  .portalAccountStrip.cols-5,
+  .portalAccountStrip.cols-4,
+  .portalAccountStrip.cols-3 {
     grid-template-columns: minmax(0, 1fr);
   }
-}
-@media (max-width: 480px) {
+  .portalStripCell + .portalStripCell {
+    border-left: 0;
+    border-top: 1px solid var(--border);
+  }
+  .portalStripWho {
+    border-bottom: 0;
+  }
   .portalRelayControls input {
     flex-basis: 100%;
   }

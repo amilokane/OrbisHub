@@ -62,7 +62,7 @@ func TestRestorePreservesAllIDHighWaterMarks(t *testing.T) {
 	b.Data.Users[0]["id"] = user.ID + 10
 	for _, version := range []int{b.SchemaVersion, 6, 5} {
 		b.FormatRevision = 0
-		if version == 18 {
+		if version >= 18 {
 			b.FormatRevision = 1
 		}
 		b.SchemaVersion = version

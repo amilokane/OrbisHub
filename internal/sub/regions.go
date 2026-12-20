@@ -7,6 +7,7 @@ import (
 
 type RenderOptions struct {
 	AutoRegionGroups bool
+	visualGroups     bool
 }
 
 type regionSpec struct {

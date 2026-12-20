@@ -54,6 +54,7 @@ type Server struct {
 	unlockProbes          nodeProbeLock
 	ddnsSyncOps           nodeProbeLock
 	subSyncOps            nodeProbeLock
+	externalPreviews      map[string]*externalPreview // guarded by gate
 	classifier            *routeClassifier
 	tuningMu              sync.Mutex
 	tuningJobs            map[int64]*tuningJob
@@ -395,6 +396,8 @@ func NewServer(cfg config.HubConfig, store *db.Store, webFS fs.FS) *Server {
 	a.Post("/api/external-nodes", s.externalNodes)
 	a.Post("/api/external-nodes/import", s.importExternalNodes)
 	a.Post("/api/external-nodes/batch-delete", s.batchDeleteExternalNodes)
+	a.Post("/api/external-nodes/visibility", s.externalVisibility)
+	a.Get("/api/external-subscriptions/{id}/access", s.externalAccess)
 	a.Put("/api/external-nodes/{id}", s.externalNodes)
 	a.Delete("/api/external-nodes/{id}", s.externalNodes)
 	a.Get("/api/external-subscriptions", s.externalSubscriptions)
@@ -402,6 +405,8 @@ func NewServer(cfg config.HubConfig, store *db.Store, webFS fs.FS) *Server {
 	a.Put("/api/external-subscriptions/{id}", s.externalSubscriptions)
 	a.Delete("/api/external-subscriptions/{id}", s.externalSubscriptions)
 	a.Post("/api/external-subscriptions/{id}/sync", s.syncExternalSubscriptionHandler)
+	a.Get("/api/external-subscriptions/{id}/versions", s.externalVersions)
+	a.Post("/api/external-subscriptions/{id}/rollback", s.externalVersions)
 	a.Get("/api/relays", s.relays)
 	a.Post("/api/relays", s.relays)
 	a.Put("/api/relays/{id}", s.relays)
@@ -426,6 +431,7 @@ func NewServer(cfg config.HubConfig, store *db.Store, webFS fs.FS) *Server {
 	for _, method := range []string{"GET", "PUT", "DELETE"} {
 		a.MethodFunc(method, "/api/nodes/{id}", s.node)
 	}
+	a.Post("/api/nodes/{id}/impact", s.nodeImpact)
 	a.Post("/api/nodes/{id}/reset-token", s.reset)
 	a.Post("/api/nodes/{id}/probe", s.probeNow)
 	a.Post("/api/nodes/{id}/reality-sni/probe", s.probeRealitySNI)

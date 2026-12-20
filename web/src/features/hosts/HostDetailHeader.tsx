@@ -198,6 +198,23 @@ export function HostDetailHeader({
           )}
         </div>
         <div className="detailMeta">
+          {(node.provider ||
+            node.city ||
+            node.datacenter ||
+            node.plan ||
+            node.country) && (
+            <small>
+              {[
+                node.provider,
+                node.country,
+                node.city,
+                node.datacenter,
+                node.plan,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </small>
+          )}
           {node.host && <CopyAddress key={node.host} address={node.host} />}
           {(node.online || node.agent_version || node.os || node.arch) && (
             <AgentInfo node={node} />

@@ -245,7 +245,7 @@ func (b Base) NormalizeInbound(i *model.Inbound) error {
 }
 func Credentials(ctx RenderContext, i model.Inbound, c InboundConfig) []model.User {
 	us := ctx.Users[i.ID]
-	if len(us) == 0 && (c.DefaultUUID != "" || c.ServerPassword != "") {
+	if i.RestrictedRelayID == 0 && len(us) == 0 && (c.DefaultUUID != "" || c.ServerPassword != "") {
 		// Use the reserved service-identity namespace so even older agents
 		// reporting names cannot charge a real account named "default".
 		return []model.User{{Username: "@orbishub-relay:default", UUID: c.DefaultUUID, Password: c.ServerPassword}}

@@ -67,6 +67,7 @@ type BackupData struct {
 	Inbounds              []BackupRow                  `json:"inbounds"`
 	Users                 []BackupRow                  `json:"users"`
 	Templates             []BackupRow                  `json:"sub_templates"`
+	ExternalSnapshots     []BackupRow                  `json:"external_snapshots"`
 	ExternalNodes         []BackupRow                  `json:"external_nodes"`
 	Relays                []BackupRow                  `json:"relays"`
 }
@@ -101,6 +102,7 @@ func (d *BackupData) tables() []backupTable {
 		{"policy_groups", policyGroupCols, &d.PolicyGroups, true},
 		{"users", userCols, &d.Users, true},
 		{"sub_templates", templateCols, &d.Templates, true},
+		{"external_snapshots", "id,subscription_id,created_at,snapshot_json", &d.ExternalSnapshots, false},
 		{"external_nodes", externalNodeCols, &d.ExternalNodes, true},
 		{"relays", relayCols, &d.Relays, true},
 		{"group_memberships", membershipCols, &d.GroupMemberships, true},
@@ -313,7 +315,7 @@ func validBackupValue(table, col string, value any) bool {
 			return false
 		}
 		return f > 0 && !math.IsInf(f, 0)
-	case "sequence", "entry_index", "collected_at_ns", "raw_upload", "raw_download", "billed_upload", "billed_download", "source_node_id", "target_node_id", "object_id", "starts_at", "ends_at", "ended_at", "affected_user_count", "canary_count", "concurrency", "last_run_at", "total_bytes", "used_bytes", "account_id", "day", "upload", "download":
+	case "owner_id", "sequence", "entry_index", "collected_at_ns", "raw_upload", "raw_download", "billed_upload", "billed_download", "source_node_id", "target_node_id", "object_id", "starts_at", "ends_at", "ended_at", "affected_user_count", "canary_count", "concurrency", "last_run_at", "total_bytes", "used_bytes", "account_id", "day", "upload", "download":
 		return integer && n >= 0
 	case "notify_expiry", "notify_quota", "notify_maintenance", "notify_requests", "pause_alerts", "pause_probes", "exclude_from_sub", "pause_on_failure":
 		return integer && (n == 0 || n == 1)
@@ -321,7 +323,7 @@ func validBackupValue(table, col string, value any) bool {
 		return integer && n > 0 && n < math.MaxInt64
 	case "port", "share_port":
 		return integer && n >= 0 && n <= 65535 && (n > 0 || col == "share_port")
-	case "auto_renew", "enabled", "is_default", "personal_access_disabled", "archived", "occupies_seat", "hold_seat", "quota_unlimited", "policy_customized", "quota_customized":
+	case "favorite", "hidden", "auto_renew", "enabled", "is_default", "personal_access_disabled", "archived", "occupies_seat", "hold_seat", "quota_unlimited", "policy_customized", "quota_customized":
 		return integer && (n == 0 || n == 1)
 	case "traffic_limit", "traffic_used", "upload_used", "download_used", "not_after", "expire_at", "reset_day", "checked_at", "suspended_until", "max_members", "grace_days", "revision", "priority", "started_at", "grace_until", "left_at", "effective_from", "effective_to":
 		return integer && n >= 0 && (col != "reset_day" || n <= 31)
@@ -336,6 +338,8 @@ func validBackupValue(table, col string, value any) bool {
 	case "created_at", "updated_at", "last_seen_at", "last_reset_at":
 		t, err := time.Parse(time.RFC3339Nano, s)
 		return err == nil && !t.IsZero()
+	case "scope":
+		return model.ValidExternalScope(s)
 	case "uuid":
 		_, err := uuid.Parse(s)
 		return err == nil
@@ -375,6 +379,12 @@ func validBackupValue(table, col string, value any) bool {
 // Called after checking the types of every column in the row.
 func validateBackupRow(table string, row BackupRow) error {
 	switch table {
+	case "external_snapshots":
+		if row["subscription_id"] == nil {
+			return invalidField(table, "subscription_id")
+		}
+		_, err := decodeExternalSnapshot(row["snapshot_json"].(string))
+		return err
 	case "external_nodes":
 		port, _ := backupInteger(row["port"])
 		node := model.ExternalNode{Name: row["name"].(string), Host: row["host"].(string), Port: int(port),
@@ -448,6 +458,9 @@ func (b *Backup) Validate() error {
 		return invalidField("data", "collections")
 	}
 	for name, n := range b.Data.Counts() {
+		if b.SchemaVersion < 19 && name == "external_snapshots" && b.Data.ExternalSnapshots == nil {
+			continue
+		}
 		if !strict && (name == "sequences" || name == "settings" || name == "traffic_streams" || name == "node_routes" && b.SchemaVersion == 5 && b.Data.NodeRoutes == nil) {
 			continue
 		}
@@ -468,8 +481,8 @@ func (b *Backup) Validate() error {
 		}
 	}
 	for _, es := range b.Data.ExternalSubscriptions {
-		if es.ID <= 0 || es.ID == math.MaxInt64 || strings.TrimSpace(es.Name) == "" || strings.TrimSpace(es.URL) == "" ||
-			es.SyncIntervalMinutes < 0 || es.LastSyncedAt < 0 || es.NodeCount < 0 ||
+		if !model.ValidExternalScope(es.Scope) || es.OwnerID < 0 || es.ID <= 0 || es.ID == math.MaxInt64 || strings.TrimSpace(es.Name) == "" || strings.TrimSpace(es.URL) == "" ||
+			es.SyncIntervalMinutes < 0 || es.LastSyncedAt < 0 || es.NodeCount < 0 || es.Failures < 0 ||
 			es.UploadBytes < 0 || es.DownloadBytes < 0 || es.TotalBytes < 0 || es.ExpireAt < 0 ||
 			es.CreatedAt.IsZero() || es.UpdatedAt.IsZero() {
 			return invalidField("external_subscriptions", "row")
@@ -487,7 +500,7 @@ func (b *Backup) Validate() error {
 	}
 	for _, table := range b.Data.tables() {
 		if *table.rows == nil {
-			if !strict && legacyOptionalTable(table.name, b.SchemaVersion) {
+			if b.SchemaVersion < 19 && table.name == "external_snapshots" || !strict && legacyOptionalTable(table.name, b.SchemaVersion) {
 				continue
 			}
 			return invalidField("data", table.name)
@@ -498,6 +511,9 @@ func (b *Backup) Validate() error {
 			colSet[col] = true
 		}
 		isOptionalCol := func(tbl, col string) bool {
+			if b.SchemaVersion < 19 && tbl == "external_nodes" && slices.Contains([]string{"scope", "owner_id", "alias", "favorite", "hidden"}, col) {
+				return true
+			}
 			if strict {
 				return false
 			}
@@ -584,11 +600,11 @@ func (s *Store) RestoreBackup(ctx context.Context, b *Backup, connectedTokens ..
 	for _, es := range b.Data.ExternalSubscriptions {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO external_subscriptions
 			(id,name,url,user_agent,tags,filter_info,force_insecure,enabled,sync_interval_minutes,
-			 last_synced_at,node_count,last_error,upload_bytes,download_bytes,total_bytes,expire_at,created_at,updated_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			 last_synced_at,node_count,last_error,upload_bytes,download_bytes,total_bytes,expire_at,created_at,updated_at,scope,owner_id,failures)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			es.ID, es.Name, es.URL, es.UserAgent, encodeTags(es.Tags), es.FilterInfo, es.ForceInsecure,
 			es.Enabled, es.SyncIntervalMinutes, es.LastSyncedAt, es.NodeCount, es.LastError,
-			es.UploadBytes, es.DownloadBytes, es.TotalBytes, es.ExpireAt, es.CreatedAt.UTC(), es.UpdatedAt.UTC()); err != nil {
+			es.UploadBytes, es.DownloadBytes, es.TotalBytes, es.ExpireAt, es.CreatedAt.UTC(), es.UpdatedAt.UTC(), es.Scope, es.OwnerID, es.Failures); err != nil {
 			var se *sqlite.Error
 			if errors.As(err, &se) && se.Code()&0xff == sqlite3.SQLITE_CONSTRAINT {
 				return fmt.Errorf("%w: conflicting data in external_subscriptions", ErrInvalidBackup)
@@ -605,6 +621,11 @@ func (s *Store) RestoreBackup(ctx context.Context, b *Backup, connectedTokens ..
 		if err := backfillLegacyMemberships(ctx, tx); err != nil {
 			return err
 		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE external_subscriptions SET scope='paused',owner_id=0 WHERE owner_id>0 AND owner_id NOT IN (SELECT id FROM users);
+UPDATE external_nodes SET (scope,owner_id)=(SELECT scope,owner_id FROM external_subscriptions WHERE id=subscription_id) WHERE subscription_id IS NOT NULL;
+UPDATE external_nodes SET scope='paused',owner_id=0 WHERE owner_id>0 AND owner_id NOT IN (SELECT id FROM users)`); err != nil {
+		return err
 	}
 	for _, sec := range b.Data.NodeDDNSSecrets {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO node_ddns_secrets(node_id,dns_config_json) VALUES(?,?)`, sec.NodeID, sec.DNSConfigJSON); err != nil {
@@ -674,11 +695,11 @@ func restoreRows(ctx context.Context, tx *sql.Tx, table backupTable) error {
 			v, exists := row[col]
 			if !exists {
 				switch col {
-				case "suspended_until", "personal_access_disabled", "max_members", "grace_days", "archived":
+				case "favorite", "hidden", "owner_id", "suspended_until", "personal_access_disabled", "max_members", "grace_days", "archived":
 					v = int64(0)
 				case "revision":
 					v = int64(1)
-				case "color", "rules_json":
+				case "alias", "scope", "color", "rules_json":
 					v = ""
 				case "quota_mode":
 					v = model.TrafficModeFixed

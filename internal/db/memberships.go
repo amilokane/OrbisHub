@@ -1028,25 +1028,10 @@ func syncUserEntitlementIntervalsTx(tx *sql.Tx, userID int64, nowNs int64, reaso
 	}
 	nRows.Close()
 
-	iRows, err := tx.Query(`SELECT ` + inCols + ` FROM inbounds WHERE enabled=1`)
+	inbounds, err := queryInbounds(tx, "WHERE enabled=1")
 	if err != nil {
 		return err
 	}
-	var inbounds []model.Inbound
-	for iRows.Next() {
-		in, err := scanInbound(iRows)
-		if err != nil {
-			iRows.Close()
-			return err
-		}
-		inbounds = append(inbounds, in)
-	}
-	if err := iRows.Err(); err != nil {
-		iRows.Close()
-		return err
-	}
-	iRows.Close()
-
 	nowSec := nowNs / int64(time.Second)
 	type desiredKey struct {
 		inboundID int64

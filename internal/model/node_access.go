@@ -3,6 +3,9 @@ package model
 import "errors"
 
 func (n Node) ValidateAccess() error {
+	if n.UploadMbps < 0 || n.DownloadMbps < 0 {
+		return errors.New("invalid host bandwidth")
+	}
 	switch n.NodeRole {
 	case "", "direct", "residential", "relay":
 	default:

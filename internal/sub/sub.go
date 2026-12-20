@@ -117,6 +117,8 @@ type Endpoint struct {
 	DialerProxy      string
 	Source           string
 	SubscriptionName string
+	ScopedExternal   bool
+	Favorite         bool
 	Insecure         bool
 	CertFingerprint  string
 	ClashExtra       map[string]any
@@ -196,6 +198,11 @@ func ExportAll(u model.User, ns []model.Node, ins []model.Inbound, exts []model.
 			log.Printf("skip invalid external node %d: %v", n.ID, err)
 			continue
 		}
+		if n.Alias != "" {
+			ep.Name = n.Alias
+		}
+		ep.ScopedExternal = n.Scope != ""
+		ep.Favorite = n.Favorite
 		external[n.ID] = add(ep, ep.Name)
 	}
 	for _, r := range relays {
@@ -528,6 +535,9 @@ func RenderWithOptions(format string, eps []Endpoint, tmpl string, opts RenderOp
 		return nil, 0, errors.New("unknown format")
 	}
 	rendered, groups := clientNodes(format, eps)
+	if (format == "mihomo" || format == "singbox") && strings.TrimSpace(tmpl) == "" && !opts.visualGroups {
+		groups.selectFavorites(rendered)
+	}
 	var regions []regionGroup
 	if opts.AutoRegionGroups {
 		regions = buildRegionGroups(rendered)
@@ -595,7 +605,12 @@ func RenderWithOptions(format string, eps []Endpoint, tmpl string, opts RenderOp
 		cfg["proxies"] = nodes
 		generated := []obj{
 			{"name": "PROXY", "type": "select", "proxies": groups.selector},
-			{"name": "Auto", "type": "url-test", "proxies": groups.auto, "url": testURL, "interval": 300},
+		}
+		if len(groups.auto) > 0 {
+			generated = append(generated, obj{"name": "Auto", "type": "url-test", "proxies": groups.auto, "url": testURL, "interval": 300})
+		}
+		for _, source := range groups.sources {
+			generated = append(generated, obj{"name": source.Name, "type": "select", "proxies": source.Members})
 		}
 		for _, rg := range regions {
 			generated = append(generated, obj{"name": rg.Name, "type": "url-test", "proxies": rg.Members, "url": testURL, "interval": 300})
@@ -620,7 +635,12 @@ func RenderWithOptions(format string, eps []Endpoint, tmpl string, opts RenderOp
 	}
 	out := []obj{
 		{"type": "selector", "tag": "PROXY", "outbounds": groups.selector},
-		{"type": "urltest", "tag": "Auto", "url": testURL, "interval": "5m", "outbounds": groups.auto},
+	}
+	if len(groups.auto) > 0 {
+		out = append(out, obj{"type": "urltest", "tag": "Auto", "url": testURL, "interval": "5m", "outbounds": groups.auto})
+	}
+	for _, source := range groups.sources {
+		out = append(out, obj{"type": "selector", "tag": source.Name, "outbounds": source.Members})
 	}
 	for _, rg := range regions {
 		out = append(out, obj{"type": "urltest", "tag": rg.Name, "url": testURL, "interval": "5m", "outbounds": rg.Members})

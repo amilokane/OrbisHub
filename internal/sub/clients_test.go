@@ -53,6 +53,55 @@ func nativeEndpoint(name, protocol string) Endpoint {
 	return Endpoint{ProxyEndpoint: kernel.ProxyEndpoint{Name: name, Protocol: protocol, Host: "edge.example", Port: 443, Config: cfg}, Insecure: true}
 }
 
+func TestScopedProfileGroups(t *testing.T) {
+	self := nativeEndpoint("my-host", "vless")
+	self.Source = "managed"
+	line := nativeEndpoint("hongkong", "trojan")
+	line.Source, line.ScopedExternal, line.SubscriptionName = "external", true, "Sample"
+	for _, format := range []string{"mihomo", "singbox"} {
+		for _, favorite := range []bool{false, true} {
+			line.Favorite = favorite
+			data, count, err := RenderWithCount(format, []Endpoint{self, line}, "")
+			if err != nil || count != 2 {
+				t.Fatalf("%s: count=%d err=%v", format, count, err)
+			}
+			type group struct {
+				Name, Tag          string
+				Proxies, Outbounds []string
+			}
+			var profile struct {
+				Groups    []group `yaml:"proxy-groups"`
+				Outbounds []group
+			}
+			if err := yaml.Unmarshal(data, &profile); err != nil {
+				t.Fatal(err)
+			}
+			groups := map[string][]string{}
+			for _, g := range profile.Groups {
+				groups[g.Name] = g.Proxies
+			}
+			for _, g := range profile.Outbounds {
+				groups[g.Tag] = g.Outbounds
+			}
+			if !slices.Equal(groups["机场 · Sample"], []string{line.Name}) || !slices.Equal(groups["自建"], []string{self.Name}) || slices.Contains(groups["PROXY"], "Auto") != favorite {
+				t.Fatalf("%s: %v", format, groups)
+			}
+			if auto, ok := groups["Auto"]; ok != favorite || ok && !slices.Equal(auto, []string{line.Name}) {
+				t.Fatalf("unexpected auto group: %v", auto)
+			}
+		}
+		rules := model.SubVisualRules{Groups: []model.VisualProxyGroupRule{
+			{Name: "Parent", ChildGroups: []string{"Empty"}},
+			{Name: "Empty", Protocols: []string{"missing"}},
+			{Name: "Selected", ChildGroups: []string{"Parent"}, ManualInclude: []string{line.Name}},
+		}}
+		data, _, counts, _, err := RenderWithVisualRules(format, []Endpoint{line}, "", rules, RenderOptions{})
+		if err != nil || counts["Selected"] != 1 || strings.Contains(string(data), "Parent") || strings.Contains(string(data), "Empty") || !strings.Contains(string(data), "PROXY") {
+			t.Fatalf("%s: %v err=%v", format, counts, err)
+		}
+	}
+}
+
 func TestResidentialGroupsAndSnippets(t *testing.T) {
 	home := nativeEndpoint("家宽", "trojan")
 	home.Password, home.RelayRequired = "p@ss", true

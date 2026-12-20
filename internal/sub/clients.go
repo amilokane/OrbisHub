@@ -35,6 +35,80 @@ func (e Endpoint) clientNode(format string) clientNode {
 
 type proxyGroups struct {
 	selector, auto, residential []string
+	sources                     []regionGroup
+}
+
+// Keep legacy profiles intact. On personal profiles only favorites participate
+// in Auto, while all authorized routes remain available for manual selection.
+func (g *proxyGroups) selectFavorites(nodes []clientNode) {
+	var favorites []string
+	used := make(map[string]bool)
+	bySource := make(map[string][]string)
+	var order []string
+	hasScoped := false
+	for _, node := range nodes {
+		ep := node.endpoint
+		used[ep.Name] = true
+		if ep.RelayRequired || ep.NodeRole == "residential" && ep.DialerProxy != "" {
+			continue
+		}
+		hasScoped = hasScoped || ep.ScopedExternal
+		label := "自建"
+		if ep.Source == "external" {
+			label = "外部节点"
+			if ep.SubscriptionName != "" {
+				label = "机场 · " + ep.SubscriptionName
+			}
+			if ep.Favorite {
+				favorites = append(favorites, ep.Name)
+			}
+		} else if ep.Source == "relay" {
+			label = "中转"
+		}
+		if len(bySource[label]) == 0 {
+			order = append(order, label)
+		}
+		bySource[label] = append(bySource[label], ep.Name)
+	}
+	if !hasScoped {
+		return
+	}
+	selector := make([]string, 0, len(g.selector)+len(order))
+	if len(favorites) > 0 {
+		selector = append(selector, "Auto")
+	}
+	if len(order) > 1 {
+		for _, label := range order {
+			name := label
+			for i := 2; used[name]; i++ {
+				name = fmt.Sprintf("%s-%d", label, i)
+			}
+			used[name] = true
+			g.sources = append(g.sources, regionGroup{Name: name, Members: bySource[label]})
+			selector = append(selector, name)
+		}
+	}
+	g.auto = favorites
+	// A scoped non-residential endpoint always puts Auto first in clientNodes.
+	g.selector = append(selector, g.selector[1:]...)
+}
+
+// ClientNames returns the supported routes in download order, without credentials.
+func ClientNames(format string, eps []Endpoint) []string {
+	names := make([]string, 0, len(eps))
+	if format == "uri" || format == "base64" {
+		for _, e := range eps {
+			if e.DialerProxy == "" {
+				names = append(names, e.Name)
+			}
+		}
+	} else {
+		nodes, _ := clientNodes(format, eps)
+		for _, node := range nodes {
+			names = append(names, node.endpoint.Name)
+		}
+	}
+	return names
 }
 
 func clientNodes(format string, eps []Endpoint) ([]clientNode, proxyGroups) {

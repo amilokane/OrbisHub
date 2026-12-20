@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"time"
@@ -186,9 +187,18 @@ func scanUsers(r *sql.Rows, withPullDetails bool) ([]model.User, error) {
 	return out, r.Err()
 }
 
+// AccountControls apply to the user even when all grants come from memberships.
+type AccountControls struct {
+	DenyExternalSubs *[]int64 `json:"deny_external_subs"`
+	MaxOnlineIPs     *int     `json:"max_online_ips"`
+	IPBurstAction    *string  `json:"ip_burst_action"`
+	IPBurstMinutes   *int     `json:"ip_burst_minutes"`
+}
+
 // A nil field leaves the corresponding stored value intact, including when
 // another writer changes that value after the handler validates the patch.
 type UserPatch struct {
+	AccountControls        *AccountControls    `json:"account_controls"`
 	Username               *string             `json:"username"`
 	Enabled                *bool               `json:"enabled"`
 	TrafficLimit           *int64              `json:"traffic_limit"`
@@ -225,6 +235,12 @@ func (p UserPatch) Apply(u *model.User) {
 	}
 	setUserField(&u.PersonalAccessDisabled, p.PersonalAccessDisabled)
 	setUserField(&u.Policy, p.Policy)
+	if c := p.AccountControls; c != nil {
+		setUserField(&u.Policy.DenyExternalSubs, c.DenyExternalSubs)
+		setUserField(&u.Policy.MaxOnlineIPs, c.MaxOnlineIPs)
+		setUserField(&u.Policy.IPBurstAction, c.IPBurstAction)
+		setUserField(&u.Policy.IPBurstMinutes, c.IPBurstMinutes)
+	}
 	setUserField(&u.Remark, p.Remark)
 }
 
@@ -285,13 +301,15 @@ func (s *Store) WriteUserPatch(id int64, p UserPatch) error {
 			p.Policy = nil
 		}
 	}
+	next := cur
+	p.Apply(&next)
+	nextPolicyRaw, err := json.Marshal(next.Policy)
+	if err != nil {
+		return err
+	}
 	var policy *string
-	if p.Policy != nil {
-		b, err := json.Marshal(p.Policy)
-		if err != nil {
-			return err
-		}
-		encoded := string(b)
+	if p.Policy != nil || p.AccountControls != nil {
+		encoded := string(nextPolicyRaw)
 		policy = &encoded
 	}
 
@@ -307,13 +325,6 @@ func (s *Store) WriteUserPatch(id int64, p UserPatch) error {
 			policy_group_id=coalesce(?,policy_group_id),personal_access_disabled=coalesce(?,personal_access_disabled),policy_json=coalesce(?,policy_json),remark=coalesce(?,remark),updated_at=? WHERE id=?`,
 			p.Username, p.Enabled, p.TrafficLimit, p.ResetDay, p.ExpireAt, p.PolicyGroupID, p.PersonalAccessDisabled, policy, p.Remark, nowTime, id))
 	}
-	if err != nil {
-		return err
-	}
-
-	next := cur
-	p.Apply(&next)
-	nextPolicyRaw, err := json.Marshal(next.Policy)
 	if err != nil {
 		return err
 	}
@@ -558,7 +569,23 @@ func (s *Store) CreateUser(u model.User) (model.User, error) {
 	return s.GetUser(u.ID)
 }
 func (s *Store) DeleteUser(id int64) error {
-	return affected(s.DB.Exec(`DELETE FROM users WHERE id=?`, id))
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = affected(tx.Exec(`DELETE FROM users WHERE id=?`, id)); err != nil {
+		return err
+	}
+	for _, table := range []string{"external_nodes", "external_subscriptions"} {
+		if _, err = tx.Exec(`UPDATE `+table+` SET scope='paused',owner_id=0,updated_at=? WHERE owner_id=?`, time.Now().UTC(), id); err != nil {
+			return err
+		}
+	}
+	if err := pruneUserPolicies(context.Background(), tx); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 func (s *Store) ResetUserToken(id int64) error {
 	return affected(s.DB.Exec(`UPDATE users SET sub_token=?,updated_at=? WHERE id=?`, crypto.RandomHex(32), time.Now().UTC(), id))

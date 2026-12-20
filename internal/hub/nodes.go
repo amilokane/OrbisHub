@@ -18,21 +18,49 @@ import (
 
 // Decode only administrator-editable fields. Runtime state and credentials are server-owned.
 type nodePatch struct {
-	NodeRole   *string         `json:"node_role"`
-	AccessMode *string         `json:"access_mode"`
-	Routing    json.RawMessage `json:"routing"`
-	Name       *string         `json:"name"`
-	Host       *string         `json:"host"`
-	Tags       *[]string       `json:"tags"`
-	Enabled    *bool           `json:"enabled"`
-	Limit      *int64          `json:"traffic_limit"`
-	Multiplier *float64        `json:"traffic_multiplier"`
-	Reset      *int            `json:"reset_day"`
-	Expire     json.RawMessage `json:"expire_at"`
-	Remark     *string         `json:"remark"`
+	Provider     *string         `json:"provider"`
+	Country      *string         `json:"country"`
+	City         *string         `json:"city"`
+	Datacenter   *string         `json:"datacenter"`
+	Plan         *string         `json:"plan"`
+	UploadMbps   *float64        `json:"upload_mbps"`
+	DownloadMbps *float64        `json:"download_mbps"`
+	NodeRole     *string         `json:"node_role"`
+	AccessMode   *string         `json:"access_mode"`
+	Routing      json.RawMessage `json:"routing"`
+	Name         *string         `json:"name"`
+	Host         *string         `json:"host"`
+	Tags         *[]string       `json:"tags"`
+	Enabled      *bool           `json:"enabled"`
+	Limit        *int64          `json:"traffic_limit"`
+	Multiplier   *float64        `json:"traffic_multiplier"`
+	Reset        *int            `json:"reset_day"`
+	Expire       json.RawMessage `json:"expire_at"`
+	Remark       *string         `json:"remark"`
 }
 
 func (in nodePatch) apply(w http.ResponseWriter, n *model.Node) (ok, routingEdited bool) {
+	if in.Provider != nil {
+		n.Provider = strings.TrimSpace(*in.Provider)
+	}
+	if in.Country != nil {
+		n.Country = strings.TrimSpace(*in.Country)
+	}
+	if in.City != nil {
+		n.City = strings.TrimSpace(*in.City)
+	}
+	if in.Datacenter != nil {
+		n.Datacenter = strings.TrimSpace(*in.Datacenter)
+	}
+	if in.Plan != nil {
+		n.Plan = strings.TrimSpace(*in.Plan)
+	}
+	if in.UploadMbps != nil {
+		n.UploadMbps = *in.UploadMbps
+	}
+	if in.DownloadMbps != nil {
+		n.DownloadMbps = *in.DownloadMbps
+	}
 	if in.NodeRole != nil {
 		n.NodeRole = *in.NodeRole
 	}
@@ -164,7 +192,9 @@ func (s *Server) node(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var entries []model.Inbound
-	if r.Method == "PUT" || r.Method == "DELETE" {
+	operational := patch.NodeRole != nil || patch.AccessMode != nil || patch.Routing != nil || patch.Host != nil ||
+		patch.Tags != nil || patch.Enabled != nil || patch.Limit != nil || patch.Expire != nil
+	if operational || r.Method == "DELETE" {
 		var err error
 		entries, err = s.store.DetourEntriesForNode(id)
 		if err != nil {
@@ -197,7 +227,13 @@ func (s *Server) node(w http.ResponseWriter, r *http.Request) {
 	} else if r.Method == "DELETE" {
 		n.Enabled = false
 	}
-	if relayRoleIP(n) != relayRoleIP(old) {
+	if r.Method == "PUT" && !operational {
+		if err := s.store.UpdateNode(n); err != nil {
+			result(w, nil, err)
+			return
+		}
+		n, e = s.store.GetNode(id)
+	} else if relayRoleIP(n) != relayRoleIP(old) {
 		filtered, err := s.store.SourceFilteredInbounds()
 		if err != nil {
 			result(w, nil, err)
@@ -248,7 +284,7 @@ func (s *Server) node(w http.ResponseWriter, r *http.Request) {
 		result(w, ok, e)
 		return
 	}
-	if r.Method == "PUT" || r.Method == "DELETE" {
+	if operational || r.Method == "DELETE" {
 		if r.Method == "DELETE" {
 			n.PendingAction = "delete"
 		}
@@ -291,6 +327,64 @@ func (s *Server) node(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result(w, n, e)
+}
+
+func (s *Server) nodeImpact(w http.ResponseWriter, r *http.Request) {
+	var patch nodePatch
+	if !body(w, r, &patch) {
+		return
+	}
+	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	old, err := s.store.GetNodeConfig(id)
+	if err != nil {
+		result(w, nil, err)
+		return
+	}
+	next := old
+	if ok, _ := patch.apply(w, &next); !ok {
+		return
+	}
+	ins, err := s.store.ListInboundsByNode(id)
+	if err != nil {
+		result(w, nil, err)
+		return
+	}
+	users, err := s.store.ListUsers()
+	if err != nil {
+		result(w, nil, err)
+		return
+	}
+	relays, err := s.store.ListRelays()
+	if err != nil {
+		result(w, nil, err)
+		return
+	}
+	dependent := map[int64]bool{}
+	names, accounts, links := []string{}, []string{}, []string{}
+	inherited := 0
+	now := time.Now().Unix()
+	for _, in := range ins {
+		dependent[in.ID] = true
+		if in.ShareHost == "" {
+			inherited++
+		}
+		names = append(names, fmt.Sprintf("%s (%s/%d)", in.Name, in.Protocol, in.Port))
+	}
+	for _, u := range users {
+		sources := model.UserEntitlementSources(u, u.Memberships, now)
+		for _, in := range ins {
+			if in.Enabled && (model.SourcesAllowInbound(u, sources, old, in) || model.SourcesAllowInbound(u, sources, next, in)) {
+				accounts = append(accounts, u.Username)
+				break
+			}
+		}
+	}
+	for _, relay := range relays {
+		if dependent[relay.EntryInboundID] || relay.ExitInboundID != nil && dependent[*relay.ExitInboundID] || slices.ContainsFunc(relay.BackupExits, func(ref model.RelayExitRef) bool { return ref.ExitInboundID != nil && dependent[*ref.ExitInboundID] }) {
+			links = append(links, relay.Name)
+		}
+	}
+	reply(w, 200, map[string]any{"inbounds": names, "users": accounts, "relays": links, "inherited": inherited, "independent": len(ins) - inherited})
 }
 
 func (s *Server) syncNodeInbounds(id int64) {

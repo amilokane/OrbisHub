@@ -608,6 +608,7 @@ func (s *Server) installBackup(ctx context.Context, b *db.Backup) error {
 		return err
 	}
 	s.restoreEpoch.Add(1)
+	s.externalPreviews = nil
 	if s.ipGuard != nil {
 		s.ipGuard.clearAll()
 	}

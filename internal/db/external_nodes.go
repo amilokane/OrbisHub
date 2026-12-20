@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"strings"
@@ -9,7 +10,7 @@ import (
 	"github.com/orbishub/orbishub/internal/model"
 )
 
-const externalNodeCols = `id,name,protocol,host,port,config_json,raw_uri,tags,enabled,sort_order,remark,created_at,updated_at,subscription_id`
+const externalNodeCols = `id,name,protocol,host,port,config_json,raw_uri,tags,enabled,sort_order,remark,created_at,updated_at,subscription_id,scope,owner_id,alias,favorite,hidden`
 
 func encodeTags(tags []string) string {
 	if tags == nil {
@@ -28,7 +29,7 @@ func scanExternalNodeFields(row interface{ Scan(...any) error }, withSubscriptio
 	var tags string
 	var subID sql.NullInt64
 	fields := []any{&n.ID, &n.Name, &n.Protocol, &n.Host, &n.Port, &n.ConfigJSON,
-		&n.RawURI, &tags, &n.Enabled, &n.SortOrder, &n.Remark, &n.CreatedAt, &n.UpdatedAt, &subID}
+		&n.RawURI, &tags, &n.Enabled, &n.SortOrder, &n.Remark, &n.CreatedAt, &n.UpdatedAt, &subID, &n.Scope, &n.OwnerID, &n.Alias, &n.Favorite, &n.Hidden}
 	if withSubscriptionName {
 		fields = append(fields, &n.SubscriptionName)
 	}
@@ -84,8 +85,8 @@ func (s *Store) CreateExternalNodes(nodes []model.ExternalNode) ([]model.Externa
 	}
 	defer tx.Rollback()
 	stmt, err := tx.Prepare(`INSERT INTO external_nodes
-		(name,protocol,host,port,config_json,raw_uri,tags,enabled,sort_order,remark,created_at,updated_at,subscription_id)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING ` + externalNodeCols)
+		(name,protocol,host,port,config_json,raw_uri,tags,enabled,sort_order,remark,created_at,updated_at,subscription_id,scope,owner_id,alias,favorite,hidden)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING ` + externalNodeCols)
 	if err != nil {
 		return nil, err
 	}
@@ -94,7 +95,7 @@ func (s *Store) CreateExternalNodes(nodes []model.ExternalNode) ([]model.Externa
 	out := make([]model.ExternalNode, 0, len(nodes))
 	for _, n := range nodes {
 		row, err := scanExternalNode(stmt.QueryRow(n.Name, n.Protocol, n.Host, n.Port, n.ConfigJSON,
-			n.RawURI, encodeTags(n.Tags), n.Enabled, n.SortOrder, n.Remark, now, now, n.SubscriptionID))
+			n.RawURI, encodeTags(n.Tags), n.Enabled, n.SortOrder, n.Remark, now, now, n.SubscriptionID, n.Scope, n.OwnerID, n.Alias, n.Favorite, n.Hidden))
 		if err != nil {
 			return nil, err
 		}
@@ -107,10 +108,27 @@ func (s *Store) CreateExternalNodes(nodes []model.ExternalNode) ([]model.Externa
 }
 
 func (s *Store) UpdateExternalNode(n model.ExternalNode) error {
-	return affected(s.DB.Exec(`UPDATE external_nodes SET name=?,protocol=?,host=?,port=?,config_json=?,
-		raw_uri=?,tags=?,enabled=?,sort_order=?,remark=?,updated_at=? WHERE id=?`,
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var changed bool
+	if err = tx.QueryRow("SELECT scope<>? OR owner_id<>? FROM external_nodes WHERE id=?", n.Scope, n.OwnerID, n.ID).Scan(&changed); err != nil {
+		return err
+	}
+	if err = affected(tx.Exec(`UPDATE external_nodes SET name=?,protocol=?,host=?,port=?,config_json=?,
+		raw_uri=?,tags=?,enabled=?,sort_order=?,remark=?,updated_at=?,scope=?,owner_id=?,alias=?,favorite=?,hidden=? WHERE id=?`,
 		n.Name, n.Protocol, n.Host, n.Port, n.ConfigJSON, n.RawURI, encodeTags(n.Tags),
-		n.Enabled, n.SortOrder, n.Remark, time.Now().UTC(), n.ID))
+		n.Enabled, n.SortOrder, n.Remark, time.Now().UTC(), n.Scope, n.OwnerID, n.Alias, n.Favorite, n.Hidden, n.ID)); err != nil {
+		return err
+	}
+	if changed {
+		if err := prunePolicies(context.Background(), tx, map[int64]bool{n.ID: true}); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) DeleteExternalNode(id int64) error {
@@ -127,6 +145,9 @@ func (s *Store) DeleteExternalNode(id int64) error {
 		if _, err := tx.Exec(`UPDATE external_subscriptions SET node_count=(SELECT COUNT(*) FROM external_nodes WHERE subscription_id=?) WHERE id=?`, subID.Int64, subID.Int64); err != nil {
 			return err
 		}
+	}
+	if err := pruneUserPolicies(context.Background(), tx); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -178,6 +199,9 @@ func (s *Store) DeleteExternalNodes(ids []int64) (int64, error) {
 	if _, err := tx.Exec(`UPDATE external_subscriptions SET node_count=(SELECT COUNT(*) FROM external_nodes WHERE subscription_id=external_subscriptions.id)`); err != nil {
 		return 0, err
 	}
+	if err := pruneUserPolicies(context.Background(), tx); err != nil {
+		return 0, err
+	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
@@ -201,8 +225,21 @@ func (s *Store) DeleteAllExternalNodes() (int64, error) {
 	if _, err := tx.Exec(`UPDATE external_subscriptions SET node_count=0`); err != nil {
 		return 0, err
 	}
+	if err := pruneUserPolicies(context.Background(), tx); err != nil {
+		return 0, err
+	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
 	return n, nil
+}
+
+// SetExternalHidden changes only the delivery preference. Relay targets remain available.
+func (s *Store) SetExternalHidden(ids []int64, hidden bool) error {
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	_, err = s.DB.Exec("UPDATE external_nodes SET hidden=?,updated_at=? WHERE id IN (SELECT value FROM json_each(?))", hidden, time.Now().UTC(), string(raw))
+	return err
 }

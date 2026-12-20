@@ -75,6 +75,9 @@ type Modal = { type: "form"; relay?: Relay } | { type: "delete"; relay: Relay };
 async function refreshRelays() {
   await Promise.all([
     client.invalidateQueries({ queryKey: ["relays"] }),
+    client.invalidateQueries({ queryKey: ["inbounds"] }),
+    client.invalidateQueries({ queryKey: ["users"] }),
+    client.invalidateQueries({ queryKey: ["policy-groups"] }),
     client.invalidateQueries({ queryKey: ["nodes"] }),
   ]);
 }

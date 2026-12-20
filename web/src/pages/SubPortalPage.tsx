@@ -4,7 +4,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { Box, Megaphone, RefreshCw, Waypoints } from "lucide-react";
+import { Box, Megaphone, RefreshCw, Waypoints, X } from "lucide-react";
 import { Fragment, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
@@ -12,19 +12,11 @@ import { toast } from "sonner";
 import type { PublicSubInfo } from "../api";
 import { appPath } from "../appPath";
 import { Controls } from "../components/Controls";
-import {
-  Brand,
-  ConfirmDialog,
-  EmptyState,
-  ErrorState,
-} from "../components/common";
+import { Brand, EmptyState, ErrorState } from "../components/common";
 import { Button, Card, Skeleton } from "../components/ui";
 import { AccountCard } from "../features/portal/AccountCard";
 import { EndpointDirectory } from "../features/portal/EndpointDirectory";
-import {
-  SubscriptionCard,
-  SubscriptionQRCard,
-} from "../features/portal/SubscriptionCard";
+import { SubscriptionCard } from "../features/portal/SubscriptionCard";
 import { TelegramBindCard } from "../features/portal/TelegramBindCard";
 import "../features/portal/portal.css";
 
@@ -123,7 +115,7 @@ function RelayBinding({
       }}
     >
       <h3 id={id}>
-        <Waypoints size={16} aria-hidden="true" />
+        <Waypoints size={15} aria-hidden="true" />
         {t("portalUI.relayTitle")}
       </h3>
       <p id={`${id}-hint`}>
@@ -213,7 +205,8 @@ export default function SubPortalPage() {
   const segment = pathname.split("/").filter(Boolean).at(-1) ?? "";
   const relay = new URLSearchParams(search).get("relay")?.trim() ?? "";
   const query = useQuery(portalQuery(segment, relay, t("portalUI.loadError")));
-  const [confirmReset, setConfirmReset] = useState(false);
+  const [dismissedAnn, setDismissedAnn] = useState<string | null>(null);
+
   const resetToken = useMutation({
     mutationFn: async () => {
       const token = decodeURIComponent(segment);
@@ -228,7 +221,6 @@ export default function SubPortalPage() {
       return (await res.json()) as { sub_token: string; portal_url: string };
     },
     onSuccess: (res) => {
-      setConfirmReset(false);
       toast.success(t("portalUI.tokenResetSuccess"));
       if (res.portal_url) {
         window.location.replace(res.portal_url);
@@ -236,11 +228,13 @@ export default function SubPortalPage() {
     },
     onError: (e) => toast.error(e.message),
   });
+
   async function refresh() {
     const result = await query.refetch({ cancelRefetch: false });
     if (result.isError) toast.error(t("portalUI.loadError"));
     else if (result.data) toast.success(t("portalUI.refreshed"));
   }
+
   const info = query.data;
   const endpoints = info?.endpoints ?? [];
   const residential = endpoints.filter((endpoint) => endpoint.relay_required);
@@ -257,6 +251,10 @@ export default function SubPortalPage() {
   ).length;
   const onlineCount = endpoints.filter((endpoint) => endpoint.online).length;
   const refreshLabel = t(query.isFetching ? "portalUI.refreshing" : "refresh");
+  const announcementText = info?.announcement?.trim() ?? "";
+  const showAnnouncement =
+    Boolean(announcementText) && dismissedAnn !== announcementText;
+  const showTelegram = Boolean(info?.tg_bind_enabled || info?.tg_binding);
 
   return (
     <div className="portal">
@@ -272,7 +270,7 @@ export default function SubPortalPage() {
               title={refreshLabel}
               onClick={refresh}
             >
-              <RefreshCw size={15} aria-hidden="true" />
+              <RefreshCw size={14} aria-hidden="true" />
               <span>{refreshLabel}</span>
             </Button>
             <Controls />
@@ -282,57 +280,59 @@ export default function SubPortalPage() {
       <main className="portalContent" aria-label={t("portal")}>
         {info ? (
           <Fragment key={segment}>
-            {info.announcement?.trim() && (
+            {showAnnouncement && (
               <Card className="portalAnnouncement" role="note">
-                <Megaphone size={16} aria-hidden="true" />
-                <div>
-                  <strong>{t("portalUI.announcement")}</strong>
-                  <p>{info.announcement}</p>
-                </div>
+                <Megaphone size={14} aria-hidden="true" />
+                <p>{announcementText}</p>
+                <Button
+                  className="iconBtn ghost sm"
+                  aria-label={t("close")}
+                  onClick={() => setDismissedAnn(announcementText)}
+                >
+                  <X size={13} aria-hidden="true" />
+                </Button>
               </Card>
             )}
-            <div className="portalMainGrid">
-              <div className="portalPrimaryCol">
-                <AccountCard
-                  info={info}
-                  online={onlineCount}
-                  total={monitoredCount}
-                  onResetToken={
-                    info.allow_token_reset && info.status !== "disabled"
-                      ? () => setConfirmReset(true)
-                      : undefined
-                  }
-                />
-                <SubscriptionCard info={info} hideQR>
-                  {residential.length > 0 && (
-                    <RelayBinding
-                      key={relay}
-                      segment={segment}
-                      relay={relay}
-                      candidates={candidates}
-                      blocked={residential.every(
-                        (endpoint) => endpoint.block_cn_inbound,
-                      )}
-                    />
-                  )}
-                </SubscriptionCard>
-              </div>
-              <aside className="portalSideRail">
-                <SubscriptionQRCard
-                  urls={{ ...info.urls, auto: info.urls.auto || info.sub_url }}
-                  profileName={info.username}
-                  disabled={info.status !== "active"}
-                />
-                <TelegramBindCard
-                  segment={segment}
-                  info={info}
-                  onRefresh={async () => {
-                    const res = await query.refetch({ cancelRefetch: false });
-                    return res.data;
-                  }}
-                />
-              </aside>
+
+            <AccountCard info={info} />
+
+            <div className={`portalMidGrid${showTelegram ? " withRail" : ""}`}>
+              <SubscriptionCard
+                info={info}
+                resetting={resetToken.isPending}
+                onResetToken={
+                  info.allow_token_reset && info.status !== "disabled"
+                    ? () => resetToken.mutate()
+                    : undefined
+                }
+              >
+                {residential.length > 0 && (
+                  <RelayBinding
+                    key={relay}
+                    segment={segment}
+                    relay={relay}
+                    candidates={candidates}
+                    blocked={residential.every(
+                      (endpoint) => endpoint.block_cn_inbound,
+                    )}
+                  />
+                )}
+              </SubscriptionCard>
+
+              {showTelegram && (
+                <aside className="portalRailCol">
+                  <TelegramBindCard
+                    segment={segment}
+                    info={info}
+                    onRefresh={async () => {
+                      const res = await query.refetch({ cancelRefetch: false });
+                      return res.data;
+                    }}
+                  />
+                </aside>
+              )}
             </div>
+
             <EndpointDirectory
               endpoints={endpoints}
               accountStatus={info.status}
@@ -361,17 +361,6 @@ export default function SubPortalPage() {
           </Card>
         ) : (
           <EmptyState title={t("missingSub")} desc={t("missingHint")} />
-        )}
-        {confirmReset && (
-          <ConfirmDialog
-            variant="danger"
-            title={t("portalUI.resetTokenTitle")}
-            message={t("portalUI.resetTokenConfirm")}
-            confirmLabel={t("portalUI.resetTokenButton")}
-            busy={resetToken.isPending}
-            onClose={() => setConfirmReset(false)}
-            onConfirm={() => resetToken.mutate()}
-          />
         )}
       </main>
     </div>

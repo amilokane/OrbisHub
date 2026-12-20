@@ -2,17 +2,14 @@ import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import {
-  type ExternalSubscription,
-  type ExternalSubscriptionSyncResult,
-  api,
-} from "../../api";
+import { type ExternalSubscription, api } from "../../api";
 import { Button, Dialog, Input, Label, Select } from "../../components/ui";
 import { invalidateExternalNodes, splitTags } from "./model";
 
-const intervalPresets = [0, 60, 360, 720, 1440] as const;
+import { ExternalAccessFields, initialAccess } from "./ExternalAccessFields";
+export const intervalPresets = [0, 60, 360, 720, 1440] as const;
 
-function guessNameFromUrl(raw: string): string {
+export function guessNameFromUrl(raw: string): string {
   try {
     const u = new URL(raw.trim());
     return u.hostname || "";
@@ -25,11 +22,11 @@ export function ExternalSubscriptionModal({
   item,
   onClose,
 }: {
-  item?: ExternalSubscription;
+  item: ExternalSubscription;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
-  const isEdit = Boolean(item);
+  const [access, setAccess] = useState(initialAccess(item));
   const [name, setName] = useState(item?.name ?? "");
   const [url, setUrl] = useState(item?.url ?? "");
   const [userAgent, setUserAgent] = useState(item?.user_agent ?? "");
@@ -52,11 +49,11 @@ export function ExternalSubscriptionModal({
           JSON.stringify(splitTags(tags)) !== JSON.stringify(item.tags ?? []) ||
           userAgent !== item.user_agent),
     );
-  const save = useMutation<
-    ExternalSubscription | ExternalSubscriptionSyncResult
-  >({
+  const save = useMutation<ExternalSubscription>({
     mutationFn: () => {
       const payload = {
+        ...access,
+        updated_at: item.updated_at,
         name: name.trim(),
         url: url.trim(),
         user_agent: userAgent,
@@ -66,36 +63,20 @@ export function ExternalSubscriptionModal({
         enabled,
         sync_interval_minutes: interval,
       };
-      if (item) {
-        return api<ExternalSubscription>(
-          `external-subscriptions/${item.id}`,
-          "PUT",
-          { ...payload, sync_now: syncNow },
-        );
-      }
-      return api<ExternalSubscriptionSyncResult>(
-        "external-subscriptions",
-        "POST",
-        { ...payload, sync_now: true },
+      return api<ExternalSubscription>(
+        `external-subscriptions/${item.id}?review=1`,
+        "PUT",
+        { ...payload, sync_now: syncNow },
       );
     },
     onSuccess: async (res) => {
       await invalidateExternalNodes();
-      if (isEdit && syncNow && "last_error" in res && res.last_error) {
+      if (res.review_pending) toast.warning(t("externalNodes.reviewPending"));
+      else if (syncNow && res.last_error)
         toast.warning(
           t("externalNodes.subSavedSyncError", { reason: res.last_error }),
         );
-      } else if (!("synced" in res)) {
-        toast.success(t("externalNodes.subSaved"));
-      } else if (res.sync_error || res.subscription.last_error) {
-        toast.warning(
-          t("externalNodes.subSavedSyncError", {
-            reason: res.sync_error || res.subscription.last_error,
-          }),
-        );
-      } else {
-        toast.success(t("externalNodes.subSynced", { n: res.synced }));
-      }
+      else toast.success(t("externalNodes.subSaved"));
       onClose();
     },
   });
@@ -106,14 +87,10 @@ export function ExternalSubscriptionModal({
     intervalOptions.sort((a, b) => a - b);
   }
 
-  const canSubmit =
-    !save.isPending && name.trim().length > 0 && url.trim().length > 0;
+  const canSubmit = !save.isPending && name.trim().length > 0;
 
   return (
-    <Dialog
-      title={t(isEdit ? "externalNodes.editSub" : "externalNodes.addSub")}
-      onClose={onClose}
-    >
+    <Dialog title={t("externalNodes.editSub")} onClose={onClose}>
       <form
         className="externalForm"
         onSubmit={(e) => {
@@ -134,11 +111,10 @@ export function ExternalSubscriptionModal({
           {t("externalNodes.subscriptionUrl")}
           <Input
             type="url"
-            required
             className="font-mono"
             spellCheck={false}
             autoCapitalize="none"
-            placeholder={t("externalNodes.subscriptionUrlPlaceholder")}
+            placeholder={t("externalNodes.keepURL")}
             value={url}
             onChange={(e) => {
               const next = e.target.value;
@@ -211,24 +187,27 @@ export function ExternalSubscriptionModal({
           />
           <span>{t("externalNodes.subEnabled")}</span>
         </label>
-        {isEdit && (
-          <label className="externalSelectToggle">
-            <input
-              type="checkbox"
-              className="externalCheckbox"
-              checked={syncNow}
-              onChange={(e) => setSyncOverride(e.target.checked)}
-            />
-            {t("externalNodes.syncAfterSave")}
-          </label>
-        )}
+        <ExternalAccessFields value={access} set={setAccess} />
+
+        <label className="externalSelectToggle">
+          <input
+            type="checkbox"
+            className="externalCheckbox"
+            checked={syncNow}
+            onChange={(e) => setSyncOverride(e.target.checked)}
+          />
+          {t("externalNodes.syncAfterSave")}
+        </label>
+        {item.scope === "shared" &&
+          (access.scope !== item.scope ||
+            access.owner_id !== item.owner_id) && (
+            <p role="alert">{t("externalNodes.grantsReset")}</p>
+          )}
         {save.error && <p role="alert">{save.error.message}</p>}
         <div className="externalFooter">
           <Button onClick={onClose}>{t("cancel")}</Button>
           <Button className="primary" type="submit" disabled={!canSubmit}>
-            {save.isPending
-              ? t("loading")
-              : t(isEdit ? "save" : "externalNodes.createAndSync")}
+            {save.isPending ? t("loading") : t("save")}
           </Button>
         </div>
       </form>

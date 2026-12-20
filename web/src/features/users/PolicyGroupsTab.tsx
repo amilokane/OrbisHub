@@ -36,7 +36,7 @@ import {
 } from "../../components/ui";
 import { ConfigHistoryModal } from "../revisions/ConfigHistoryModal";
 import { GroupMembersModal } from "./GroupMembersModal";
-import { PolicyFields, policyDraft } from "./UserForm";
+import { PolicyFields, policyDraft } from "./PolicyFields";
 import { invalidateUserData } from "./userOperations";
 
 const GROUP_COLORS = [

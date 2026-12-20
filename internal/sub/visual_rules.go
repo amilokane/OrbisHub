@@ -218,35 +218,65 @@ func RenderWithVisualRules(format string, eps []Endpoint, baseContent string, ru
 		return nil, nil, nil, FormatCapabilityDiff(format), err
 	}
 	ordered := OrderEndpoints(eps, rules)
-	orderedNames = make([]string, 0, len(ordered))
-	for _, ep := range ordered {
-		orderedNames = append(orderedNames, ep.Name)
+	orderedNames = ClientNames(format, ordered)
+	available := make(map[string]bool, len(orderedNames))
+	for _, name := range orderedNames {
+		available[name] = true
 	}
 	groupCounts = make(map[string]int, len(rules.Groups))
 	groupProxies := make(map[string][]string, len(rules.Groups))
+	byName := make(map[string]model.VisualProxyGroupRule, len(rules.Groups))
 	for _, g := range rules.Groups {
+		byName[g.Name] = g
+	}
+	// ValidateVisualRules rejects cycles. Resolve children first so an empty
+	// nested group cannot turn into an implicit direct route.
+	var resolve func(string) []string
+	resolve = func(name string) []string {
+		if members, ok := groupProxies[name]; ok {
+			return members
+		}
+		g := byName[name]
 		var members []string
-		for _, c := range g.ChildGroups {
-			members = append(members, c)
+		for _, child := range g.ChildGroups {
+			switch child {
+			case "DIRECT":
+				if format == "singbox" {
+					child = "direct"
+				}
+			case "REJECT":
+				if format == "singbox" {
+					continue
+				}
+			default:
+				if len(resolve(child)) == 0 {
+					continue
+				}
+			}
+			members = append(members, child)
 		}
 		for _, ep := range ordered {
-			if matchEndpointRule(ep, g) {
+			if available[ep.Name] && matchEndpointRule(ep, g) {
 				members = append(members, ep.Name)
 			}
 		}
-		groupCounts[g.Name] = len(members)
-		if len(members) == 0 {
-			members = []string{"DIRECT"}
-		}
-		groupProxies[g.Name] = members
+		groupCounts[name] = len(members)
+		groupProxies[name] = members
+		return members
 	}
-
+	active := make([]model.VisualProxyGroupRule, 0, len(rules.Groups))
+	for _, group := range rules.Groups {
+		if len(resolve(group.Name)) > 0 {
+			active = append(active, group)
+		}
+	}
+	opts.visualGroups = len(rules.Groups) > 0
 	diff = FormatCapabilityDiff(format)
 	raw, _, err := RenderWithOptions(format, ordered, baseContent, opts)
 	if err != nil {
 		return nil, orderedNames, groupCounts, diff, err
 	}
-	if len(rules.Groups) == 0 {
+	if len(active) == 0 {
 		return raw, orderedNames, groupCounts, diff, nil
 	}
 
@@ -256,7 +286,7 @@ func RenderWithVisualRules(format string, eps []Endpoint, baseContent string, ru
 		var doc map[string]any
 		if uerr := yaml.Unmarshal(raw, &doc); uerr == nil && doc != nil {
 			var visualGroups []map[string]any
-			for _, g := range rules.Groups {
+			for _, g := range active {
 				gType := g.Type
 				if gType == "" {
 					gType = "select"
@@ -280,7 +310,7 @@ func RenderWithVisualRules(format string, eps []Endpoint, baseContent string, ru
 				}
 				visualGroups = append(visualGroups, entry)
 			}
-			doc["proxy-groups"] = visualGroups
+			doc["proxy-groups"] = mergeNamed(visualGroups, doc["proxy-groups"], "name")
 			if out, merr := yaml.Marshal(doc); merr == nil {
 				return out, orderedNames, groupCounts, diff, nil
 			}
@@ -288,24 +318,8 @@ func RenderWithVisualRules(format string, eps []Endpoint, baseContent string, ru
 	case "singbox":
 		var doc map[string]any
 		if uerr := json.Unmarshal(raw, &doc); uerr == nil && doc != nil {
-			outbounds, _ := doc["outbounds"].([]any)
-			var filtered []any
-			visualNames := map[string]bool{}
-			for _, g := range rules.Groups {
-				visualNames[g.Name] = true
-			}
-			for _, ob := range outbounds {
-				m, ok := ob.(map[string]any)
-				if ok {
-					tag, _ := m["tag"].(string)
-					if visualNames[tag] {
-						continue
-					}
-				}
-				filtered = append(filtered, ob)
-			}
-			var prepended []any
-			for _, g := range rules.Groups {
+			var prepended []obj
+			for _, g := range active {
 				sbType := "selector"
 				if g.Type == "url-test" || g.Type == "fallback" || g.Type == "load-balance" {
 					sbType = "urltest"
@@ -329,7 +343,7 @@ func RenderWithVisualRules(format string, eps []Endpoint, baseContent string, ru
 				}
 				prepended = append(prepended, entry)
 			}
-			doc["outbounds"] = append(prepended, filtered...)
+			doc["outbounds"] = mergeNamed(prepended, doc["outbounds"], "tag")
 			if out, merr := json.MarshalIndent(doc, "", "  "); merr == nil {
 				return out, orderedNames, groupCounts, diff, nil
 			}

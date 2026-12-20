@@ -1,4 +1,5 @@
 import {
+  ArrowUpRight,
   Box,
   ChevronDown,
   Download,
@@ -11,12 +12,12 @@ import {
   Monitor,
   QrCode,
   Rocket,
+  RotateCcw,
   Shield,
-  Smartphone,
   Squirrel,
   Zap,
 } from "lucide-react";
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { PublicSubInfo } from "../../api";
 import { CopyButton } from "../../components/common";
@@ -29,7 +30,15 @@ import {
 } from "../subscriptionLinks";
 import "./subscription-card.css";
 
-type Platform = "ios" | "android" | "macos" | "windows" | "linux";
+type Platform = "windows" | "macos" | "ios" | "android" | "linux";
+
+const platformOrder: Platform[] = [
+  "windows",
+  "macos",
+  "ios",
+  "android",
+  "linux",
+];
 
 function detectPlatform(): Platform {
   if (typeof navigator === "undefined") return "windows";
@@ -76,9 +85,28 @@ const clients = [
     platforms: ["ios", "macos"] as Platform[],
   },
   {
+    key: "stash",
+    label: "dashboard.clients.stash",
+    name: "Stash",
+    icon: Layers,
+    platforms: ["ios", "macos"] as Platform[],
+  },
+  {
     key: "egern",
     label: "dashboard.clients.egern",
     icon: Squirrel,
+    platforms: ["ios", "macos"] as Platform[],
+  },
+  {
+    key: "surge",
+    label: "dashboard.clients.surge",
+    icon: Zap,
+    platforms: ["ios", "macos"] as Platform[],
+  },
+  {
+    key: "loon",
+    label: "dashboard.clients.loon",
+    icon: Feather,
     platforms: ["ios", "macos"] as Platform[],
   },
   {
@@ -94,25 +122,6 @@ const clients = [
     icon: Shield,
     platforms: ["windows", "android", "macos", "linux", "ios"] as Platform[],
   },
-  {
-    key: "surge",
-    label: "dashboard.clients.surge",
-    icon: Zap,
-    platforms: ["ios", "macos"] as Platform[],
-  },
-  {
-    key: "loon",
-    label: "dashboard.clients.loon",
-    icon: Feather,
-    platforms: ["ios", "macos"] as Platform[],
-  },
-  {
-    key: "stash",
-    label: "dashboard.clients.stash",
-    name: "Stash",
-    icon: Layers,
-    platforms: ["ios", "macos"] as Platform[],
-  },
 ] as const;
 
 const formats = [
@@ -125,96 +134,13 @@ const formats = [
   { key: "uri", label: "uri", ext: "TXT" },
 ] as const;
 
-export function SubscriptionQRCard({
-  urls,
-  profileName,
-  disabled = false,
-}: {
-  urls: PublicSubInfo["urls"];
-  profileName?: string;
-  disabled?: boolean;
-}) {
-  const { t } = useTranslation();
-  const [qrMode, setQrMode] = useState<"sub" | "rocket">("sub");
-  const auto = webUrl(urls.auto);
-  const links = clientImportLinks(urls, profileName);
-  const rocketQR = qrMode === "rocket" && Boolean(links.rocket);
-  const pausedLabel = t("portalUI.servicePaused", "Service paused");
-  if (!auto) return null;
-  return (
-    <Card className="portalRailQRCard">
-      {links.rocket && (
-        <fieldset
-          className="portalQRMode"
-          aria-label={t("portalUI.qr")}
-          disabled={disabled}
-        >
-          <Button aria-pressed={!rocketQR} onClick={() => setQrMode("sub")}>
-            {t("portalUI.qrUniversal", "Universal")}
-          </Button>
-          <Button aria-pressed={rocketQR} onClick={() => setQrMode("rocket")}>
-            {t("dashboard.clients.shadowrocket")}
-          </Button>
-        </fieldset>
-      )}
-      {disabled ? (
-        <div className="portalQRPaused" aria-hidden="true">
-          <QrCode size={40} strokeWidth={1.4} />
-        </div>
-      ) : (
-        <QRCodeSvg value={rocketQR ? links.rocket : auto} />
-      )}
-      <p className="portalRailQRCaption">
-        {disabled
-          ? pausedLabel
-          : rocketQR
-            ? t(
-                "portalUI.qrRocketHint",
-                "Scan with the system camera or Shadowrocket to import the subscription.",
-              )
-            : t(
-                "portalUI.qrClientHint",
-                "Scan with your proxy client to import the subscription.",
-              )}
-      </p>
-    </Card>
-  );
-}
-
-export function SubscriptionCard({
-  info,
-  hideQR = false,
-  children,
-}: { info: PublicSubInfo; hideQR?: boolean; children?: ReactNode }) {
-  const { t } = useTranslation();
-  return (
-    <Card className="portalSubscription">
-      <SubscriptionLinks
-        urls={{ ...info.urls, auto: info.urls.auto || info.sub_url }}
-        profileName={info.username}
-        disabled={info.status !== "active"}
-        hideQR={hideQR}
-        disabledMessage={
-          info.status !== "active"
-            ? t(
-                `portalUI.inactiveReasons.${info.status}`,
-                t("inactiveNotice", { status: t(info.status) }),
-              )
-            : undefined
-        }
-      >
-        {children}
-      </SubscriptionLinks>
-    </Card>
-  );
-}
-
 function SubscriptionAction({
   href,
   disabled,
   download,
   className,
   label,
+  title,
   children,
 }: {
   href: string;
@@ -222,19 +148,26 @@ function SubscriptionAction({
   download?: boolean;
   className?: string;
   label?: string;
+  title?: string;
   children: ReactNode;
 }) {
   if (disabled) {
     return (
-      <Button disabled className={className} aria-label={label}>
+      <Button
+        disabled
+        className={className}
+        aria-label={label}
+        title={title ?? label}
+      >
         {children}
       </Button>
     );
   }
   return (
     <a
-      className={`btn ${className ?? ""}`}
+      className={className ?? "btn"}
       aria-label={label}
+      title={title ?? label}
       href={download ? downloadConfigUrl(href) : href}
       download={download}
     >
@@ -243,6 +176,380 @@ function SubscriptionAction({
   );
 }
 
+export function SubscriptionCard({
+  info,
+  onResetToken,
+  resetting = false,
+  children,
+}: {
+  info: PublicSubInfo;
+  onResetToken?: () => void;
+  resetting?: boolean;
+  children?: ReactNode;
+}) {
+  const { t } = useTranslation();
+  const urls = useMemo(
+    () => ({ ...info.urls, auto: info.urls.auto || info.sub_url }),
+    [info.urls, info.sub_url],
+  );
+  const disabled = info.status !== "active";
+  const disabledMessage = disabled
+    ? t(
+        `portalUI.inactiveReasons.${info.status}`,
+        t("inactiveNotice", { status: t(info.status) }),
+      )
+    : undefined;
+
+  const detectedPlatform = useMemo(detectPlatform, []);
+  const [selectedPlatform, setSelectedPlatform] =
+    useState<Platform>(detectedPlatform);
+  const [revealed, setRevealed] = useState(false);
+  const [qrOpen, setQrOpen] = useState(false);
+  const [qrMode, setQrMode] = useState<"sub" | "rocket">("sub");
+  const [formatsOpen, setFormatsOpen] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const qrWrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!qrOpen) return;
+    function onDocClick(event: MouseEvent) {
+      if (
+        qrWrapRef.current &&
+        !qrWrapRef.current.contains(event.target as Node)
+      ) {
+        setQrOpen(false);
+      }
+    }
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setQrOpen(false);
+    }
+    document.addEventListener("mousedown", onDocClick);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [qrOpen]);
+
+  const auto = webUrl(urls.auto);
+  const displayUrl = useMemo(
+    () => (revealed ? auto : maskSubscriptionUrl(auto)),
+    [auto, revealed],
+  );
+  const links = useMemo(
+    () => clientImportLinks(urls, info.username),
+    [urls, info.username],
+  );
+  const rocketQR = qrMode === "rocket" && Boolean(links.rocket);
+  const pausedLabel = t("portalUI.servicePaused", "Service paused");
+
+  const availableClients = useMemo(
+    () => clients.filter((client) => Boolean(links[client.key])),
+    [links],
+  );
+  const availablePlatforms = useMemo(
+    () =>
+      platformOrder.filter((p) =>
+        availableClients.some((client) => client.platforms.includes(p)),
+      ),
+    [availableClients],
+  );
+  const activePlatform = availablePlatforms.includes(selectedPlatform)
+    ? selectedPlatform
+    : (availablePlatforms[0] ?? detectedPlatform);
+  const platformClients = useMemo(
+    () =>
+      availableClients.filter((client) =>
+        client.platforms.includes(activePlatform),
+      ),
+    [availableClients, activePlatform],
+  );
+  const availableFormats = useMemo(
+    () =>
+      formats
+        .map((format) => ({ ...format, url: webUrl(urls[format.key]) }))
+        .filter((format) => format.url),
+    [urls],
+  );
+
+  return (
+    <Card className="portalSubSplit">
+      <div className="portalSubLeft">
+        <div className="portalSubLeftTop">
+          <div className="portalSubHead">
+            <h2>{t("portalUI.subscriptionLink")}</h2>
+            {!disabled && (
+              <span className="portalSubBadgeHint">
+                {t("portalUI.noShareHint")}
+              </span>
+            )}
+          </div>
+          {disabled ? (
+            <p className="portalSubscriptionNotice">
+              {disabledMessage || pausedLabel}
+            </p>
+          ) : (
+            <p className="portalSubDesc">{t("subscriptionShare.hint")}</p>
+          )}
+
+          {auto ? (
+            <div className="portalUrlToolbar">
+              <div className="portalUrlBox">
+                <Link2 size={13} aria-hidden="true" />
+                <span
+                  className="portalUrlText"
+                  dir="ltr"
+                  title={revealed ? auto : undefined}
+                >
+                  {displayUrl}
+                </span>
+                <button
+                  type="button"
+                  className="portalUrlEye"
+                  aria-label={t(
+                    revealed ? "portalUI.hideUrl" : "portalUI.revealUrl",
+                  )}
+                  title={t(
+                    revealed ? "portalUI.hideUrl" : "portalUI.revealUrl",
+                  )}
+                  aria-pressed={revealed}
+                  onClick={() => setRevealed((v) => !v)}
+                >
+                  {revealed ? <EyeOff size={14} /> : <Eye size={14} />}
+                </button>
+              </div>
+              <div className="portalUrlBtns">
+                <CopyButton
+                  className="primary portalCopyBtn"
+                  value={auto}
+                  label={t("copySub")}
+                />
+                <div className="portalQrWrap" ref={qrWrapRef}>
+                  <Button
+                    className="iconBtn portalQrBtn"
+                    aria-label={t("portalUI.qr")}
+                    title={t("portalUI.qr")}
+                    aria-expanded={qrOpen}
+                    onClick={() => setQrOpen((v) => !v)}
+                  >
+                    <QrCode size={15} aria-hidden="true" />
+                  </Button>
+                  {qrOpen && (
+                    <div className="portalQrPopover">
+                      {links.rocket && (
+                        <fieldset
+                          className="portalQRMode"
+                          aria-label={t("portalUI.qr")}
+                          disabled={disabled}
+                        >
+                          <Button
+                            aria-pressed={!rocketQR}
+                            onClick={() => setQrMode("sub")}
+                          >
+                            {t("portalUI.qrUniversal", "Universal")}
+                          </Button>
+                          <Button
+                            aria-pressed={rocketQR}
+                            onClick={() => setQrMode("rocket")}
+                          >
+                            {t("dashboard.clients.shadowrocket")}
+                          </Button>
+                        </fieldset>
+                      )}
+                      {disabled ? (
+                        <div className="portalQRPaused" aria-hidden="true">
+                          <QrCode size={40} strokeWidth={1.4} />
+                        </div>
+                      ) : (
+                        <QRCodeSvg value={rocketQR ? links.rocket : auto} />
+                      )}
+                      <p className="portalQrCaption">
+                        {disabled
+                          ? pausedLabel
+                          : rocketQR
+                            ? t("portalUI.qrRocketHint")
+                            : t("portalUI.qrClientHint")}
+                      </p>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <p className="portalSubDesc">{t("linkUnavailable")}</p>
+          )}
+        </div>
+
+        <div className="portalSubLeftBottom">
+          <div className="portalSubFoot">
+            <div className="portalSubFootLinks">
+              {auto && (
+                <SubscriptionAction
+                  href={auto}
+                  disabled={disabled}
+                  download
+                  className="portalLinkBtn"
+                >
+                  <Download size={13} aria-hidden="true" />
+                  <span>{t("downloadConfig")}</span>
+                </SubscriptionAction>
+              )}
+              {availableFormats.length > 0 && (
+                <button
+                  type="button"
+                  className={`portalLinkBtn${formatsOpen ? " active" : ""}`}
+                  aria-expanded={formatsOpen}
+                  onClick={() => setFormatsOpen((v) => !v)}
+                >
+                  <span>{t("portalUI.otherFormats")}</span>
+                  <span className="mono">{availableFormats.length}</span>
+                  <ChevronDown
+                    size={12}
+                    aria-hidden="true"
+                    className={formatsOpen ? "rotated" : undefined}
+                  />
+                </button>
+              )}
+            </div>
+            {onResetToken && (
+              <button
+                type="button"
+                className="portalLinkBtn danger"
+                aria-expanded={confirmReset}
+                onClick={() => setConfirmReset((v) => !v)}
+              >
+                <RotateCcw size={12} aria-hidden="true" />
+                <span>{t("portalUI.resetLinkShort")}</span>
+              </button>
+            )}
+          </div>
+
+          {onResetToken && confirmReset && (
+            <div className="portalResetConfirm" role="alert">
+              <span>{t("portalUI.resetConfirmShort")}</span>
+              <div className="portalResetConfirmActions">
+                <Button
+                  className="sm"
+                  disabled={resetting}
+                  onClick={() => setConfirmReset(false)}
+                >
+                  {t("cancel")}
+                </Button>
+                <Button
+                  className="sm danger"
+                  disabled={resetting}
+                  onClick={() => onResetToken()}
+                >
+                  {t("portalUI.confirmReset")}
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {availableClients.length > 0 && (
+        <section className="portalSubRight" aria-label={t("subscribe")}>
+          <div className="portalSubRightHead">
+            <div className="portalSubRightTitle">
+              <h3>{t("subscribe")}</h3>
+              <Badge className="portalDeviceBadge">
+                {t(`portalUI.platform.${detectedPlatform}`)}
+              </Badge>
+            </div>
+            {availablePlatforms.length > 1 && (
+              <fieldset
+                className="segmented portalPlatformSeg"
+                aria-label={t("subscribe")}
+              >
+                {availablePlatforms.map((plat) => (
+                  <button
+                    type="button"
+                    key={plat}
+                    aria-pressed={activePlatform === plat}
+                    onClick={() => setSelectedPlatform(plat)}
+                  >
+                    {t(`portalUI.platformShort.${plat}`)}
+                  </button>
+                ))}
+              </fieldset>
+            )}
+          </div>
+          <div className="portalClientGrid">
+            {platformClients.map((client, idx) => (
+              <SubscriptionAction
+                key={client.key}
+                href={links[client.key]}
+                disabled={disabled}
+                className="portalClientTile"
+              >
+                <span className="portalClientTileLhs">
+                  <client.icon size={14} aria-hidden="true" />
+                  <span className="portalClientTileName">
+                    {"name" in client
+                      ? t(client.label, client.name)
+                      : t(client.label)}
+                  </span>
+                  {idx === 0 && (
+                    <Badge className="portalRecBadge">
+                      {t("portalUI.recommendedBadge")}
+                    </Badge>
+                  )}
+                </span>
+                <ArrowUpRight
+                  size={12}
+                  className="portalClientArrow"
+                  aria-hidden="true"
+                />
+              </SubscriptionAction>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {children && <div className="portalSubAddon">{children}</div>}
+
+      {formatsOpen && availableFormats.length > 0 && (
+        <div className="portalFmtDrawer">
+          <div className="portalFmtGrid">
+            {availableFormats.map(({ key, label, ext, url }) => {
+              const format = t(label);
+              return (
+                <div key={key} className="portalFmtTile">
+                  <div className="portalFmtInfo">
+                    <strong>{format}</strong>
+                    <span className="portalFormatExt">{ext}</span>
+                  </div>
+                  <div className="portalFmtActions">
+                    <CopyButton
+                      value={url}
+                      className="sm ghost"
+                      label={t("copy")}
+                      aria-label={t("subscriptionShare.copyFormat", { format })}
+                    />
+                    <SubscriptionAction
+                      className="btn sm ghost iconBtn"
+                      href={url}
+                      disabled={disabled}
+                      download
+                      label={t("subscriptionShare.downloadFormat", { format })}
+                    >
+                      <Download size={13} aria-hidden="true" />
+                    </SubscriptionAction>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+/**
+ * Retained for admin UserShareModal dialog.
+ */
 export function SubscriptionLinks({
   urls,
   profileName,
@@ -263,8 +570,6 @@ export function SubscriptionLinks({
   const { t } = useTranslation();
   const [qrMode, setQrMode] = useState<"sub" | "rocket">("sub");
   const [revealed, setRevealed] = useState(isShareDialog);
-  const [showAllPlatforms, setShowAllPlatforms] = useState(isShareDialog);
-  const platform = useMemo(detectPlatform, []);
   const auto = webUrl(urls.auto);
   const displayUrl = useMemo(
     () => (revealed ? auto : maskSubscriptionUrl(auto)),
@@ -274,14 +579,6 @@ export function SubscriptionLinks({
   const rocketQR = qrMode === "rocket" && Boolean(links.rocket);
   const pausedLabel = t("portalUI.servicePaused", "Service paused");
   const availableClients = clients.filter((client) => links[client.key]);
-  const recommendedClients = availableClients.filter((client) =>
-    client.platforms.includes(platform),
-  );
-  const visibleClients =
-    showAllPlatforms || recommendedClients.length === 0
-      ? availableClients
-      : recommendedClients;
-  const hiddenClientCount = availableClients.length - visibleClients.length;
   const availableFormats = formats
     .map((format) => ({ ...format, url: webUrl(urls[format.key]) }))
     .filter((format) => format.url);
@@ -348,7 +645,12 @@ export function SubscriptionLinks({
                     {t("openPortal")}
                   </a>
                 ) : (
-                  <SubscriptionAction href={auto} disabled={disabled} download>
+                  <SubscriptionAction
+                    href={auto}
+                    disabled={disabled}
+                    download
+                    className="btn"
+                  >
                     <Download size={15} aria-hidden="true" />
                     {t("downloadConfig")}
                   </SubscriptionAction>
@@ -392,14 +694,8 @@ export function SubscriptionLinks({
               {disabled
                 ? pausedLabel
                 : rocketQR
-                  ? t(
-                      "portalUI.qrRocketHint",
-                      "Scan with the system camera or Shadowrocket to import the subscription.",
-                    )
-                  : t(
-                      "portalUI.qrClientHint",
-                      "Scan with your proxy client to import the subscription.",
-                    )}
+                  ? t("portalUI.qrRocketHint")
+                  : t("portalUI.qrClientHint")}
             </figcaption>
           </figure>
         )}
@@ -407,39 +703,15 @@ export function SubscriptionLinks({
       {availableClients.length > 0 && (
         <section className="portalClientSection">
           <div className="portalClientHeader">
-            <div className="portalClientTitle">
-              <h3>{t("subscribe")}</h3>
-              {!isShareDialog && (
-                <Badge className="portalDeviceBadge">
-                  <Smartphone size={12} aria-hidden="true" />
-                  {t(`portalUI.platform.${platform}`)}
-                </Badge>
-              )}
-            </div>
-            {!isShareDialog &&
-              recommendedClients.length > 0 &&
-              recommendedClients.length < availableClients.length && (
-                <Button
-                  className="sm ghost"
-                  onClick={() => setShowAllPlatforms((v) => !v)}
-                >
-                  {showAllPlatforms
-                    ? t("portalUI.recommendedOnly")
-                    : t("portalUI.showAllClients", { n: hiddenClientCount })}
-                </Button>
-              )}
+            <h3>{t("subscribe")}</h3>
           </div>
           <div className="portalClientLinks">
-            {visibleClients.map((client, idx) => (
+            {availableClients.map((client) => (
               <SubscriptionAction
                 key={client.key}
                 href={links[client.key]}
                 disabled={disabled}
-                className={
-                  !isShareDialog && idx === 0 && !showAllPlatforms
-                    ? "portalRecommendedClient"
-                    : undefined
-                }
+                className="btn"
               >
                 <client.icon size={16} aria-hidden="true" />
                 <span>
@@ -486,7 +758,7 @@ export function SubscriptionLinks({
                     />
                     {!isShareDialog && (
                       <SubscriptionAction
-                        className="sm"
+                        className="btn sm"
                         href={url}
                         disabled={disabled}
                         download

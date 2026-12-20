@@ -46,46 +46,17 @@ type NavLabelKey =
   | "templates"
   | "settings";
 
-type NavSectionLabelKey =
-  | "sidebarUI.groups.infrastructure"
-  | "sidebarUI.groups.deliverySystem";
-
 type NavRoute = readonly [NavLabelKey, string, typeof LayoutDashboard];
 
-interface NavSection {
-  id: string;
-  labelKey?: NavSectionLabelKey;
-  routes: readonly NavRoute[];
-}
-
-const navSections: readonly NavSection[] = [
-  {
-    id: "overview",
-    routes: [["home", "/", LayoutDashboard]],
-  },
-  {
-    id: "infrastructure",
-    labelKey: "sidebarUI.groups.infrastructure",
-    routes: [
-      ["hosts", "/hosts", Server],
-      ["nodes", "/inbounds", Network],
-      ["certificates", "/certificates", ShieldCheck],
-    ],
-  },
-  {
-    id: "deliverySystem",
-    labelKey: "sidebarUI.groups.deliverySystem",
-    routes: [
-      ["users", "/users", Users],
-      ["templates", "/templates", Files],
-      ["settings", "/settings", Settings],
-    ],
-  },
+const allRoutes: readonly NavRoute[] = [
+  ["home", "/", LayoutDashboard],
+  ["hosts", "/hosts", Server],
+  ["nodes", "/inbounds", Network],
+  ["users", "/users", Users],
+  ["templates", "/templates", Files],
+  ["certificates", "/certificates", ShieldCheck],
+  ["settings", "/settings", Settings],
 ];
-
-const allRoutes: readonly NavRoute[] = navSections.flatMap(
-  (section) => section.routes,
-);
 
 type RouteAlert = {
   tone: "danger" | "warning";
@@ -143,50 +114,38 @@ function Sidebar({
         )}
       </div>
       <nav className="sidebarNav" aria-label={t("menu")}>
-        {navSections.map((section, sectionIndex) => (
-          <div className="sidebarSection" key={section.id}>
-            {sectionIndex > 0 &&
-              (collapsed ? (
-                <hr className="sidebarDivider" />
-              ) : (
-                section.labelKey && (
-                  <div className="sidebarGroupLabel">{t(section.labelKey)}</div>
-                )
-              ))}
-            <ul>
-              {section.routes.map(([label, url, Icon]) => {
-                const alert = alerts[url];
-                const itemTitle = collapsed
-                  ? alert
-                    ? `${t(label)} · ${alert.label}`
-                    : t(label)
-                  : undefined;
-                return (
-                  <li key={url}>
-                    <NavLink
-                      to={url}
-                      end={url === "/"}
-                      title={itemTitle}
-                      aria-label={collapsed ? t(label) : undefined}
-                      onClick={onNavigate}
-                    >
-                      <Icon size={16} strokeWidth={1.75} aria-hidden="true" />
-                      {!collapsed && <span>{t(label)}</span>}
-                      {alert && (
-                        <span
-                          className="sidebarStatusDot"
-                          data-tone={alert.tone}
-                          title={alert.label}
-                          aria-label={alert.label}
-                        />
-                      )}
-                    </NavLink>
-                  </li>
-                );
-              })}
-            </ul>
-          </div>
-        ))}
+        <ul>
+          {allRoutes.map(([label, url, Icon]) => {
+            const alert = alerts[url];
+            const itemTitle = collapsed
+              ? alert
+                ? `${t(label)} · ${alert.label}`
+                : t(label)
+              : undefined;
+            return (
+              <li key={url}>
+                <NavLink
+                  to={url}
+                  end={url === "/"}
+                  title={itemTitle}
+                  aria-label={collapsed ? t(label) : undefined}
+                  onClick={onNavigate}
+                >
+                  <Icon size={16} strokeWidth={1.75} aria-hidden="true" />
+                  {!collapsed && <span>{t(label)}</span>}
+                  {alert && (
+                    <span
+                      className="sidebarStatusDot"
+                      data-tone={alert.tone}
+                      title={alert.label}
+                      aria-label={alert.label}
+                    />
+                  )}
+                </NavLink>
+              </li>
+            );
+          })}
+        </ul>
       </nav>
       <footer className="sidebarFooter">
         <div className="sidebarDock">

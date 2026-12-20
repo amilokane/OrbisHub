@@ -197,3 +197,18 @@
   color: var(--warning);
   font-weight: 600;
 }
+
+.externalOptions summary,
+.externalImportErrors summary {
+  cursor: pointer;
+  font-weight: 500;
+}
+.externalOptions[open] summary {
+  margin-bottom: 12px;
+}
+.externalForm small {
+  color: var(--muted-foreground);
+}
+.externalForm {
+  margin-top: 12px;
+}

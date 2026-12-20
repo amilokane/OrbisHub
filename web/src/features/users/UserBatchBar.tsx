@@ -13,7 +13,7 @@ import { useTranslation } from "react-i18next";
 import type { AccessPolicy, User } from "../../api";
 import { ActionMenu } from "../../components/common/ManagementTools";
 import { Button, Dialog } from "../../components/ui";
-import { PolicyFields, policyDraft } from "./UserForm";
+import { PolicyFields, policyDraft } from "./PolicyFields";
 import {
   type RenewalTerm,
   hasExternalAccess,
@@ -44,7 +44,9 @@ function BatchPolicyDialog({
     );
   const emptyExternal =
     policy.external_mode === "subscriptions" &&
-    !policy.external_sub_ids?.length;
+    !policy.external_sub_ids?.length &&
+    !policy.external_node_ids.length &&
+    !policy.shared_external_ids.length;
   const invalidPolicy =
     (emptyManaged && !hasExternalAccess(policy)) || emptyExternal;
   function apply() {

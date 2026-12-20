@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"slices"
+	"time"
 
 	"github.com/orbishub/orbishub/internal/model"
 )
@@ -24,8 +25,8 @@ func (s *Store) deleteAndPruneUserPolicies(query string, id int64) error {
 	return tx.Commit()
 }
 
-func policyTargetIDs(ctx context.Context, tx *sql.Tx, query string) (map[int64]bool, error) {
-	rows, err := tx.QueryContext(ctx, query)
+func policyTargetIDs(ctx context.Context, tx *sql.Tx, query string, args ...any) (map[int64]bool, error) {
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -43,6 +44,11 @@ func policyTargetIDs(ctx context.Context, tx *sql.Tx, query string) (map[int64]b
 
 // Run after all cascades or restored rows are in place in the same transaction.
 func pruneUserPolicies(ctx context.Context, tx *sql.Tx) error {
+	return prunePolicies(ctx, tx, nil)
+}
+
+// Transferring ownership must not transfer grants made by the old owner.
+func prunePolicies(ctx context.Context, tx *sql.Tx, transferred map[int64]bool, changedRelays ...int64) error {
 	nodes, err := policyTargetIDs(ctx, tx, "SELECT id FROM nodes")
 	if err != nil {
 		return err
@@ -62,6 +68,18 @@ func pruneUserPolicies(ctx context.Context, tx *sql.Tx) error {
 	relays, err := policyTargetIDs(ctx, tx, "SELECT id FROM relays")
 	if err != nil {
 		return err
+	}
+	sharedNodes, err := policyTargetIDs(ctx, tx, "SELECT id FROM external_nodes WHERE scope='shared' AND owner_id>0")
+	if err != nil {
+		return err
+	}
+	sharedRelays, err := policyTargetIDs(ctx, tx, `SELECT r.id FROM relays r JOIN external_nodes n ON n.id=r.exit_external_id
+		WHERE r.mode='server_detour' AND r.enabled AND n.scope='shared' AND n.owner_id>0`)
+	if err != nil {
+		return err
+	}
+	for _, id := range changedRelays {
+		delete(sharedRelays, id)
 	}
 	missingNode := func(id int64) bool { return !nodes[id] }
 	missingInbound := func(id int64) bool { return !inbounds[id] }
@@ -89,6 +107,7 @@ func pruneUserPolicies(ctx context.Context, tx *sql.Tx) error {
 			denied := len(p.DenyNodes) + len(p.DenyInbounds) + len(p.GlobalDenyNodes) + len(p.GlobalDenyInbounds) + len(p.DenyRelays)
 			extSubCount := len(p.ExternalSubIDs)
 			extNodeCount := len(p.ExternalNodeIDs)
+			sharedCount := len(p.SharedExternalIDs) + len(p.SharedRelayIDs) + len(p.DenyExternalSubs)
 			relayCount := len(p.RelayIDs)
 			p.NodeIDs = slices.DeleteFunc(p.NodeIDs, missingNode)
 			p.InboundIDs = slices.DeleteFunc(p.InboundIDs, missingInbound)
@@ -98,9 +117,12 @@ func pruneUserPolicies(ctx context.Context, tx *sql.Tx) error {
 			p.GlobalDenyInbounds = slices.DeleteFunc(p.GlobalDenyInbounds, missingInbound)
 			p.ExternalSubIDs = slices.DeleteFunc(p.ExternalSubIDs, missingExtSub)
 			p.ExternalNodeIDs = slices.DeleteFunc(p.ExternalNodeIDs, missingExtNode)
+			p.SharedExternalIDs = slices.DeleteFunc(p.SharedExternalIDs, func(id int64) bool { return transferred[id] || !sharedNodes[id] })
+			p.SharedRelayIDs = slices.DeleteFunc(p.SharedRelayIDs, func(id int64) bool { return !sharedRelays[id] })
+			p.DenyExternalSubs = slices.DeleteFunc(p.DenyExternalSubs, missingExtSub)
 			p.RelayIDs = slices.DeleteFunc(p.RelayIDs, missingRelay)
 			p.DenyRelays = slices.DeleteFunc(p.DenyRelays, missingRelay)
-			if nodeCount == len(p.NodeIDs) && inboundCount == len(p.InboundIDs) &&
+			if sharedCount == len(p.SharedExternalIDs)+len(p.SharedRelayIDs)+len(p.DenyExternalSubs) && nodeCount == len(p.NodeIDs) && inboundCount == len(p.InboundIDs) &&
 				denied == len(p.DenyNodes)+len(p.DenyInbounds)+len(p.GlobalDenyNodes)+len(p.GlobalDenyInbounds)+len(p.DenyRelays) &&
 				extSubCount == len(p.ExternalSubIDs) && extNodeCount == len(p.ExternalNodeIDs) && relayCount == len(p.RelayIDs) {
 				continue
@@ -123,8 +145,12 @@ func pruneUserPolicies(ctx context.Context, tx *sql.Tx) error {
 		if err := rows.Err(); err != nil {
 			return err
 		}
+		set := "policy_json=?,updated_at=?"
+		if table != "users" {
+			set += ",revision=revision+1"
+		}
 		for id, policy := range updates {
-			if _, err := tx.ExecContext(ctx, "UPDATE "+table+" SET policy_json=? WHERE id=?", policy, id); err != nil {
+			if _, err := tx.ExecContext(ctx, "UPDATE "+table+" SET "+set+" WHERE id=?", policy, time.Now().UTC(), id); err != nil {
 				return err
 			}
 		}

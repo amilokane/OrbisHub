@@ -123,10 +123,16 @@ export function RelayFormModal({
   const [remark, setRemark] = useState(relay?.remark ?? "");
   const [enabled, setEnabled] = useState(relay?.enabled ?? true);
   const entry = inbounds.find((i) => i.id === entryId);
+  const availableExternal = external.filter(
+    (n) =>
+      !n.scope ||
+      (mode === "client_chain" && n.scope !== "paused") ||
+      (mode === "server_detour" && n.scope === "shared" && n.owner_id > 0),
+  );
   const exitChoices =
     exitType === "inbound"
       ? inbounds.filter((i) => i.id !== entryId)
-      : external;
+      : availableExternal;
   const exit = exitChoices.find((i) => i.id === exitId);
   const conflict =
     mode === "server_detour" &&
@@ -140,7 +146,11 @@ export function RelayFormModal({
     );
   const problem =
     mode === "server_detour" && entry && exit
-      ? compatibilityMessage(entry, exit, kernels, t)
+      ? "scope" in exit &&
+        exit.scope === "shared" &&
+        !["vless", "vmess", "trojan"].includes(entry.protocol)
+        ? t("usersUI.form.noRelay")
+        : compatibilityMessage(entry, exit, kernels, t)
       : "";
   const parsedPort = Number(listenPort);
   const portInvalid =
@@ -341,7 +351,7 @@ export function RelayFormModal({
             <option value="">{t("relayUI.selectExit")}</option>
             {exitType === "inbound"
               ? managedOptions(inbounds.filter((i) => i.id !== entryId))
-              : external.map((n) => (
+              : availableExternal.map((n) => (
                   <option key={n.id} value={n.id}>
                     {t("relayUI.externalChoice", {
                       name: n.name,
@@ -448,7 +458,7 @@ export function RelayFormModal({
                     <option value="">{t("relayUI.selectExit")}</option>
                     {bk.exit_type === "inbound"
                       ? managedOptions(inbounds.filter((i) => i.id !== entryId))
-                      : external.map((n) => (
+                      : availableExternal.map((n) => (
                           <option key={n.id} value={n.id}>
                             {t("relayUI.externalChoice", {
                               name: n.name,
@@ -472,6 +482,11 @@ export function RelayFormModal({
             </>
           )}
         </fieldset>
+        {(entry?.restricted_relay_id ||
+          (mode === "server_detour" &&
+            exit &&
+            "scope" in exit &&
+            exit.scope === "shared")) && <p>{t("relayUI.airportGrantHint")}</p>}
         {(problem || conflict) && (
           <div className="relayNotice" role="alert">
             <TriangleAlert size={16} aria-hidden="true" />

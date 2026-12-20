@@ -84,6 +84,8 @@ func (s *Server) validateRelay(r model.Relay) (model.Inbound, error) {
 		// An administrator can explicitly disable a detour after its exit was deleted.
 		return entry, nil
 	}
+	var scoped *model.ExternalNode
+	var ordinary bool
 	validateExit := func(exitType string, inID, extID *int64) (string, string, error) {
 		switch exitType {
 		case "inbound":
@@ -94,6 +96,10 @@ func (s *Server) validateRelay(r model.Relay) (model.Inbound, error) {
 			if err != nil {
 				return "", "", relayReferenceError(err, "exit inbound")
 			}
+			if in.RestrictedRelayID != 0 && r.Enabled && r.Mode != "client_chain" {
+				return "", "", fmt.Errorf("%w: dedicated airport entries cannot be relay exits", errInvalidRelay)
+			}
+			ordinary = true
 			var cfg kernel.InboundConfig
 			if in.ConfigJSON != "" {
 				if err := json.Unmarshal([]byte(in.ConfigJSON), &cfg); err != nil {
@@ -108,6 +114,20 @@ func (s *Server) validateRelay(r model.Relay) (model.Inbound, error) {
 			n, err := s.store.GetExternalNode(*extID)
 			if err != nil {
 				return "", "", relayReferenceError(err, "external exit")
+			}
+			if n.Scope == "" {
+				ordinary = true
+			} else if r.Enabled && r.Mode != "client_chain" {
+				if r.Mode != "server_detour" || n.Scope != "shared" || n.OwnerID == 0 {
+					return "", "", fmt.Errorf("%w: select a shared airport exit and server detour", errInvalidRelay)
+				}
+				if entry.Protocol != "vless" && entry.Protocol != "vmess" && entry.Protocol != "trojan" {
+					return "", "", fmt.Errorf("%w: use a dedicated VLESS, VMess or Trojan entry", errInvalidRelay)
+				}
+				if scoped != nil && (scoped.OwnerID != n.OwnerID || (scoped.SubscriptionID == nil) != (n.SubscriptionID == nil) || scoped.SubscriptionID != nil && *scoped.SubscriptionID != *n.SubscriptionID) {
+					return "", "", fmt.Errorf("%w: all airport exits must have the same owner and source", errInvalidRelay)
+				}
+				scoped = &n
 			}
 			target, err := sub.ExternalNodeToEndpoint(n)
 			if err != nil {
@@ -155,6 +175,18 @@ func (s *Server) validateRelay(r model.Relay) (model.Inbound, error) {
 		}
 		if r.Mode == "server_detour" && r.Enabled && !spec.SupportsRelay(entry.KernelType, bp, bt) {
 			return entry, incompatibleExit(entry.KernelType, bp, bt)
+		}
+	}
+	if scoped != nil {
+		if ordinary {
+			return entry, fmt.Errorf("%w: dedicated airport entries require shared exits only", errInvalidRelay)
+		}
+		dependencies, err := s.store.DetourEntriesForInbound(entry.ID)
+		if err != nil {
+			return entry, err
+		}
+		if len(dependencies) > 0 {
+			return entry, fmt.Errorf("%w: entry is already a relay exit", errInvalidRelay)
 		}
 	}
 	return entry, nil
@@ -382,7 +414,7 @@ func (s *relayLookup) loadRelayTarget(r model.Relay, profile bool) (sub.Endpoint
 	case "inbound":
 		if r.ExitInboundID != nil {
 			in, err := lookupRelayRow(s.inbounds, *r.ExitInboundID, s.store.GetInbound)
-			if err != nil || (!profile && !in.Enabled) {
+			if err != nil || in.RestrictedRelayID != 0 || (!profile && !in.Enabled) {
 				return sub.Endpoint{}, false, err
 			}
 			n, err := lookupRelayRow(s.nodes, in.NodeID, s.store.GetNodeConfig)
@@ -411,7 +443,7 @@ func (s *relayLookup) loadRelayTarget(r model.Relay, profile bool) (sub.Endpoint
 	case "external":
 		if r.ExitExternalID != nil {
 			n, err := lookupRelayRow(s.external, *r.ExitExternalID, s.store.GetExternalNode)
-			if err != nil || (!profile && !n.Enabled) {
+			if err != nil || n.Scope != "" && (r.Mode != "server_detour" || n.Scope != "shared" || n.OwnerID == 0) || (!profile && !n.Enabled) {
 				return sub.Endpoint{}, false, err
 			}
 			ep, err := sub.ExternalNodeToEndpoint(n)
@@ -441,7 +473,7 @@ func (s *Server) relayUserForExit(r model.Relay, exitInboundID int64) model.User
 	return model.User{Username: "@orbishub-relay:" + id.String(), UUID: id.String(), Password: base64.RawURLEncoding.EncodeToString(sum[16:])}
 }
 
-func (s *Server) relayOutbounds(id int64, kind string) ([]spec.RelayOutbound, error) {
+func (s *Server) relayOutbounds(id int64, kind string, rendered map[int64][]model.User) ([]spec.RelayOutbound, error) {
 	rows, err := s.store.ListNodeDetours(id, kind)
 	if err != nil {
 		return nil, err
@@ -449,6 +481,9 @@ func (s *Server) relayOutbounds(id int64, kind string) ([]spec.RelayOutbound, er
 	lookup := s.relayLookup()
 	var out []spec.RelayOutbound
 	for _, r := range rows {
+		if _, ok := rendered[r.EntryInboundID]; !ok {
+			continue
+		}
 		candidates := make([]model.Relay, 0, 1+len(r.BackupExits))
 		candidates = append(candidates, r)
 		for _, backup := range r.BackupExits {

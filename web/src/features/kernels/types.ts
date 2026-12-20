@@ -16,6 +16,8 @@ export interface KernelCapabilities {
   protocols: ProtocolCap[];
 }
 export interface Inbound {
+  restricted_relay_id?: number;
+  restricted_unavailable?: boolean;
   id: number;
   node_id: number;
   kernel_type: string;

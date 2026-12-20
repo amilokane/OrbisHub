@@ -246,9 +246,12 @@ func evaluateInventoryForUser(inv previewInventory, u model.User, memberships []
 		}
 	}
 	for _, ext := range inv.exts {
+		if ext.Alias != "" {
+			ext.Name = ext.Alias
+		}
 		var matched []string
 		for _, src := range sources {
-			if src.Usable && model.PolicyAllowsExternal(src.Policy, ext) {
+			if model.SourceAllowsExternal(u, src, ext) {
 				matched = append(matched, sourceLabel(src))
 			}
 		}

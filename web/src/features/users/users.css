@@ -720,6 +720,7 @@ dialog.userModalDialog {
 }
 dialog.userModalDialog > .uiDialogBody {
   padding: 0;
+  scroll-padding-top: 48px;
   display: flex;
   flex-direction: column;
 }
@@ -1087,4 +1088,54 @@ dialog.userModalDialog > .uiDialogBody {
   flex-wrap: wrap;
   gap: 6px;
   font-size: 12px;
+}
+
+.accountSummary,
+.routeSearch,
+.memberSummary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.accountSummary {
+  flex-wrap: wrap;
+  margin-block: 12px;
+  font-size: 13px;
+}
+.accountSummary select {
+  width: auto;
+  margin-left: auto;
+}
+.memberSummary {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 12px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.memberSummary small,
+.userFormSection h3 small {
+  display: block;
+  color: var(--muted-foreground);
+  font-weight: 400;
+  margin-top: 4px;
+}
+.routeSearch {
+  margin-bottom: 8px;
+}
+.routeSearch input {
+  flex: 1;
+  min-width: 0;
+}
+.routeSearch button[aria-pressed="true"] {
+  background: var(--muted);
+}
+.userFormChoices .userFormChips {
+  max-height: 220px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.userModalTabs {
+  overflow-x: auto;
+  white-space: nowrap;
 }

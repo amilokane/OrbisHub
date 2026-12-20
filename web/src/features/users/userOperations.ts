@@ -35,7 +35,12 @@ export function hasExternalAccess(policy: AccessPolicy): boolean {
   return (
     policy.external_mode === "all" ||
     (policy.external_mode === "subscriptions" &&
-      Boolean(policy.external_sub_ids?.length))
+      Boolean(policy.external_sub_ids?.length)) ||
+    Boolean(
+      policy.external_node_ids?.length ||
+        policy.shared_external_ids?.length ||
+        policy.shared_relay_ids?.length,
+    )
   );
 }
 

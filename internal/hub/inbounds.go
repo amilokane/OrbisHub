@@ -108,7 +108,7 @@ func (s *Server) shareEndpoint(node model.Node, in model.Inbound) (sub.Endpoint,
 	if err != nil {
 		return sub.Endpoint{}, false, err
 	}
-	if in.Protocol == "shadowsocks" && len(users[in.ID]) == 0 {
+	if (in.Protocol == "shadowsocks" || in.RestrictedRelayID != 0) && len(users[in.ID]) == 0 {
 		return sub.Endpoint{}, false, nil
 	}
 	if len(users[in.ID]) > 0 {
@@ -271,6 +271,10 @@ func (s *Server) inbounds(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, "inbound changed since it was opened; reload before saving")
 		return
 	}
+	if old.RestrictedRelayID != 0 && v.Protocol != "vless" && v.Protocol != "vmess" && v.Protocol != "trojan" {
+		fail(w, 400, "dedicated airport entry requires VLESS, VMess or Trojan")
+		return
+	}
 	v.ID = old.ID
 	v.NodeID = n
 	if v.Listen == "" {
@@ -408,7 +412,9 @@ func (s *Server) renderDesired(id int64, t string, inputs *nodeRenderInputs) (v 
 		}
 		*inputs = nodeRenderInputs{node: n, inbounds: ins, users: authorized}
 	}
-	n, ins := inputs.node, inputs.inbounds
+	n, ins := inputs.node, slices.Clone(inputs.inbounds)
+	// Never fall back to a standalone credential on a dedicated airport entry.
+	ins = slices.DeleteFunc(ins, func(in model.Inbound) bool { return in.RestrictedRelayID != 0 && len(inputs.users[in.ID]) == 0 })
 	// A relay identity belongs only to this kernel's rendering, never the shared snapshot.
 	us := make(map[int64][]model.User)
 	for _, in := range ins {
@@ -430,7 +436,7 @@ func (s *Server) renderDesired(id int64, t string, inputs *nodeRenderInputs) (v 
 		}
 		inboundByID := make(map[int64]model.Inbound, len(ins))
 		for _, in := range ins {
-			if in.Enabled && in.KernelType == t {
+			if in.Enabled && in.KernelType == t && in.RestrictedRelayID == 0 {
 				inboundByID[in.ID] = in
 			}
 		}
@@ -464,7 +470,7 @@ func (s *Server) renderDesired(id int64, t string, inputs *nodeRenderInputs) (v 
 				us[exit] = append(us[exit], s.relayUserForExit(relay, exit))
 			}
 		}
-		render.Relays, e = s.relayOutbounds(id, t)
+		render.Relays, e = s.relayOutbounds(id, t, us)
 		if e != nil {
 			return v, e
 		}

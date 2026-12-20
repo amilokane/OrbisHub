@@ -388,7 +388,7 @@ func UserEffectiveStatus(u User, memberships []GroupMembership, now int64) strin
 }
 
 func userGlobalDeniedInbound(u User, n Node, in Inbound) bool {
-	return slices.Contains(u.Policy.GlobalDenyNodes, n.ID) || slices.Contains(u.Policy.GlobalDenyInbounds, in.ID)
+	return (in.RestrictedSourceID != 0 && slices.Contains(u.Policy.DenyExternalSubs, in.RestrictedSourceID)) || slices.Contains(u.Policy.GlobalDenyNodes, n.ID) || slices.Contains(u.Policy.GlobalDenyInbounds, in.ID)
 }
 
 // UserAllowsInbound evaluates whether ANY usable grant of user `u` permits (n, in),
@@ -412,13 +412,38 @@ func SourcesAllowInbound(u User, sources []EntitlementSource, n Node, in Inbound
 	return false
 }
 
+func ValidExternalScope(scope string) bool {
+	return scope == "" || scope == "private" || scope == "shared" || scope == "paused"
+}
+
+// Only explicit per-line grants can share scoped exits, even for legacy allow-all groups.
+func SourceAllowsExternal(u User, src EntitlementSource, n ExternalNode) bool {
+	if !src.Usable || !n.Enabled || n.Hidden || !u.Enabled || (n.SubscriptionID != nil && slices.Contains(u.Policy.DenyExternalSubs, *n.SubscriptionID)) {
+		return false
+	}
+	switch n.Scope {
+	case "":
+		return PolicyAllowsExternal(src.Policy, n)
+	case "private", "shared":
+		if n.OwnerID == 0 {
+			return false
+		}
+		if u.ID == n.OwnerID {
+			return src.Kind == "personal"
+		}
+		return n.Scope == "shared" && slices.Contains(src.Policy.SharedExternalIDs, n.ID)
+	default:
+		return false
+	}
+}
+
 // UserAllowsExternal evaluates whether ANY usable grant of user `u` permits external node `ext`.
 func UserAllowsExternal(u User, memberships []GroupMembership, ext ExternalNode, now int64) bool {
 	if !u.Enabled || u.SuspendedUntil > now || !ext.Enabled {
 		return false
 	}
 	for _, src := range UserEntitlementSources(u, memberships, now) {
-		if src.Usable && PolicyAllowsExternal(src.Policy, ext) {
+		if SourceAllowsExternal(u, src, ext) {
 			return true
 		}
 	}

@@ -207,6 +207,13 @@ func (s *Server) restoreRevision(w http.ResponseWriter, r *http.Request) {
 		cur.Host = target.Host
 		cur.Tags = target.Tags
 		cur.Remark = target.Remark
+		cur.Provider = target.Provider
+		cur.Country = target.Country
+		cur.City = target.City
+		cur.Datacenter = target.Datacenter
+		cur.Plan = target.Plan
+		cur.UploadMbps = target.UploadMbps
+		cur.DownloadMbps = target.DownloadMbps
 		cur.Routing = target.Routing
 		cur.NodeRole = target.NodeRole
 		cur.AccessMode = target.AccessMode

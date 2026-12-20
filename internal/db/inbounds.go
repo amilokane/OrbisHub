@@ -35,14 +35,53 @@ func queryInbounds(q interface {
 		}
 		out = append(out, v)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil || len(out) == 0 {
+		return out, err
+	}
+	// A scoped external exit requires a dedicated grant, including when used as a backup.
+	restricted, err := q.Query(`SELECT r.entry_inbound_id,r.id,COALESCE(e.subscription_id,0),
+		MAX(e.enabled AND e.scope='shared' AND e.owner_id>0)=0
+		FROM relays r JOIN external_nodes e ON e.id=r.exit_external_id OR e.id IN (
+			SELECT json_extract(value,'$.exit_external_id') FROM json_each(r.extra_json,'$.backup_exits'))
+		WHERE r.enabled AND r.mode='server_detour' AND e.scope<>'' GROUP BY r.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer restricted.Close()
+	type restriction struct {
+		relay, source int64
+		unavailable   bool
+	}
+	byID := map[int64]restriction{}
+	for restricted.Next() {
+		var id int64
+		var v restriction
+		if err := restricted.Scan(&id, &v.relay, &v.source, &v.unavailable); err != nil {
+			return nil, err
+		}
+		byID[id] = v
+	}
+	for i := range out {
+		v := byID[out[i].ID]
+		out[i].RestrictedRelayID = v.relay
+		out[i].RestrictedSourceID = v.source
+		out[i].RestrictedUnavailable = v.unavailable
+	}
+	return out, restricted.Err()
 }
 func (s *Store) ListAllInbounds() ([]model.Inbound, error) { return s.listInbounds("") }
 func (s *Store) ListInboundsByNode(id int64) ([]model.Inbound, error) {
 	return s.listInbounds("WHERE node_id=?", id)
 }
 func (s *Store) GetInbound(id int64) (model.Inbound, error) {
-	return scanInbound(s.Reader().QueryRow(`SELECT `+inCols+` FROM inbounds WHERE id=?`, id))
+	rows, err := s.listInbounds("WHERE id=?", id)
+	if err != nil {
+		return model.Inbound{}, err
+	}
+	if len(rows) == 0 {
+		return model.Inbound{}, sql.ErrNoRows
+	}
+	return rows[0], nil
 }
 func (s *Store) CreateInbound(i model.Inbound) (model.Inbound, error) {
 	result, err := s.CreateInbounds([]model.Inbound{i})

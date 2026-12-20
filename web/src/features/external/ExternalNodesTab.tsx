@@ -2,19 +2,23 @@ import { useMutation } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
 import {
   Filter,
-  Link2,
+  History,
   Pencil,
   Plus,
   QrCode,
   RefreshCw,
   Rss,
+  Star,
   Trash2,
+  Users,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
+import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import {
+  ApiError,
   type ExternalNode,
   type ExternalSubscription,
   type ExternalSubscriptionSyncResult,
@@ -43,6 +47,7 @@ import {
 } from "../../components/ui";
 import { relativeTime } from "../../relativeTime";
 import { stackLabel } from "../kernels/stackLabels";
+import { AccessBadge } from "./ExternalAccessFields";
 import { ExternalNodeFormModal } from "./ExternalNodeFormModal";
 import { ExternalSubscriptionModal } from "./ExternalSubscriptionModal";
 import { ImportExternalModal } from "./ImportExternalModal";
@@ -50,7 +55,7 @@ import { hostPort, invalidateExternalNodes, protocols } from "./model";
 import "./external.css";
 
 type Modal =
-  | { kind: "add" | "import" | "addSub" | "batchDelete" }
+  | { kind: "import" | "batchDelete" }
   | { kind: "edit" | "delete" | "qr"; item: ExternalNode }
   | { kind: "editSub" | "deleteSub"; sub: ExternalSubscription };
 
@@ -73,17 +78,29 @@ function SubscriptionCard({
   open: (modal: Modal) => void;
 }) {
   const { t, i18n } = useTranslation();
+  const [access, setAccess] = useState(false);
+  const [versions, setVersions] = useState(false);
+  const [review, setReview] = useState<ExternalSubscriptionSyncResult>();
   const sync = useMutation({
     mutationFn: () =>
       api<ExternalSubscriptionSyncResult>(
-        `external-subscriptions/${sub.id}/sync`,
+        `external-subscriptions/${sub.id}/sync?review=1`,
         "POST",
       ),
     onSuccess: async (res) => {
       await invalidateExternalNodes();
-      if (res.subscription.last_error)
+      if (res.preview_token) setReview(res);
+      else if (res.subscription.last_error)
         toast.warning(res.subscription.last_error);
-      else toast.success(t("externalNodes.subSynced", { n: res.synced }));
+      else
+        toast.success(
+          res.changes
+            ? t("externalNodes.syncDiff", {
+                ...res.changes,
+                removed: res.changes.removed.length,
+              })
+            : t("externalNodes.subSynced", { n: res.synced }),
+        );
     },
     onError: async (e) => {
       await invalidateExternalNodes();
@@ -128,6 +145,7 @@ function SubscriptionCard({
         <Badge>{t("externalNodes.subNodeCount", { n: sub.node_count })}</Badge>
       </div>
       <div className="externalSubMeta">
+        <AccessBadge access={sub} />
         <span>{formatIntervalLabel(sub.sync_interval_minutes, t)}</span>
         <span>
           {sub.last_synced_at > 0
@@ -165,9 +183,25 @@ function SubscriptionCard({
           ))}
         </div>
       )}
+      {access && <SourceAccess sub={sub} onClose={() => setAccess(false)} />}
+      {versions && (
+        <SourceVersions
+          sub={sub}
+          onClose={() => setVersions(false)}
+          onPreview={(res) => {
+            setVersions(false);
+            setReview(res);
+          }}
+        />
+      )}
+      {review && (
+        <ReviewChanges review={review} onClose={() => setReview(undefined)} />
+      )}
       {sub.last_error && (
         <p className="externalSubError" role="alert">
-          {sub.last_error}
+          {sub.review_pending
+            ? t("externalNodes.reviewPending")
+            : sub.last_error}
         </p>
       )}
       <div className="compactActions inboundActions">
@@ -192,6 +226,20 @@ function SubscriptionCard({
               ? "externalNodes.subShowingNodes"
               : "externalNodes.subFilterNodes",
           )}
+        </Button>
+        <Button
+          title={t("externalNodes.access")}
+          aria-label={t("externalNodes.access")}
+          onClick={() => setAccess(true)}
+        >
+          <Users size={15} />
+        </Button>
+        <Button
+          aria-label={t("externalNodes.history")}
+          title={t("externalNodes.history")}
+          onClick={() => setVersions(true)}
+        >
+          <History size={15} />
         </Button>
         <Button
           title={t("management.editNamed", { name: sub.name })}
@@ -246,6 +294,15 @@ function ExternalCard({
       toast.error(t("management.changeError", { reason: e.message })),
   });
   const enabled = toggle.isPending ? toggle.variables : item.enabled;
+  const favorite = useMutation({
+    mutationFn: () =>
+      api(`external-nodes/${item.id}`, "PUT", {
+        favorite: !item.favorite,
+        updated_at: item.updated_at,
+      }),
+    onSuccess: invalidateExternalNodes,
+    onError: (e) => toast.error(e.message),
+  });
   const qr = t("externalNodes.showQr", { name: item.name });
   const edit = t("management.editNamed", { name: item.name });
   const remove = t("management.deleteNamed", { name: item.name });
@@ -267,9 +324,24 @@ function ExternalCard({
           aria-label={t(enabled ? "enabled" : "disabled")}
           title={t(enabled ? "enabled" : "disabled")}
         />
-        <strong>{item.name}</strong>
+        <strong title={item.name}>{item.alias || item.name}</strong>
+        {item.hidden && <Badge>{t("externalNodes.hidden")}</Badge>}
+        <Button
+          className="iconBtn ghost"
+          aria-pressed={!!item.favorite}
+          aria-label={t("externalNodes.favorite")}
+          disabled={favorite.isPending}
+          onClick={() => favorite.mutate()}
+        >
+          <Star size={15} fill={item.favorite ? "currentColor" : "none"} />
+        </Button>
         <Badge>{stackLabel(item.protocol, t)}</Badge>
       </div>
+      {!item.subscription_id && (
+        <div className="externalTags">
+          <AccessBadge access={item} />
+        </div>
+      )}
       <code className="fingerprint">{hostPort(item.host, item.port)}</code>
       {(subName || !!item.tags?.length) && (
         <div className="externalTags">
@@ -328,6 +400,11 @@ export function ExternalNodesTab({
   const subs = useResource<ExternalSubscription[]>("external-subscriptions");
   const [search, setSearch] = useState("");
   const [protocol, setProtocol] = useState("");
+  const [preference, setPreference] = useState("");
+  const [region, setRegion] = useState("");
+  const [rate, setRate] = useState("");
+  const regions = [...new Set(nodes.data?.map((n) => n.region || "-") ?? [])];
+  const rates = [...new Set(nodes.data?.map((n) => multiplier(n.name)) ?? [])];
   const [sourceFilter, setSourceFilter] = useState("");
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [modal, open] = useState<Modal | null>(null);
@@ -354,6 +431,13 @@ export function ExternalNodesTab({
     });
   }, [nodes.data]);
 
+  const reportDeleteError = (error: Error) => {
+    toast.error(
+      error instanceof ApiError && error.status === 409
+        ? t("externalNodes.detachRelay")
+        : error.message,
+    );
+  };
   const remove = useMutation({
     mutationFn: (id: number) => api(`external-nodes/${id}`, "DELETE"),
     onSuccess: async () => {
@@ -361,7 +445,7 @@ export function ExternalNodesTab({
       toast.success(t("externalNodes.deleted"));
       close();
     },
-    onError: (e) => toast.error(e.message),
+    onError: reportDeleteError,
   });
 
   const batchRemove = useMutation({
@@ -373,7 +457,7 @@ export function ExternalNodesTab({
       toast.success(t("externalNodes.batchDeleted", { n: res.deleted }));
       close();
     },
-    onError: (e) => toast.error(e.message),
+    onError: reportDeleteError,
   });
 
   const removeSub = useMutation({
@@ -384,13 +468,24 @@ export function ExternalNodesTab({
       toast.success(t("externalNodes.subDeleted"));
       close();
     },
-    onError: (e) => toast.error(e.message),
+    onError: reportDeleteError,
   });
 
   const query = search.trim().toLowerCase();
   const matches = useMemo(
     () =>
       nodes.data?.filter((n) => {
+        if (
+          (preference === "favorite" && (!n.favorite || n.hidden)) ||
+          (preference === "hidden" && !n.hidden) ||
+          (preference === "visible" && n.hidden)
+        )
+          return false;
+        if (
+          (region && (n.region || "-") !== region) ||
+          (rate && multiplier(n.name) !== rate)
+        )
+          return false;
         if (protocol && n.protocol !== protocol) return false;
         if (sourceFilter === "manual" && n.subscription_id) return false;
         if (sourceFilter.startsWith("sub:")) {
@@ -402,6 +497,8 @@ export function ExternalNodesTab({
           : "";
         return [
           n.name,
+          n.alias,
+          n.region,
           n.host,
           hostPort(n.host, n.port),
           n.protocol,
@@ -412,13 +509,35 @@ export function ExternalNodesTab({
           .toLowerCase()
           .includes(query);
       }) ?? [],
-    [nodes.data, protocol, sourceFilter, query, subNameById],
+    [
+      nodes.data,
+      protocol,
+      sourceFilter,
+      query,
+      subNameById,
+      preference,
+      region,
+      rate,
+    ],
   );
 
   const visibleSelectedCount = matches.reduce(
     (count, n) => count + (selectedIds.has(n.id) ? 1 : 0),
     0,
   );
+  const visibility = useMutation({
+    mutationFn: (hidden: boolean) =>
+      api("external-nodes/visibility", "POST", {
+        hidden,
+        ids: [...selectedIds],
+      }),
+    onSuccess: async () => {
+      await invalidateExternalNodes();
+      setSelectedIds(new Set());
+      toast.success(t("saved"));
+    },
+    onError: (e) => toast.error(e.message),
+  });
   const hiddenSelectedCount = selectedIds.size - visibleSelectedCount;
   const hiddenWarning = hiddenSelectedCount > 0 && (
     <span className="externalHiddenSelection">
@@ -450,26 +569,15 @@ export function ExternalNodesTab({
   };
 
   const pageActions = (
-    <>
-      <Button onClick={() => open({ kind: "add" })}>
-        <Plus size={15} />
-        {t("externalNodes.add")}
-      </Button>
-      <Button onClick={() => open({ kind: "import" })}>
-        <Link2 size={15} />
-        {t("externalNodes.import")}
-      </Button>
-      <Button className="primary" onClick={() => open({ kind: "addSub" })}>
-        <Rss size={15} />
-        {t("externalNodes.addSub")}
-      </Button>
-    </>
+    <Button className="primary" onClick={() => open({ kind: "import" })}>
+      <Plus size={16} />
+      {t("externalNodes.add")}
+    </Button>
   );
-
   return (
     <>
       {headerActions && createPortal(pageActions, headerActions)}
-      {(!headerActions || !!subs.data?.length) && (
+      {!!subs.data?.length && (
         <section className="externalSubsSection">
           <div className="externalSubHeader">
             <h3>
@@ -477,15 +585,6 @@ export function ExternalNodesTab({
               {t("externalNodes.subsTitle")}
               {!!subs.data?.length && <Badge>{subs.data.length}</Badge>}
             </h3>
-            {!headerActions && (
-              <Button
-                className="primary"
-                onClick={() => open({ kind: "addSub" })}
-              >
-                <Plus size={15} />
-                {t("externalNodes.addSub")}
-              </Button>
-            )}
           </div>
           {!!subs.data?.length && (
             <div className="managementGrid">
@@ -542,19 +641,48 @@ export function ExternalNodesTab({
               </option>
             ))}
           </Select>
+          <Select
+            aria-label={t("externalNodes.preference")}
+            value={preference}
+            onChange={(e) => setPreference(e.target.value)}
+          >
+            <option value="">{t("externalNodes.preference")}</option>
+            {(["favorite", "visible", "hidden"] as const).map((k) => (
+              <option key={k} value={k}>
+                {t(`externalNodes.${k}`)}
+              </option>
+            ))}
+          </Select>
+          {regions.length > 1 && (
+            <Select
+              aria-label={t("externalNodes.region")}
+              value={region}
+              onChange={(e) => setRegion(e.target.value)}
+            >
+              <option value="">{t("externalNodes.region")}</option>
+              {regions.map((k) => (
+                <option key={k} value={k}>
+                  {k === "-" ? t("externalNodes.unknown") : k}
+                </option>
+              ))}
+            </Select>
+          )}
+          {rates.length > 1 && (
+            <Select
+              aria-label={t("externalNodes.rate")}
+              value={rate}
+              onChange={(e) => setRate(e.target.value)}
+            >
+              <option value="">{t("externalNodes.rate")}</option>
+              {rates.map((k) => (
+                <option key={k} value={k}>
+                  {k === "-" ? t("externalNodes.unknown") : k}
+                </option>
+              ))}
+            </Select>
+          )}
         </div>
-        {!headerActions && (
-          <div className="toolbarGroup">
-            <Button onClick={() => open({ kind: "add" })}>
-              <Plus size={15} />
-              {t("externalNodes.add")}
-            </Button>
-            <Button onClick={() => open({ kind: "import" })}>
-              <Link2 size={15} />
-              {t("externalNodes.import")}
-            </Button>
-          </div>
-        )}
+        {!headerActions && pageActions}
       </div>
 
       {(matches.length > 0 || selectedIds.size > 0) && (
@@ -579,6 +707,18 @@ export function ExternalNodesTab({
           {hiddenWarning}
           {selectedIds.size > 0 && (
             <div className="toolbarGroup">
+              <Button
+                disabled={visibility.isPending}
+                onClick={() => visibility.mutate(true)}
+              >
+                {t("externalNodes.hide")}
+              </Button>
+              <Button
+                disabled={visibility.isPending}
+                onClick={() => visibility.mutate(false)}
+              >
+                {t("externalNodes.unhide")}
+              </Button>
               <Button onClick={() => setSelectedIds(new Set())}>
                 {t("externalNodes.clearSelection")}
               </Button>
@@ -621,7 +761,9 @@ export function ExternalNodesTab({
           desc={t(
             nodes.data?.length
               ? "portalUI.noMatchesHint"
-              : "externalNodes.emptyHint",
+              : subs.data?.length
+                ? "externalNodes.syncHint"
+                : "externalNodes.emptyHint",
           )}
         >
           {nodes.data?.length ? (
@@ -630,35 +772,23 @@ export function ExternalNodesTab({
                 setSearch("");
                 setProtocol("");
                 setSourceFilter("");
+                setPreference("");
+                setRegion("");
+                setRate("");
               }}
             >
               {t("usersUI.clear")}
             </Button>
-          ) : (
-            <>
-              <Button onClick={() => open({ kind: "add" })}>
-                {t("externalNodes.add")}
-              </Button>
-              <Button onClick={() => open({ kind: "import" })}>
-                {t("externalNodes.import")}
-              </Button>
-            </>
-          )}
+          ) : null}
         </EmptyState>
       )}
 
       {modal?.kind === "import" && <ImportExternalModal onClose={close} />}
-      {(modal?.kind === "add" || modal?.kind === "edit") && (
-        <ExternalNodeFormModal
-          item={modal.kind === "edit" ? modal.item : undefined}
-          onClose={close}
-        />
+      {modal?.kind === "edit" && (
+        <ExternalNodeFormModal item={modal.item} onClose={close} />
       )}
-      {(modal?.kind === "addSub" || modal?.kind === "editSub") && (
-        <ExternalSubscriptionModal
-          item={modal.kind === "editSub" ? modal.sub : undefined}
-          onClose={close}
-        />
+      {modal?.kind === "editSub" && (
+        <ExternalSubscriptionModal item={modal.sub} onClose={close} />
       )}
       {modal?.kind === "qr" && (
         <Dialog
@@ -712,5 +842,176 @@ export function ExternalNodesTab({
         />
       )}
     </>
+  );
+}
+
+function multiplier(name: string) {
+  const matched = name.match(
+    /(?:^|[^a-z0-9.])([0-9]+(?:[.][0-9]+)?)\s*(?:x|×|倍)(?![a-z0-9])/i,
+  );
+  return matched ? `${Number(matched[1])}×` : "-";
+}
+function ReviewChanges({
+  review,
+  onClose,
+}: { review: ExternalSubscriptionSyncResult; onClose: () => void }) {
+  const { t } = useTranslation();
+  const apply = useMutation({
+    mutationFn: () =>
+      api("external-nodes/import", "POST", {
+        preview_token: review.preview_token,
+      }),
+    onSuccess: async () => {
+      await invalidateExternalNodes();
+      toast.success(t("saved"));
+      onClose();
+    },
+    onError: (e) => toast.error(e.message),
+  });
+  const c = review.changes;
+  if (!c) return null;
+  return (
+    <ConfirmDialog
+      title={review.subscription.name}
+      variant="primary"
+      confirmLabel={t("externalNodes.apply")}
+      disabled={c.blocked}
+      busy={apply.isPending}
+      onClose={onClose}
+      onConfirm={() => apply.mutate()}
+      message={t("externalNodes.syncDiff", { ...c, removed: c.removed.length })}
+    >
+      {c.blocked && <p role="alert">{t("externalNodes.detachRelay")}</p>}
+      {c.relays.length > 0 && (
+        <p>
+          {t("externalNodes.dependencies")} · {c.relays.join("、")}
+        </p>
+      )}
+      {c.removed.length > 0 && (
+        <div className="previewList">
+          {c.removed.map((name, i) => (
+            <div key={String(i) + name}>− {name}</div>
+          ))}
+        </div>
+      )}
+    </ConfirmDialog>
+  );
+}
+function SourceVersions({
+  sub,
+  onPreview,
+  onClose,
+}: {
+  sub: ExternalSubscription;
+  onPreview: (res: ExternalSubscriptionSyncResult) => void;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  const path = `external-subscriptions/${sub.id}`;
+  const versions = useResource<
+    { id: number; count: number; created_at: string }[]
+  >(`${path}/versions`);
+  const rollback = useMutation({
+    mutationFn: (version: number) =>
+      api<ExternalSubscriptionSyncResult>(`${path}/rollback`, "POST", {
+        version,
+      }),
+    onSuccess: onPreview,
+    onError: (e) => toast.error(e.message),
+  });
+  return (
+    <Dialog title={t("externalNodes.history")} onClose={onClose}>
+      <p>{t("externalNodes.historyHint")}</p>
+      {versions.error && (
+        <ErrorState error={versions.error} retry={versions.refetch} />
+      )}
+      {versions.isPending && <Skeleton />}
+      {versions.data?.length === 0 && <p>{t("externalNodes.noHistory")}</p>}
+      {versions.data?.map((v) => (
+        <div key={v.id} className="row spread">
+          <span>
+            {new Date(v.created_at).toLocaleString()} ·{" "}
+            {t("externalNodes.subNodeCount", { n: v.count })}
+          </span>
+          <Button
+            disabled={rollback.isPending}
+            onClick={() => rollback.mutate(v.id)}
+          >
+            {t("externalNodes.rollback")}
+          </Button>
+        </div>
+      ))}
+    </Dialog>
+  );
+}
+
+function SourceAccess({
+  sub,
+  onClose,
+}: { sub: ExternalSubscription; onClose: () => void }) {
+  const { t } = useTranslation();
+  const access = useResource<{
+    owner: string;
+    dependencies: string[];
+    accounts: {
+      id: number;
+      username: string;
+      items: { type: string; id: number; name: string; sources: string[] }[];
+    }[];
+  }>(`external-subscriptions/${sub.id}/access`);
+  return (
+    <Dialog title={sub.name} onClose={onClose}>
+      {access.error && (
+        <ErrorState error={access.error} retry={access.refetch} />
+      )}
+      {access.isPending && <Skeleton />}
+      {access.data && (
+        <div className="stack">
+          <div className="row">
+            <AccessBadge access={sub} />
+            {access.data.owner}
+          </div>
+          <strong>
+            {t("externalNodes.access")} · {access.data.accounts.length}
+          </strong>
+          {access.data.accounts.map((u) => (
+            <details key={u.id}>
+              <summary>
+                {u.username} · {u.items.length}
+              </summary>
+              <div className="previewList">
+                {u.items.map((i) => (
+                  <div key={i.type + i.id}>
+                    {i.name} ·{" "}
+                    {t(
+                      i.type === "inbound"
+                        ? "usersUI.form.airportRelay"
+                        : "usersUI.form.externalPrivilegeTitle",
+                    )}{" "}
+                    ·{" "}
+                    {i.sources
+                      .map((src) =>
+                        src === "personal"
+                          ? t("policyGroups.personalSource")
+                          : src,
+                      )
+                      .join(" + ")}
+                  </div>
+                ))}
+              </div>
+              <Link className="btn sm" to={`/users?edit=${u.id}`}>
+                {t("editUser")}
+              </Link>
+            </details>
+          ))}
+          {access.data.dependencies.length > 0 && (
+            <p>
+              {t("externalNodes.dependencies")} ·{" "}
+              {access.data.dependencies.join("、")}
+            </p>
+          )}
+        </div>
+      )}
+    </Dialog>
   );
 }

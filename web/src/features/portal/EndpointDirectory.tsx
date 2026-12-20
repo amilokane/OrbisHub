@@ -1,13 +1,10 @@
 import {
   Braces,
-  ChevronDown,
   CirclePause,
   LayoutGrid,
   List,
-  QrCode,
   RotateCcw,
   SearchX,
-  ShieldCheck,
 } from "lucide-react";
 import { useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -16,9 +13,8 @@ import type {
   PublicSubInfo,
   StructuredSubFormat,
 } from "../../api";
-import { CopyButton, StatusBadge } from "../../components/common";
+import { CopyButton } from "../../components/common";
 import { SearchBox } from "../../components/common/ManagementTools";
-import { QRCodeSvg } from "../../components/common/QRCodeSvg";
 import { Badge, Button, Card, Dialog } from "../../components/ui";
 import { stackLabel } from "../kernels/stackLabels";
 import "./directory.css";
@@ -33,7 +29,6 @@ const snippetClients = [
 
 type RegionDef = {
   code: string;
-  flag: string;
   zh: string;
   en: string;
   pattern: RegExp;
@@ -42,42 +37,36 @@ type RegionDef = {
 const regions: RegionDef[] = [
   {
     code: "HK",
-    flag: "🇭🇰",
     zh: "香港",
     en: "Hong Kong",
     pattern: /🇭🇰|香港|hong\s*kong|\bhk\b|\bhkg\b/i,
   },
   {
     code: "TW",
-    flag: "🇹🇼",
     zh: "台湾",
     en: "Taiwan",
     pattern: /🇹🇼|台湾|台灣|台北|taiwan|taipei|\btw\b|\btpe\b/i,
   },
   {
     code: "JP",
-    flag: "🇯🇵",
     zh: "日本",
     en: "Japan",
     pattern: /🇯🇵|日本|东京|大阪|japan|tokyo|osaka|\bjp\b|\bnrt\b|\bkix\b/i,
   },
   {
     code: "SG",
-    flag: "🇸🇬",
     zh: "新加坡",
     en: "Singapore",
     pattern: /🇸🇬|新加坡|狮城|singapore|\bsg\b|\bsin\b/i,
   },
   {
     code: "KR",
-    flag: "🇰🇷",
     zh: "韩国",
     en: "Korea",
     pattern: /🇰🇷|韩国|首尔|korea|seoul|\bkr\b|\bicn\b/i,
   },
   {
     code: "US",
-    flag: "🇺🇸",
     zh: "美国",
     en: "United States",
     pattern:
@@ -85,14 +74,12 @@ const regions: RegionDef[] = [
   },
   {
     code: "DE",
-    flag: "🇩🇪",
     zh: "德国",
     en: "Germany",
     pattern: /🇩🇪|德国|法兰克福|germany|frankfurt|\bde\b|\bfra\b/i,
   },
   {
     code: "GB",
-    flag: "🇬🇧",
     zh: "英国",
     en: "United Kingdom",
     pattern:
@@ -100,28 +87,24 @@ const regions: RegionDef[] = [
   },
   {
     code: "NL",
-    flag: "🇳🇱",
     zh: "荷兰",
     en: "Netherlands",
     pattern: /🇳🇱|荷兰|阿姆斯特丹|netherlands|amsterdam|\bnl\b|\bams\b/i,
   },
   {
     code: "FR",
-    flag: "🇫🇷",
     zh: "法国",
     en: "France",
     pattern: /🇫🇷|法国|巴黎|france|paris|\bfr\b|\bcdg\b/i,
   },
   {
     code: "CA",
-    flag: "🇨🇦",
     zh: "加拿大",
     en: "Canada",
     pattern: /🇨🇦|加拿大|多伦多|温哥华|canada|toronto|vancouver|\bca\b/i,
   },
   {
     code: "AU",
-    flag: "🇦🇺",
     zh: "澳大利亚",
     en: "Australia",
     pattern: /🇦🇺|澳大利亚|澳洲|悉尼|australia|sydney|\bau\b|\bsyd\b/i,
@@ -133,13 +116,15 @@ function classifyRegion(name: string, isZh: boolean) {
     if (r.pattern.test(name)) {
       return {
         code: r.code,
-        label: `${r.flag} ${isZh ? r.zh : r.en}`,
+        tile: r.code,
+        label: isZh ? r.zh : r.en,
       };
     }
   }
   return {
     code: "OTHER",
-    label: isZh ? "🌐 其他地区" : "🌐 Other Regions",
+    tile: "··",
+    label: isZh ? "其他地区" : "Other Regions",
   };
 }
 
@@ -204,202 +189,106 @@ function SnippetDialog({
   );
 }
 
-function EndpointBadges({
+function EndpointNodeCard({
   endpoint,
-  showAccess,
+  relay,
+  hasExternal,
+  isZh,
 }: {
   endpoint: PublicEndpoint;
-  showAccess: boolean;
+  relay: string;
+  hasExternal: boolean;
+  isZh: boolean;
 }) {
   const { t } = useTranslation();
-  const { protocol, tags } = endpoint;
+  const [snippetOpen, setSnippetOpen] = useState(false);
+  const region = classifyRegion(endpoint.name, isZh);
+  const hasSnippets = snippetClients.some(([id]) =>
+    endpoint.snippets?.[id]?.trim(),
+  );
+
+  const metaParts: string[] = [];
+  if (endpoint.protocol) {
+    metaParts.push(stackLabel(endpoint.protocol.toLowerCase(), t));
+  }
   const transport = endpoint.transport?.trim().toLowerCase();
+  if (transport && transport !== "tcp") {
+    metaParts.push(stackLabel(transport, t));
+  }
   const security = endpoint.security?.trim().toLowerCase();
+  if (security && security !== "none") {
+    metaParts.push(stackLabel(security, t));
+  }
+  if (endpoint.relay_required) {
+    metaParts.push(t("portalUI.byoBadge"));
+  } else if (endpoint.source === "relay") {
+    metaParts.push(t("portalUI.relayBadge"));
+  }
+  for (const tag of new Set(endpoint.tags?.filter(Boolean))) {
+    metaParts.push(tag);
+  }
+  const metaText = metaParts.join(" · ");
+  const isSelfHosted = hasExternal && endpoint.source !== "external";
+
   return (
-    <>
-      {endpoint.relay_required ? (
-        <>
-          <Badge className="portalByoBadge">{t("portalUI.byoBadge")}</Badge>
-          {endpoint.block_cn_inbound && (
-            <Badge className="portalRestrictedBadge">
-              <ShieldCheck size={12} aria-hidden="true" />
-              {t("portalUI.blockCnBadge")}
+    <div className="portalNodeCard">
+      <span className="portalNodeCC" title={region.label} aria-hidden="true">
+        {region.tile}
+      </span>
+      <div className="portalNodeInfo">
+        <div className="portalNodeTitleRow">
+          <span className="portalNodeName" title={endpoint.name}>
+            {endpoint.name}
+          </span>
+          {isSelfHosted && (
+            <Badge className="portalNodeSelfBadge">
+              {t("portalUI.selfHostedBadge")}
             </Badge>
           )}
-        </>
-      ) : endpoint.source === "relay" ? (
-        <Badge className="portalRelayBadge">{t("portalUI.relayBadge")}</Badge>
-      ) : endpoint.source === "external" ? (
-        endpoint.subscription_name && (
-          <Badge>{endpoint.subscription_name}</Badge>
-        )
-      ) : (
-        showAccess && <Badge>{t("portalUI.directBadge")}</Badge>
-      )}
-      {protocol && <Badge>{stackLabel(protocol.toLowerCase(), t)}</Badge>}
-      {transport && transport !== "tcp" && (
-        <Badge>{stackLabel(transport, t)}</Badge>
-      )}
-      {security && security !== "none" && (
-        <Badge>{stackLabel(security, t)}</Badge>
-      )}
-      {Array.from(new Set(tags?.filter(Boolean)), (tag) => (
-        <Badge key={tag}>{tag}</Badge>
-      ))}
-    </>
-  );
-}
-
-function EndpointCard({
-  endpoint,
-  relay,
-  showAccess,
-}: {
-  endpoint: PublicEndpoint;
-  relay: string;
-  showAccess: boolean;
-}) {
-  const { t } = useTranslation();
-  const [dialog, setDialog] = useState<"qr" | "snippet" | null>(null);
-  const { name, uri } = endpoint;
-  const hasSnippets = snippetClients.some(([id]) =>
-    endpoint.snippets?.[id]?.trim(),
-  );
-
-  return (
-    <Card className="portalEndpoint">
-      <div className="portalEndpointHead">
-        <h3>{name}</h3>
-        <StatusBadge online={endpoint.online} />
-      </div>
-      <div className="portalEndpointTags">
-        <EndpointBadges endpoint={endpoint} showAccess={showAccess} />
-      </div>
-      {endpoint.relay_required && !relay && (
-        <p className="portalEndpointHint">
-          {t(
-            endpoint.block_cn_inbound
-              ? "portalUI.byoHint"
-              : "portalUI.relayHint",
-          )}
-        </p>
-      )}
-      <div className="portalEndpointActions compactActions">
-        {uri?.trim() ? (
-          <>
-            <CopyButton value={uri} label={t("copyLink")} />
-            <Button
-              onClick={() => setDialog("qr")}
-              aria-label={t("externalNodes.showQr", { name })}
-            >
-              <QrCode size={14} aria-hidden="true" />
-              {t("portalUI.qr")}
-            </Button>
-          </>
-        ) : (
-          <small>{t("portalUI.subscriptionOnly")}</small>
-        )}
-        {hasSnippets && (
-          <Button onClick={() => setDialog("snippet")}>
-            <Braces size={14} aria-hidden="true" />
-            {t("portalUI.chain")}
-          </Button>
-        )}
-      </div>
-      {dialog === "qr" && uri && (
-        <Dialog title={name} onClose={() => setDialog(null)}>
-          <div className="portalEndpointQr">
-            <QRCodeSvg value={uri} />
-            <CopyButton value={uri} label={t("copyLink")} />
+        </div>
+        {metaText && (
+          <div className="portalNodeMeta" title={metaText}>
+            {metaText}
           </div>
-        </Dialog>
-      )}
-      {dialog === "snippet" && hasSnippets && (
-        <SnippetDialog
-          endpoint={endpoint}
-          relay={relay}
-          onClose={() => setDialog(null)}
-        />
-      )}
-    </Card>
-  );
-}
-
-function EndpointCompactRow({
-  endpoint,
-  relay,
-  showAccess,
-}: {
-  endpoint: PublicEndpoint;
-  relay: string;
-  showAccess: boolean;
-}) {
-  const { t } = useTranslation();
-  const [dialog, setDialog] = useState<"qr" | "snippet" | null>(null);
-  const { name, uri, online } = endpoint;
-  const hasSnippets = snippetClients.some(([id]) =>
-    endpoint.snippets?.[id]?.trim(),
-  );
-
-  return (
-    <li className="portalCompactRow">
-      <span
-        className={`portalCompactDot${online === true ? " online" : online === false ? " offline" : ""}`}
-        title={
-          online === null
-            ? t("portalUI.unmonitored")
-            : t(online ? "online" : "offline")
-        }
-      />
-      <strong className="portalCompactName">{name}</strong>
-      <div className="portalCompactBadges">
-        <EndpointBadges endpoint={endpoint} showAccess={showAccess} />
-      </div>
-      <div className="portalCompactActions">
-        {uri?.trim() ? (
-          <>
-            <CopyButton value={uri} className="sm" label={t("copy")} />
-            <Button
-              className="iconBtn sm"
-              onClick={() => setDialog("qr")}
-              title={t("portalUI.qr")}
-              aria-label={t("externalNodes.showQr", { name })}
-            >
-              <QrCode size={14} aria-hidden="true" />
-            </Button>
-          </>
-        ) : (
-          <small className="portalCompactSubOnly">
-            {t("portalUI.subscriptionOnly")}
-          </small>
         )}
+      </div>
+      <div className="portalNodeRight">
         {hasSnippets && (
           <Button
-            className="iconBtn sm"
-            onClick={() => setDialog("snippet")}
+            className="iconBtn ghost sm"
             title={t("portalUI.chain")}
             aria-label={t("portalUI.chain")}
+            onClick={() => setSnippetOpen(true)}
           >
-            <Braces size={14} aria-hidden="true" />
+            <Braces size={13} aria-hidden="true" />
           </Button>
         )}
+        {endpoint.online === true ? (
+          <Badge className="online">
+            <b />
+            {t("online")}
+          </Badge>
+        ) : endpoint.online === false ? (
+          <Badge className="issue">
+            <b />
+            {t("offline")}
+          </Badge>
+        ) : (
+          <span
+            className="portalNodeDimDot"
+            title={t("portalUI.unmonitored")}
+            aria-label={t("portalUI.unmonitored")}
+          />
+        )}
       </div>
-      {dialog === "qr" && uri && (
-        <Dialog title={name} onClose={() => setDialog(null)}>
-          <div className="portalEndpointQr">
-            <QRCodeSvg value={uri} />
-            <CopyButton value={uri} label={t("copyLink")} />
-          </div>
-        </Dialog>
-      )}
-      {dialog === "snippet" && hasSnippets && (
+      {snippetOpen && hasSnippets && (
         <SnippetDialog
           endpoint={endpoint}
           relay={relay}
-          onClose={() => setDialog(null)}
+          onClose={() => setSnippetOpen(false)}
         />
       )}
-    </li>
+    </div>
   );
 }
 
@@ -420,19 +309,20 @@ export function EndpointDirectory({
   const titleId = useId();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("all");
+  const [layout, setLayout] = useState<"cards" | "grouped">("cards");
   const hasExternal = endpoints.some((ep) => ep.source === "external");
-  const preferGrouped = hasExternal || endpoints.length > 6;
-  const [layoutOverride, setLayoutOverride] = useState<
-    "grouped" | "cards" | null
-  >(null);
-  const layout = layoutOverride ?? (preferGrouped ? "grouped" : "cards");
+  const isZh = (i18n.resolvedLanguage ?? i18n.language).startsWith("zh");
 
   const filterOptions = useMemo(() => {
-    const opts: { id: string; label: string }[] = [
-      { id: "all", label: t("hostsUI.all") },
+    const opts: { id: string; label: string; count: number }[] = [
+      { id: "all", label: t("hostsUI.all"), count: endpoints.length },
     ];
     if (monitoredCount > 0) {
-      opts.push({ id: "online", label: t("portalUI.onlineOnly") });
+      opts.push({
+        id: "online",
+        label: t("portalUI.onlineOnly"),
+        count: onlineCount,
+      });
     }
     const hasByo = endpoints.some((endpoint) => endpoint.relay_required);
     if (hasExternal) {
@@ -442,7 +332,8 @@ export function EndpointDirectory({
       if (managedCount > 0) {
         opts.push({
           id: "managed",
-          label: `${t("portalUI.managedFilter")} (${managedCount})`,
+          label: t("portalUI.managedFilter"),
+          count: managedCount,
         });
       }
       const subCounts = new Map<string, number>();
@@ -459,21 +350,30 @@ export function EndpointDirectory({
         }
       }
       for (const [subName, cnt] of subCounts) {
-        opts.push({ id: `sub:${subName}`, label: `${subName} (${cnt})` });
+        opts.push({ id: `sub:${subName}`, label: subName, count: cnt });
       }
       if (looseExternal > 0) {
         opts.push({
           id: "external-other",
-          label: `${t("portalUI.externalFilter")} (${looseExternal})`,
+          label: t("portalUI.externalFilter"),
+          count: looseExternal,
         });
       }
     }
     if (hasByo) {
-      opts.push({ id: "direct", label: t("portalUI.directFilter") });
-      opts.push({ id: "byo", label: t("portalUI.byoFilter") });
+      opts.push({
+        id: "direct",
+        label: t("portalUI.directFilter"),
+        count: endpoints.filter((ep) => !ep.relay_required).length,
+      });
+      opts.push({
+        id: "byo",
+        label: t("portalUI.byoFilter"),
+        count: endpoints.filter((ep) => ep.relay_required).length,
+      });
     }
     return opts;
-  }, [endpoints, hasExternal, monitoredCount, t]);
+  }, [endpoints, hasExternal, monitoredCount, onlineCount, t]);
 
   const activeFilter = filterOptions.some((o) => o.id === filter)
     ? filter
@@ -500,36 +400,36 @@ export function EndpointDirectory({
         }
         if (activeFilter === "direct" && endpoint.relay_required) return false;
         if (activeFilter === "byo" && !endpoint.relay_required) return false;
-        return (
-          !needle ||
-          [
-            endpoint.name,
-            endpoint.subscription_name ?? "",
-            ...[
-              endpoint.protocol,
-              endpoint.transport,
-              endpoint.security,
-            ].flatMap((value) =>
-              value ? [value, stackLabel(value.trim().toLowerCase(), t)] : [],
-            ),
-            ...(endpoint.tags ?? []),
-          ].some((value) => value.toLocaleLowerCase().includes(needle))
-        );
+        if (!needle) return true;
+        const reg = classifyRegion(endpoint.name, isZh);
+        return [
+          endpoint.name,
+          reg.label,
+          reg.code,
+          endpoint.subscription_name ?? "",
+          ...[
+            endpoint.protocol,
+            endpoint.transport,
+            endpoint.security,
+          ].flatMap((value) =>
+            value ? [value, stackLabel(value.trim().toLowerCase(), t)] : [],
+          ),
+          ...(endpoint.tags ?? []),
+        ].some((value) => value.toLocaleLowerCase().includes(needle));
       }),
-    [endpoints, activeFilter, needle, t],
+    [endpoints, activeFilter, needle, isZh, t],
   );
 
-  const isZh = (i18n.resolvedLanguage ?? i18n.language).startsWith("zh");
   const groupedMatches = useMemo(() => {
     const groups = new Map<
       string,
       { code: string; label: string; items: PublicEndpoint[] }
     >();
     for (const ep of matches) {
-      const reg = classifyRegion(ep.name, isZh);
-      const existing = groups.get(reg.code);
+      const { code, label } = classifyRegion(ep.name, isZh);
+      const existing = groups.get(code);
       if (existing) existing.items.push(ep);
-      else groups.set(reg.code, { ...reg, items: [ep] });
+      else groups.set(code, { code, label, items: [ep] });
     }
     const order = [...regions.map((r) => r.code), "OTHER"];
     return [...groups.values()].sort(
@@ -562,20 +462,12 @@ export function EndpointDirectory({
     );
   }
 
-  const hasByo = endpoints.some((endpoint) => endpoint.relay_required);
-  const showAccess =
-    hasByo || endpoints.some((endpoint) => endpoint.source === "relay");
-  const uris = matches
-    .map((endpoint) => endpoint.uri?.trim())
-    .filter(Boolean)
-    .join("\n");
-
   return (
     <section className="portalDirectory" aria-labelledby={titleId}>
       <header className="portalDirectoryToolbar">
         <div className="portalDirectoryTitle">
           <h2 id={titleId}>{t("endpoints")}</h2>
-          <Badge>{endpoints.length}</Badge>
+          <Badge className="mono">{endpoints.length}</Badge>
           {monitoredCount > 0 && (
             <Badge className="online">
               <b />
@@ -599,64 +491,65 @@ export function EndpointDirectory({
             >
               <button
                 type="button"
-                aria-pressed={layout === "grouped"}
-                title={t("portalUI.groupedView")}
-                onClick={() => setLayoutOverride("grouped")}
+                aria-pressed={layout === "cards"}
+                title={t("portalUI.cardView")}
+                onClick={() => setLayout("cards")}
               >
-                <List size={14} aria-hidden="true" />
-                <span>{t("portalUI.groupedView")}</span>
+                <LayoutGrid size={13} aria-hidden="true" />
+                <span>{t("portalUI.cardView")}</span>
               </button>
               <button
                 type="button"
-                aria-pressed={layout === "cards"}
-                title={t("portalUI.cardView")}
-                onClick={() => setLayoutOverride("cards")}
+                aria-pressed={layout === "grouped"}
+                title={t("portalUI.groupedView")}
+                onClick={() => setLayout("grouped")}
               >
-                <LayoutGrid size={14} aria-hidden="true" />
-                <span>{t("portalUI.cardView")}</span>
+                <List size={13} aria-hidden="true" />
+                <span>{t("portalUI.groupedView")}</span>
               </button>
             </fieldset>
           )}
-          {uris && (
-            <CopyButton
-              value={uris}
-              label={t("portalUI.copyAllUris", "Copy all node URIs")}
-            />
-          )}
         </div>
       </header>
+
       {filterOptions.length > 1 && (
         <fieldset
-          className="hostPills portalDirectoryFilters"
+          className="portalDirectoryChips"
           aria-label={t("portalUI.filters")}
         >
-          {filterOptions.map(({ id, label }) => (
-            <button
-              type="button"
-              key={id}
-              aria-pressed={activeFilter === id}
-              onClick={() => setFilter(id)}
-            >
-              {label}
-            </button>
-          ))}
+          {filterOptions.map(({ id, label, count }) => {
+            const active = activeFilter === id;
+            return (
+              <button
+                type="button"
+                key={id}
+                className={
+                  active ? "portalFilterChip active" : "portalFilterChip"
+                }
+                aria-pressed={active}
+                onClick={() => setFilter(id)}
+              >
+                <span>{label}</span>
+                <span className="portalFilterChipCount mono">{count}</span>
+              </button>
+            );
+          })}
         </fieldset>
       )}
+
       {matches.length ? (
         layout === "grouped" ? (
-          <div className="portalRegionGroups">
+          <div className="portalRegionSections">
             {groupedMatches.map((group) => (
-              <details key={group.code} className="portalRegionGroup" open>
-                <summary className="portalRegionHeader">
-                  <span className="portalRegionTitle">
-                    <strong>{group.label}</strong>
-                    <Badge>{group.items.length}</Badge>
-                  </span>
-                  <ChevronDown size={15} aria-hidden="true" />
-                </summary>
-                <ul className="portalCompactList">
+              <div key={group.code} className="portalRegionSection">
+                <div className="portalRegionHeading">
+                  <span>{group.label}</span>
+                  <em className="mono">{group.items.length}</em>
+                  <hr />
+                </div>
+                <div className="portalNodeGrid">
                   {group.items.map((endpoint) => (
-                    <EndpointCompactRow
+                    <EndpointNodeCard
                       key={JSON.stringify([
                         endpoint.name,
                         endpoint.protocol,
@@ -665,17 +558,18 @@ export function EndpointDirectory({
                       ])}
                       endpoint={endpoint}
                       relay={relay}
-                      showAccess={showAccess}
+                      hasExternal={hasExternal}
+                      isZh={isZh}
                     />
                   ))}
-                </ul>
-              </details>
+                </div>
+              </div>
             ))}
           </div>
         ) : (
-          <div className="portalEndpointGrid">
+          <div className="portalNodeGrid">
             {matches.map((endpoint) => (
-              <EndpointCard
+              <EndpointNodeCard
                 key={JSON.stringify([
                   endpoint.name,
                   endpoint.protocol,
@@ -684,7 +578,8 @@ export function EndpointDirectory({
                 ])}
                 endpoint={endpoint}
                 relay={relay}
-                showAccess={showAccess}
+                hasExternal={hasExternal}
+                isZh={isZh}
               />
             ))}
           </div>

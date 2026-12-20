@@ -99,6 +99,9 @@ export function UserActions({
   const { t } = useTranslation();
   const path = settings && localSubscriptionPath(settings, user);
   const portalLabel = t("usersUI.actions.portal");
+  const chooseTarget =
+    (user.memberships?.length ?? 0) + (user.personal_access_disabled ? 0 : 1) >
+    1;
   const quickItems = [
     ...(user.expire_at
       ? [
@@ -109,7 +112,8 @@ export function UserActions({
             }),
             icon: <CalendarPlus size={15} />,
             disabled: busy,
-            onSelect: () => onQuickChange(user, "plus30"),
+            onSelect: () =>
+              chooseTarget ? onEdit(user) : onQuickChange(user, "plus30"),
           },
         ]
       : []),
@@ -120,7 +124,8 @@ export function UserActions({
             label: t("usersUI.actions.capacity"),
             icon: <DatabaseZap size={15} />,
             disabled: busy,
-            onSelect: () => onQuickChange(user, "capacity"),
+            onSelect: () =>
+              chooseTarget ? onEdit(user) : onQuickChange(user, "capacity"),
           },
         ]
       : []),
@@ -174,7 +179,8 @@ export function UserActions({
             label: t("reset-traffic"),
             icon: <RotateCcw size={15} />,
             disabled: busy,
-            onSelect: () => onConfirm(user, "reset-traffic"),
+            onSelect: () =>
+              chooseTarget ? onEdit(user) : onConfirm(user, "reset-traffic"),
           },
           {
             id: "reset-token",

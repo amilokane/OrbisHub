@@ -36,7 +36,7 @@ import {
   ViewSwitch,
   useNarrowViewport,
 } from "../components/common/ManagementTools";
-import { Button, Dialog, Skeleton } from "../components/ui";
+import { Button, Skeleton } from "../components/ui";
 import { Deployment } from "../features/hosts/Deployment";
 import { FleetModal } from "../features/hosts/FleetModal";
 import { type HostAction, HostActions } from "../features/hosts/HostActions";
@@ -202,7 +202,16 @@ export default function NodesPage() {
         (status === "all" || (status === "online") === n.online) &&
         (!activeTag ||
           (n.tags ?? []).some((tag) => tag.trim() === activeTag)) &&
-        [n.name, n.host, ...(n.tags ?? [])]
+        [
+          n.name,
+          n.host,
+          n.provider,
+          n.country,
+          n.city,
+          n.datacenter,
+          n.plan,
+          ...(n.tags ?? []),
+        ]
           .join(" ")
           .toLowerCase()
           .includes(query),
@@ -527,9 +536,7 @@ export default function NodesPage() {
         <HostCloneModal node={node} onClose={() => open(null)} />
       )}
       {(modal?.action === "create" || (modal?.action === "edit" && node)) && (
-        <Dialog title={t(modal.action)} onClose={() => open(null)}>
-          <NodeForm node={node} done={saved} onCancel={() => open(null)} />
-        </Dialog>
+        <NodeForm node={node} done={saved} onCancel={() => open(null)} />
       )}
       {(modal?.action === "deploy" || modal?.action === "check") && node && (
         <Deployment

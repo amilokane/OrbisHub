@@ -461,7 +461,9 @@ function AuditSummary({
         )}
         {user.last_pull_ua && (
           <>
-            <span className="userClientSep" aria-hidden="true">·</span>
+            <span className="userClientSep" aria-hidden="true">
+              ·
+            </span>
             <span className="userClientName" title={user.last_pull_ua}>
               {detectClientLabel(user.last_pull_ua, t)}
             </span>
@@ -484,7 +486,9 @@ function AuditSummary({
                 aria-hidden="true"
               />
               <span>{pullsText}</span>
-              <span className="userAuditSep" aria-hidden="true">·</span>
+              <span className="userAuditSep" aria-hidden="true">
+                ·
+              </span>
               <span className="userAuditIpAlert">{ipsText}</span>
             </>
           ) : (

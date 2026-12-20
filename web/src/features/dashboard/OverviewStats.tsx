@@ -415,7 +415,10 @@ export function OverviewStats({
             {t("dashboard.usersDelivery")}
           </Link>
           {userAttention > 0 ? (
-            <span className="kpiTag" data-tone="warning">
+            <span
+              className="kpiTag"
+              data-tone={usersExhausted > 0 ? "critical" : "warning"}
+            >
               {t("dashboard.needsAttention", { count: userAttention })}
             </span>
           ) : (
@@ -454,7 +457,7 @@ export function OverviewStats({
               </Link>
             )}
             {usersExhausted > 0 && (
-              <Link to="/users?status=exhausted" data-tone="warning">
+              <Link to="/users?status=exhausted" data-tone="critical">
                 {t("dashboard.exhaustedUsersShort", { count: usersExhausted })}
               </Link>
             )}

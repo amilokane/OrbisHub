@@ -41,10 +41,22 @@
 }
 
 .btn.sm.fleetProbeBtn {
-  min-height: 26px;
-  padding: 2px 8px;
-  font-size: 11px;
-  gap: 4px;
+  min-height: 28px;
+  padding: 2px 9px;
+  font-size: 11.5px;
+  gap: 5px;
+  color: var(--muted-foreground);
+}
+
+.btn.sm.fleetProbeBtn:hover {
+  color: var(--foreground);
+}
+
+.fleetViewToggle {
+  background: var(--card);
+  border: 1px solid var(--border);
+  padding: 2px;
+  border-radius: 7px;
 }
 
 .fleetFilters {
@@ -63,22 +75,30 @@
   align-items: center;
   gap: 5px;
   padding: 3px 8px;
-  min-height: 24px;
+  min-height: 26px;
   background: transparent;
   border: 1px solid transparent;
   border-radius: 6px;
   color: var(--muted-foreground);
-  font: 530 11px / 1.4 var(--font-sans);
+  font: 530 11.5px / 1.4 var(--font-sans);
+  transition: color 140ms ease, background-color 140ms ease, border-color 140ms
+    ease, opacity 140ms ease;
+}
+
+.fleetFilters button[data-empty="true"] {
+  opacity: 0.55;
 }
 
 .fleetFilters button:hover,
 .fleetFilters button[aria-pressed="true"] {
   color: var(--foreground);
-  background: var(--muted);
+  background: var(--surface-2);
+  opacity: 1;
 }
 
 .fleetFilters button[aria-pressed="true"] {
   border-color: var(--border);
+  font-weight: 600;
 }
 
 .fleetFilterCount {
@@ -126,8 +146,18 @@
   border-radius: 10px;
   border: 1px solid var(--border);
   background: var(--card);
+  overflow: hidden;
   transition: border-color 150ms ease, background-color 150ms ease;
   min-width: 0;
+}
+
+.heatHostCard::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 2px;
+  background: transparent;
+  pointer-events: none;
 }
 
 .heatHostCard:hover {
@@ -135,8 +165,20 @@
   background: var(--surface-hover);
 }
 
+.heatHostCard[data-health="warning"] {
+  border-color: color-mix(in oklch, var(--warning) 30%, var(--border));
+}
+
+.heatHostCard[data-health="warning"]::before {
+  background: var(--warning);
+}
+
 .heatHostCard[data-health="critical"] {
-  border-color: var(--border);
+  border-color: color-mix(in oklch, var(--destructive) 34%, var(--border));
+}
+
+.heatHostCard[data-health="critical"]::before {
+  background: var(--destructive);
 }
 
 .heatHostCard[data-health="muted"] {
@@ -154,71 +196,145 @@
 .heatInboundPill {
   flex: none;
   padding: 2px 7px;
-  border-radius: 999px;
+  border-radius: 6px;
   border: 1px solid var(--border);
-  background: var(--card);
-  font: 540 10px / 1.5 var(--font-mono);
+  background: var(--soft);
+  font: 540 10.5px / 1.45 var(--font-mono);
   color: var(--muted-foreground);
   white-space: nowrap;
+  transition: color 140ms ease, border-color 140ms ease;
 }
 
 .heatInboundPill:hover {
   color: var(--foreground);
-  border-color: color-mix(in oklch, var(--foreground) 22%, var(--border));
+  border-color: var(--border-strong);
 }
 
 .heatCarrierSection {
-  padding: 8px 10px;
-  border-radius: 7px;
+  min-width: 0;
+}
+
+.heatCarrierBtn {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding: 0;
+  border-radius: 8px;
   border: 1px solid var(--border);
-  background: var(--background);
+  background: var(--soft);
+  color: inherit;
+  text-align: start;
+  overflow: hidden;
+  transition: border-color 140ms ease, background-color 140ms ease;
 }
 
-.carrierHeatmap {
-  display: grid;
-  gap: 7px;
+.heatCarrierBtn:hover,
+.heatCarrierBtn[aria-expanded="true"] {
+  border-color: var(--border-strong);
+  background: color-mix(in oklch, var(--foreground) 5.5%, transparent);
 }
 
-.carrierPillsRow,
-.carrierMetaRow {
+.carrierBlockHead {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.carrierMetaRow {
   justify-content: space-between;
-  padding-top: 2px;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  min-width: 0;
 }
 
-.carrierInspector {
-  margin-inline-start: auto;
-}
-
-.carrierInspector .latencyTrigger {
-  font-size: 11px;
-  padding: 1px 5px;
-}
-
-.carrierInspector .latencyTrigger [data-latency="1"] {
-  color: color-mix(in oklch, var(--info) 75%, var(--foreground));
-}
-
-.carrierPill {
+.carrierBlockRoute {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 2.5px 7px;
-  border-radius: 6px;
-  font: 530 10.5px / 1.45 var(--font-mono);
-  border: 1px solid color-mix(in oklch, var(--foreground) 8%, transparent);
-  background: color-mix(in oklch, var(--card) 86%, transparent);
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.carrierRouteCaption {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.carrierBlockAction {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  transition: color 140ms ease;
+}
+
+.heatCarrierBtn:hover .carrierBlockAction,
+.heatCarrierBtn[aria-expanded="true"] .carrierBlockAction {
   color: var(--foreground);
+}
+
+.carrierGrid {
+  display: grid;
+  width: 100%;
+  gap: 1px;
+  background: var(--border);
+}
+
+.carrierGrid[data-cols="1"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.carrierGrid[data-cols="2"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.carrierGrid[data-cols="3"] {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.carrierCell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 9px;
+  min-width: 0;
+  background: color-mix(in oklch, var(--card) 92%, var(--background));
+}
+
+.heatCarrierBtn:hover .carrierCell,
+.heatCarrierBtn[aria-expanded="true"] .carrierCell {
+  background: color-mix(in oklch, var(--surface-hover) 92%, var(--card));
+}
+
+.carrierCellName {
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--muted-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.carrierDot {
+.carrierCellValue {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font: 600 11.5px / 1.3 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.carrierCellValue strong {
+  font-weight: 600;
+  color: inherit;
+}
+
+.carrierCellDot {
   width: 5px;
   height: 5px;
   border-radius: 50%;
@@ -226,63 +342,45 @@
   background: var(--muted-foreground);
 }
 
-.carrierPill .carrierName {
-  font-family: var(--font-sans);
-  color: var(--muted-foreground);
-  font-weight: 500;
-}
-
-.carrierPill strong {
-  font-weight: 600;
-  color: var(--foreground);
-}
-
-.carrierPill small {
-  font-size: 9.5px;
-}
-
-.carrierPill[data-severity="0"] .carrierDot {
+.carrierCell[data-latency="0"] .carrierCellDot {
   background: var(--success);
 }
 
-.carrierPill[data-severity="0"] strong {
-  color: color-mix(in oklch, var(--success) 78%, var(--foreground));
-}
-
-.carrierPill[data-severity="1"] .carrierDot {
+.carrierCell[data-latency="1"] .carrierCellDot {
   background: var(--info);
 }
 
-.carrierPill[data-severity="1"] strong {
-  color: color-mix(in oklch, var(--info) 60%, var(--foreground));
+.carrierCell[data-latency="2"] .carrierCellDot {
+  background: var(--warning);
 }
 
-.carrierPill[data-severity="1"] small {
-  color: color-mix(in oklch, var(--warning) 75%, var(--foreground));
-}
-
-.carrierPill[data-severity="2"],
-.carrierPill[data-severity="3"] {
-  border-color: color-mix(in oklch, var(--destructive) 28%, transparent);
-  background: color-mix(in oklch, var(--destructive) 7%, var(--card));
-}
-
-.carrierPill[data-severity="2"] .carrierDot,
-.carrierPill[data-severity="3"] .carrierDot {
+.carrierCell[data-latency="3"] .carrierCellDot {
   background: var(--destructive);
 }
 
-.carrierPill[data-severity="2"] strong,
-.carrierPill[data-severity="3"] strong,
-.carrierPill[data-severity="2"] small,
-.carrierPill[data-severity="3"] small {
-  color: color-mix(in oklch, var(--destructive) 82%, var(--foreground));
+.carrierCellLoss {
+  font-size: 10px;
+  font-weight: 560;
+  color: color-mix(in oklch, var(--warning) 80%, var(--foreground));
 }
 
-.carrierOverflow {
-  font: 550 10px / 1.4 var(--font-mono);
+.carrierCell[data-latency="3"] .carrierCellLoss {
+  color: color-mix(in oklch, var(--destructive) 84%, var(--foreground));
+}
+
+.carrierEmptyRow {
+  display: block;
+  padding: 10px;
+  font-size: 11.5px;
   color: var(--muted-foreground);
-  padding: 0 3px;
+}
+
+.matrixLatency {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
 }
 
 .heatTelemetryRow {
@@ -290,6 +388,10 @@
   grid-template-columns: minmax(0, 1.15fr) auto;
   align-items: center;
   gap: 12px;
+}
+
+.heatTelemetryRow[data-offline="true"] {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .heatLoadCol {
@@ -300,6 +402,8 @@
   display: grid;
   justify-items: end;
   gap: 2px;
+  padding-inline-start: 12px;
+  border-inline-start: 1px solid var(--border);
   text-align: end;
 }
 
@@ -506,18 +610,23 @@
 .fleetMeter > :last-child {
   font-family: var(--font-mono);
   text-align: end;
+  color: var(--foreground);
+}
+
+.fleetMeter[data-level="warning"] > :last-child {
+  color: color-mix(in oklch, var(--warning) 80%, var(--foreground));
+}
+
+.fleetMeter[data-level="critical"] > :last-child {
+  color: color-mix(in oklch, var(--destructive) 84%, var(--foreground));
 }
 
 .fleetSection .trafficBar {
   height: 3px;
 }
 
-.fleetLoad .fleetMeter[data-metric="cpu"] .trafficBar[data-level="normal"] {
-  --traffic-tone: var(--chart-1);
-}
-
-.fleetLoad .fleetMeter[data-metric="memory"] .trafficBar[data-level="normal"] {
-  --traffic-tone: var(--chart-2);
+.fleetLoad .trafficBar[data-level="normal"] {
+  --traffic-tone: color-mix(in oklch, var(--foreground) 54%, var(--card));
 }
 
 .fleetRates,
@@ -553,6 +662,25 @@
 
 .fleetQuotaText > span {
   color: var(--foreground);
+}
+
+.fleetQuotaText strong {
+  font-weight: 600;
+}
+
+.fleetQuotaLimit {
+  color: var(--muted-foreground);
+}
+
+.fleetQuotaMeta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.fleetQuotaPct {
+  font: 500 10.5px / 1.4 var(--font-mono);
+  color: var(--muted-foreground);
 }
 
 .fleetExpiry {

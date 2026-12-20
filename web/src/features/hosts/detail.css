@@ -426,12 +426,12 @@
   font-weight: 620;
   color: var(--foreground);
 }
-.overviewKpi .hostMeter[data-level="normal"] {
-  --meter-color: var(--info);
+.overviewKpi .hostMeter[data-level="warning"] > span:nth-child(2) {
+  color: color-mix(in oklch, var(--warning) 80%, var(--foreground));
 }
 .overviewKpi .hostMeter[data-level="critical"] > span:nth-child(2),
 .overviewKpi strong[data-tone="danger"] {
-  color: var(--destructive);
+  color: color-mix(in oklch, var(--destructive) 84%, var(--foreground));
 }
 .overviewKpi strong[data-tone="warning"] {
   color: color-mix(in oklch, var(--warning) 68%, var(--foreground));

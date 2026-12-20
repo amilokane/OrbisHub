@@ -7,6 +7,7 @@ import {
   Settings2,
 } from "lucide-react";
 import {
+  type ReactNode,
   Suspense,
   lazy,
   useId,
@@ -45,7 +46,16 @@ type LatencyDialog = "trend" | "route" | "targets";
 export function LatencyCell({
   node,
   targets,
-}: { node: Node; targets: LatencyTarget[] }) {
+  triggerContent,
+  triggerClassName,
+  triggerAriaLabel,
+}: {
+  node: Node;
+  targets: LatencyTarget[];
+  triggerContent?: ReactNode;
+  triggerClassName?: string;
+  triggerAriaLabel?: string;
+}) {
   const { t, i18n } = useTranslation();
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLElement>(null);
@@ -108,33 +118,35 @@ export function LatencyCell({
   return (
     <>
       <button
-        className="latencyTrigger"
+        className={triggerClassName ?? "latencyTrigger"}
         ref={trigger}
         type="button"
         popoverTarget={id}
         aria-expanded={open}
-        title={t("latencyUI.details")}
+        aria-label={triggerAriaLabel}
+        title={triggerContent ? undefined : t("latencyUI.details")}
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => e.stopPropagation()}
       >
-        {worst ? (
-          <>
-            <span className="latencyName">
-              {targetDisplayName(worst.name, t)}
-            </span>
-            <b data-latency={severity(worst)}>{resultText(t, worst)}</b>
-            {active.length > 1 && (
-              <span className="latencyMore">
-                {t("latencyUI.more", { value: active.length - 1 })}
+        {triggerContent ??
+          (worst ? (
+            <>
+              <span className="latencyName">
+                {targetDisplayName(worst.name, t)}
               </span>
-            )}
-          </>
-        ) : (
-          <>
-            <Activity size={12} aria-hidden="true" />
-            {t(emptyLabel)}
-          </>
-        )}
+              <b data-latency={severity(worst)}>{resultText(t, worst)}</b>
+              {active.length > 1 && (
+                <span className="latencyMore">
+                  {t("latencyUI.more", { value: active.length - 1 })}
+                </span>
+              )}
+            </>
+          ) : (
+            <>
+              <Activity size={12} aria-hidden="true" />
+              {t(emptyLabel)}
+            </>
+          ))}
       </button>
       <section
         ref={panel}

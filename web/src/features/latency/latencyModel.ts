@@ -77,9 +77,9 @@ export function currentLatencyPoints(node: Node, targets: LatencyTarget[]) {
 }
 
 export function severity(point: LatencyPointResult) {
-  if (!point.ok) return 3;
-  if (point.latency_ms >= 300 || point.loss_pct >= 50) return 2;
-  if (point.latency_ms >= 100 || point.loss_pct > 0) return 1;
+  if (!point.ok || point.loss_pct >= 50) return 3;
+  if (point.latency_ms >= 300 || point.loss_pct > 0) return 2;
+  if (point.latency_ms >= 100) return 1;
   return 0;
 }
 
@@ -96,8 +96,8 @@ export function resultText(
   t: TFunction,
   point: Pick<LatencyPointResult, "ok" | "latency_ms">,
 ) {
-  return point.ok
-    ? t("latencyUI.ms", { value: point.latency_ms })
+  return point.ok && Number.isFinite(point.latency_ms) && point.latency_ms >= 0
+    ? t("latencyUI.ms", { value: Math.round(point.latency_ms) })
     : t("latencyUI.unreachable");
 }
 

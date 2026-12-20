@@ -2,6 +2,7 @@ import {
   ArrowDown,
   ArrowRight,
   ArrowUp,
+  ArrowUpRight,
   CircleAlert,
   Clock3,
   LayoutGrid,
@@ -20,7 +21,13 @@ import { relativeTime } from "../../relativeTime";
 import { HostRoleBadges } from "../hosts/HostRoleBadges";
 import { LatencyCell } from "../latency/LatencyCell";
 import { RouteTag, V6RouteTag } from "../latency/RouteModal";
-import { routeLabels, severity } from "../latency/latencyModel";
+import {
+  currentLatencyPoints,
+  effectiveTargets,
+  resultText,
+  routeLabels,
+  severity,
+} from "../latency/latencyModel";
 import { targetDisplayName } from "../latency/presets";
 import { formatRate } from "./OverviewStats";
 import {
@@ -87,76 +94,129 @@ function resolveNodeRoute(node: Node) {
   return { name: selected?.name ?? best?.name ?? "", v4: route, v6: route_v6 };
 }
 
-function CarrierLatencyPills({
+function HostCarrierBlock({
   node,
   targets,
-  compact = false,
 }: {
   node: Node;
   targets: LatencyTarget[];
-  compact?: boolean;
 }) {
   const { t, i18n } = useTranslation();
-  const points = node.latency?.points ?? [];
+  const active = effectiveTargets(node, targets);
+  const points = targets.length
+    ? currentLatencyPoints(node, active)
+    : (node.latency?.points ?? []);
   const { name: routeTarget, v4, v6 } = resolveNodeRoute(node);
-  const limit = compact ? 3 : 4;
-  const shown = points.slice(0, limit);
+  const shown = points.slice(0, 4);
+  const extra = Math.max(0, points.length - shown.length);
+  const cols = shown.length <= 3 ? shown.length : 2;
+  const disabled = node.latency_targets?.points.length === 0;
+  const emptyLabel = disabled
+    ? "latencyUI.disabled"
+    : targets.length && !active.length
+      ? "latencyUI.unconfigured"
+      : node.online
+        ? "latencyUI.pending"
+        : "latencyUI.unavailable";
 
   return (
-    <div className="carrierHeatmap">
-      {shown.length > 0 && (
-        <div className="carrierPillsRow">
-          {shown.map((pt) => {
-            const sev = severity(pt);
-            const label = targetDisplayName(pt.name, t);
-            return (
-              <span
-                key={pt.name}
-                className="carrierPill"
-                data-severity={sev}
-                title={pt.endpoint ? `${label} (${pt.endpoint})` : label}
-              >
-                <span className="carrierDot" />
-                <span className="carrierName">{label}</span>
-                <strong>
-                  {pt.ok && Number.isFinite(pt.latency_ms) && pt.latency_ms >= 0
-                    ? `${pt.latency_ms.toLocaleString(i18n.language, {
-                        maximumFractionDigits: 0,
-                      })}ms`
-                    : t("latencyUI.unreachable")}
-                </strong>
-                {pt.loss_pct > 0 && (
-                  <small title={t("latencyUI.tcpMethod")}>
-                    {pt.loss_pct.toLocaleString(i18n.language, {
-                      maximumFractionDigits: 0,
-                    })}
-                    %
-                  </small>
-                )}
-              </span>
-            );
-          })}
-          {points.length > limit && (
-            <span className="carrierOverflow">+{points.length - limit}</span>
+    <LatencyCell
+      node={node}
+      targets={targets}
+      triggerClassName="heatCarrierBtn"
+      triggerAriaLabel={`${node.name} · ${t("latencyUI.details")}`}
+      triggerContent={
+        <>
+          <span className="carrierBlockHead">
+            <span
+              className="carrierBlockRoute"
+              title={
+                routeTarget ? targetDisplayName(routeTarget, t) : undefined
+              }
+            >
+              {v4 || v6 ? (
+                <>
+                  <RouteTag short route={v4} />
+                  <V6RouteTag route={v4} routeV6={v6} />
+                  <span className="carrierRouteCaption">
+                    {t("dashboard.returnRoute")}
+                  </span>
+                </>
+              ) : (
+                <span className="carrierRouteCaption">
+                  {t("dashboard.lineLatency")}
+                </span>
+              )}
+            </span>
+            <span className="carrierBlockAction">
+              {extra > 0
+                ? t("dashboard.latencyInspectMore", { count: extra })
+                : t("dashboard.latencyInspect")}
+              <ArrowUpRight size={11} aria-hidden="true" />
+            </span>
+          </span>
+          {shown.length > 0 ? (
+            <span className="carrierGrid" data-cols={cols}>
+              {shown.map((pt) => {
+                const sev = severity(pt);
+                const label = targetDisplayName(pt.name, t);
+                return (
+                  <span
+                    key={pt.name}
+                    className="carrierCell"
+                    data-latency={sev}
+                    title={pt.endpoint ? `${label} (${pt.endpoint})` : label}
+                  >
+                    <span className="carrierCellName">{label}</span>
+                    <span className="carrierCellValue">
+                      <span className="carrierCellDot" aria-hidden="true" />
+                      <strong>{resultText(t, pt)}</strong>
+                      {pt.loss_pct > 0 && (
+                        <small
+                          className="carrierCellLoss"
+                          title={t("latencyUI.tcpMethod")}
+                        >
+                          {pt.loss_pct.toLocaleString(i18n.language, {
+                            maximumFractionDigits: 0,
+                          })}
+                          %
+                        </small>
+                      )}
+                    </span>
+                  </span>
+                );
+              })}
+            </span>
+          ) : (
+            <span className="carrierEmptyRow">{t(emptyLabel)}</span>
           )}
+        </>
+      }
+    />
+  );
+}
+
+function MatrixLatencyCell({
+  node,
+  targets,
+}: {
+  node: Node;
+  targets: LatencyTarget[];
+}) {
+  const { t } = useTranslation();
+  const { name: routeTarget, v4, v6 } = resolveNodeRoute(node);
+  return (
+    <div className="matrixLatency">
+      {(v4 || v6) && (
+        <div
+          className="fleetRoute"
+          title={routeTarget ? targetDisplayName(routeTarget, t) : undefined}
+        >
+          <RouteTag short route={v4} />
+          <V6RouteTag route={v4} routeV6={v6} />
         </div>
       )}
-      <div className="carrierMetaRow">
-        {v4 || v6 ? (
-          <div
-            className="fleetRoute"
-            title={routeTarget ? targetDisplayName(routeTarget, t) : undefined}
-          >
-            <RouteTag short route={v4} />
-            <V6RouteTag route={v4} routeV6={v6} />
-          </div>
-        ) : shown.length === 0 ? (
-          <span className="fleetMissing">{t("dashboard.lineLatency")}</span>
-        ) : null}
-        <div className="carrierInspector">
-          <LatencyCell node={node} targets={targets} />
-        </div>
-      </div>
+      <LatencyCell node={node} targets={targets} />
     </div>
   );
 }
@@ -280,20 +340,39 @@ function HostLoad({ node }: { node: Node }) {
   ] as const;
   return (
     <div className="fleetLoad">
-      {meters.map(({ key, value }) => (
-        <div className="fleetMeter" data-metric={key} key={key}>
-          <span>{t(key)}</span>
-          <TrafficBar size="sm" label={t(key)} value={value ?? 0} max={100} />
-          <span>
-            {value === null
-              ? t("hostsUI.unknown")
-              : (Math.min(100, Math.max(0, value)) / 100).toLocaleString(
-                  i18n.language,
-                  { style: "percent" },
-                )}
-          </span>
-        </div>
-      ))}
+      {meters.map(({ key, value }) => {
+        const level =
+          value !== null && value >= 85
+            ? "critical"
+            : value !== null && value >= 65
+              ? "warning"
+              : "normal";
+        return (
+          <div
+            className="fleetMeter"
+            data-metric={key}
+            data-level={level}
+            key={key}
+          >
+            <span>{t(key)}</span>
+            <TrafficBar
+              size="sm"
+              level={level}
+              label={t(key)}
+              value={value ?? 0}
+              max={100}
+            />
+            <span>
+              {value === null
+                ? t("hostsUI.unknown")
+                : (Math.min(100, Math.max(0, value)) / 100).toLocaleString(
+                    i18n.language,
+                    { style: "percent" },
+                  )}
+            </span>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -307,27 +386,45 @@ function HostQuota({ node, now }: { node: Node; now: number }) {
     : days !== null && days <= 7
       ? "soon"
       : "normal";
+  const limited = node.traffic_limit > 0;
+  const ratio = limited
+    ? Math.min(1, Math.max(0, node.traffic_used / node.traffic_limit))
+    : 0;
+  const pct = limited
+    ? ratio.toLocaleString(i18n.language, {
+        style: "percent",
+        maximumFractionDigits: 0,
+      })
+    : null;
   return (
     <div className="fleetQuota">
       <div className="fleetQuotaText">
         <span>
-          {bytes(node.traffic_used)} /{" "}
-          {node.traffic_limit > 0 ? bytes(node.traffic_limit) : t("unlimited")}
+          <strong>{bytes(node.traffic_used)}</strong>
+          <span className="fleetQuotaLimit">
+            {" "}
+            / {limited ? bytes(node.traffic_limit) : t("unlimited")}
+          </span>
         </span>
-        {days !== null && node.expire_at && (
-          <time
-            className="fleetExpiry"
-            data-expired={expired}
-            data-urgency={urgency}
-            dateTime={node.expire_at}
-            title={new Date(node.expire_at).toLocaleString(i18n.language)}
-          >
-            {days < 0
-              ? t("dashboard.overdueDays", { count: -days })
-              : expired
-                ? t("expired")
-                : t("usersUI.display.daysLeft", { count: days })}
-          </time>
+        {(pct || (days !== null && node.expire_at)) && (
+          <span className="fleetQuotaMeta">
+            {pct && <span className="fleetQuotaPct">{pct}</span>}
+            {days !== null && node.expire_at && (
+              <time
+                className="fleetExpiry"
+                data-expired={expired}
+                data-urgency={urgency}
+                dateTime={node.expire_at}
+                title={new Date(node.expire_at).toLocaleString(i18n.language)}
+              >
+                {days < 0
+                  ? t("dashboard.overdueDays", { count: -days })
+                  : expired
+                    ? t("expired")
+                    : t("usersUI.display.daysLeft", { count: days })}
+              </time>
+            )}
+          </span>
         )}
       </div>
       <TrafficBar
@@ -365,38 +462,37 @@ function HostHeatmapCard({
       </div>
 
       <div className="heatCarrierSection">
-        <CarrierLatencyPills node={node} targets={targets} />
+        <HostCarrierBlock node={node} targets={targets} />
       </div>
 
-      <div className="heatTelemetryRow">
+      <div
+        className="heatTelemetryRow"
+        data-offline={!node.online || undefined}
+      >
         <div className="heatLoadCol">
           {node.online ? <HostLoad node={node} /> : <LastSeen node={node} />}
         </div>
-        <div className="heatRateCol">
-          {node.online ? (
-            <>
-              <div className="fleetRates">
-                <span>
-                  <ArrowUp size={11} aria-label={t("upload")} />
-                  {formatRate(node.up_rate)}
-                </span>
-                <span>
-                  <ArrowDown size={11} aria-label={t("download")} />
-                  {formatRate(node.down_rate)}
-                </span>
-              </div>
-              <small className="heatConnText">
-                {node.connections_unavailable
-                  ? t("dashboard.connectionsUnavailable")
-                  : t("dashboard.connections", {
-                      count: node.active_connections,
-                    })}
-              </small>
-            </>
-          ) : (
-            <span className="fleetMissing">{t("offline")}</span>
-          )}
-        </div>
+        {node.online && (
+          <div className="heatRateCol">
+            <div className="fleetRates">
+              <span>
+                <ArrowUp size={11} aria-label={t("upload")} />
+                {formatRate(node.up_rate)}
+              </span>
+              <span>
+                <ArrowDown size={11} aria-label={t("download")} />
+                {formatRate(node.down_rate)}
+              </span>
+            </div>
+            <small className="heatConnText">
+              {node.connections_unavailable
+                ? t("dashboard.connectionsUnavailable")
+                : t("dashboard.connections", {
+                    count: node.active_connections,
+                  })}
+            </small>
+          </div>
+        )}
       </div>
 
       <div className="heatHostFoot">
@@ -478,22 +574,26 @@ export function HostMatrixCard({
           className="fleetFilters"
           aria-label={t("hostsUI.statusFilter")}
         >
-          {choices.map((item) => (
-            <button
-              key={item}
-              type="button"
-              aria-pressed={item === filter}
-              onClick={() => setChoice(item)}
-            >
-              {t(filters[item])}
-              <span className="fleetFilterCount">{countFor(item)}</span>
-            </button>
-          ))}
+          {choices.map((item) => {
+            const count = countFor(item);
+            return (
+              <button
+                key={item}
+                type="button"
+                aria-pressed={item === filter}
+                data-empty={count === 0 && item !== filter ? "true" : undefined}
+                onClick={() => setChoice(item)}
+              >
+                {t(filters[item])}
+                <span className="fleetFilterCount">{count}</span>
+              </button>
+            );
+          })}
         </fieldset>
         <div className="fleetHeadRight">
           {onProbeAll && (
             <Button
-              className="sm fleetProbeBtn"
+              className="sm ghost fleetProbeBtn"
               disabled={probing}
               onClick={onProbeAll}
             >
@@ -501,7 +601,10 @@ export function HostMatrixCard({
               {t(probing ? "latencyUI.probing" : "dashboard.probeAll")}
             </Button>
           )}
-          <fieldset className="overviewTabs" aria-label={t("management.view")}>
+          <fieldset
+            className="overviewTabs fleetViewToggle"
+            aria-label={t("management.view")}
+          >
             <button
               type="button"
               aria-pressed={view === "cards"}
@@ -575,11 +678,7 @@ export function HostMatrixCard({
                     )}
                   </td>
                   <td>
-                    <CarrierLatencyPills
-                      node={node}
-                      targets={targets}
-                      compact
-                    />
+                    <MatrixLatencyCell node={node} targets={targets} />
                   </td>
                   <td>
                     {node.online ? (

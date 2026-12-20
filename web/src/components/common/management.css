@@ -151,6 +151,9 @@
 .statusDot.isWarning {
   background: var(--warning);
 }
+.statusDot.isDanger {
+  background: var(--destructive);
+}
 .compactActions {
   gap: 4px;
 }
@@ -166,10 +169,14 @@
 }
 .hostPills button {
   max-width: 100%;
+  min-height: 32px;
   border-radius: 99px;
   border: 1px solid var(--border);
-  padding: 4px 10px;
+  background: transparent;
+  padding: 4px 11px;
   color: var(--muted-foreground);
+  transition: color 140ms ease, background-color 140ms ease, border-color 140ms
+    ease;
 }
 .hostPills button span:first-child {
   overflow: hidden;
@@ -177,11 +184,13 @@
 }
 .hostPills button:hover {
   background: var(--muted);
+  color: var(--foreground);
 }
 .hostPills button[aria-pressed="true"] {
-  background: var(--primary);
-  color: var(--primary-foreground);
-  border-color: var(--primary);
+  background: var(--surface-2);
+  color: var(--foreground);
+  border-color: var(--border-strong);
+  font-weight: 600;
 }
 .hostPills .pillCount {
   opacity: 0.76;

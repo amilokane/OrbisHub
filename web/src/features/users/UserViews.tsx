@@ -82,13 +82,18 @@ function UserGroupBadges({ user }: { user: User }) {
 function Identity({
   user,
   onTraffic,
+  leadingNode,
   statusNode,
-}: Pick<UserActionsProps, "user" | "onTraffic"> & { statusNode?: ReactNode }) {
+}: Pick<UserActionsProps, "user" | "onTraffic"> & {
+  leadingNode?: ReactNode;
+  statusNode?: ReactNode;
+}) {
   const { t } = useTranslation();
   return (
     <div className="userIdentity">
       <div className="userIdentityText">
         <div className="userIdentityLine">
+          {leadingNode}
           <button
             type="button"
             className="userName"
@@ -117,24 +122,57 @@ const statusTone = {
   exhausted: "danger",
 };
 
-export function UserStatus({ user }: { user: User }) {
+function UserStatusDot({ user }: { user: User }) {
+  const { t } = useTranslation();
+  const state = status(user);
+  const label = t(`usersUI.status.${state}`);
+  return (
+    <span
+      className="userStateDot"
+      data-state={state}
+      role="img"
+      aria-label={label}
+      title={label}
+    />
+  );
+}
+
+export function UserStatus({
+  user,
+  compact = false,
+}: {
+  user: User;
+  compact?: boolean;
+}) {
   const { t } = useTranslation();
   const state = status(user);
   const onlineIPs = user.online_ips ?? 0;
   const maxIPs = user.policy?.max_online_ips ?? 0;
   const ipOver = maxIPs > 0 && onlineIPs > maxIPs;
+  const showStateBadge = !compact || state !== "active";
+  const showIpBadge = onlineIPs > 0 || maxIPs > 0;
+  if (!showStateBadge && !showIpBadge) return null;
+  const ipLabel =
+    maxIPs > 0
+      ? t("usersUI.ipGuard.onlineLimitBadge", {
+          online: onlineIPs,
+          max: maxIPs,
+        })
+      : t("usersUI.ipGuard.onlineBadge", { count: onlineIPs });
   return (
     <div className="userStatusGroup">
-      <Badge className={`userStatus ${statusTone[state]}`}>
-        <b />
-        {t(`usersUI.status.${state}`)}
-      </Badge>
-      {(onlineIPs > 0 || maxIPs > 0) && (
+      {showStateBadge && (
+        <Badge className={`userStatus ${statusTone[state]}`}>
+          <b />
+          {t(`usersUI.status.${state}`)}
+        </Badge>
+      )}
+      {showIpBadge && (
         <Badge
           className={ipOver ? "userIpBadge danger" : "userIpBadge"}
           title={t("usersUI.ipGuard.onlineCountHint")}
         >
-          {maxIPs > 0 ? `${onlineIPs}/${maxIPs} IP` : `${onlineIPs} IP`}
+          {ipLabel}
         </Badge>
       )}
     </div>
@@ -180,11 +218,6 @@ function UserTraffic({
         </span>
         <span className="userTrafficMeta">
           {limited && <span className="userTrafficPercent">{percent}</span>}
-          {compact && user.reset_day > 0 && (
-            <span className="userTrafficResetTag">
-              {t("usersUI.display.resetDayShort", { day: user.reset_day })}
-            </span>
-          )}
         </span>
       </div>
       {limited && (
@@ -211,33 +244,46 @@ function UserTraffic({
   );
 }
 
+function formatIsoDate(date: Date) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
 export function Expiry({
   seconds,
   countdown = false,
-}: { seconds: number; countdown?: boolean }) {
+  stacked = false,
+}: {
+  seconds: number;
+  countdown?: boolean;
+  stacked?: boolean;
+}) {
   const { t, i18n } = useTranslation();
   if (!seconds) return <span className="userNoExpiry">{t("never")}</span>;
   const date = new Date(seconds * 1000);
   const days = Math.ceil((date.getTime() - Date.now()) / 86400000);
+  const urgent = days <= 14;
   return (
-    <div className="userExpiry">
+    <div className={stacked ? "userExpiry isStacked" : "userExpiry"}>
       <time
         dateTime={date.toISOString()}
         title={date.toLocaleDateString(i18n.language)}
       >
-        {date.toLocaleDateString(i18n.language, {
-          year: "numeric",
-          month: "short",
-          day: "numeric",
-        })}
+        {formatIsoDate(date)}
       </time>
-      {(countdown || days <= 14) && (
-        <Badge className={days <= 0 ? "danger" : days <= 14 ? "warning" : ""}>
+      {countdown || urgent ? (
+        <Badge className={days <= 0 ? "danger" : urgent ? "warning" : ""}>
           {days <= 0
             ? t("expired")
             : t("usersUI.display.daysLeft", { count: days })}
         </Badge>
-      )}
+      ) : stacked ? (
+        <small className="userExpirySub">
+          {t("usersUI.display.daysLeft", { count: days })}
+        </small>
+      ) : null}
     </div>
   );
 }
@@ -383,8 +429,10 @@ function AuditSummary({
   const { t, i18n } = useTranslation();
   const warning = user.unique_ips_24h >= MULTI_IP_ALERT_THRESHOLD;
   const hasPulls = Boolean(user.pull_count_24h || warning);
+  const pullsText = t("usersUI.display.pulls", { count: user.pull_count_24h });
+  const ipsText = t("usersUI.display.ips", { count: user.unique_ips_24h });
   const summary = hasPulls
-    ? `${t("usersUI.display.pulls", { count: user.pull_count_24h })} · ${t("usersUI.display.ips", { count: user.unique_ips_24h })}`
+    ? `${pullsText} · ${ipsText}`
     : t("usersUI.display.noPulls");
   const hint = t(warning ? "pullAudit.sharingHint" : "usersUI.actions.audit");
   const raw = user.last_pull_at;
@@ -412,25 +460,39 @@ function AuditSummary({
           </small>
         )}
         {user.last_pull_ua && (
-          <Badge className="userClientBadge" title={user.last_pull_ua}>
-            {detectClientLabel(user.last_pull_ua, t)}
-          </Badge>
+          <>
+            <span className="userClientSep" aria-hidden="true">·</span>
+            <span className="userClientName" title={user.last_pull_ua}>
+              {detectClientLabel(user.last_pull_ua, t)}
+            </span>
+          </>
         )}
       </div>
       {(hasPulls || warning) && (
         <button
           type="button"
-          className={`userAuditLink${warning ? " badge warning" : ""}`}
+          className={warning ? "userAuditLink isWarning" : "userAuditLink"}
           aria-label={`${user.username} · ${t("usersUI.display.audit")} · ${summary} · ${hint}`}
           title={hint}
           onClick={() => onAudit(user)}
         >
           {warning ? (
-            <TriangleAlert size={12} aria-hidden="true" />
+            <>
+              <TriangleAlert
+                size={11}
+                className="userAuditWarnIcon"
+                aria-hidden="true"
+              />
+              <span>{pullsText}</span>
+              <span className="userAuditSep" aria-hidden="true">·</span>
+              <span className="userAuditIpAlert">{ipsText}</span>
+            </>
           ) : (
-            <History size={11} aria-hidden="true" />
+            <>
+              <History size={11} aria-hidden="true" />
+              <span>{summary}</span>
+            </>
           )}
-          {summary}
         </button>
       )}
     </div>
@@ -548,7 +610,8 @@ function UserRow(props: RowProps) {
           <Identity
             user={user}
             onTraffic={onTraffic}
-            statusNode={<UserStatus user={user} />}
+            leadingNode={<UserStatusDot user={user} />}
+            statusNode={<UserStatus user={user} compact />}
           />
         </div>
       </td>
@@ -556,7 +619,7 @@ function UserRow(props: RowProps) {
         <UserTraffic user={user} compact />
       </td>
       <td data-label={t("usersUI.display.expiry")}>
-        <Expiry seconds={user.next_expire_at || user.expire_at} />
+        <Expiry seconds={user.next_expire_at || user.expire_at} stacked />
       </td>
       <td data-label={t("usersUI.display.policy")}>
         <Policy

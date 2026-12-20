@@ -86,10 +86,10 @@ export function InboundRow({
   const editable = !!cfg && !!kernel && !pending;
   const hostOnline = Boolean(host?.online);
   const dotActive = enabledState && (hostDetail || hostOnline);
-  const dotWarning = enabledState && !hostDetail && host != null && !hostOnline;
+  const dotOffline = enabledState && !hostDetail && host != null && !hostOnline;
   const dotLabel = !enabledState
     ? t("disabled")
-    : dotWarning
+    : dotOffline
       ? t("offline")
       : t("enabled");
   const dimmed = !enabledState;
@@ -113,7 +113,7 @@ export function InboundRow({
   const identity = (
     <div className="inboundIdentity">
       <span
-        className={`statusDot${dotActive ? " isOnline" : ""}${dotWarning ? " isWarning" : ""}`}
+        className={`statusDot${dotActive ? " isOnline" : ""}${dotOffline ? " isDanger" : ""}`}
         role="img"
         aria-label={dotLabel}
         title={dotLabel}
@@ -129,8 +129,8 @@ export function InboundRow({
       {!enabledState && (
         <Badge className="inboundStateBadge">{t("disabled")}</Badge>
       )}
-      {dotWarning && (
-        <Badge className="warning inboundStateBadge">{t("offline")}</Badge>
+      {dotOffline && (
+        <Badge className="danger inboundStateBadge">{t("offline")}</Badge>
       )}
       <Badge className="inboundKernelBadge">
         {stackLabel(item.kernel_type, t)}

@@ -304,6 +304,24 @@
   gap: 6px;
   min-width: 0;
 }
+.userStateDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--muted-foreground);
+}
+.userStateDot[data-state="active"] {
+  background: var(--success);
+  box-shadow: 0 0 0 2px color-mix(in oklch, var(--success) 16%, transparent);
+}
+.userStateDot[data-state="expired"] {
+  background: var(--warning);
+}
+.userStateDot[data-state="exhausted"],
+.userStateDot[data-state="suspended"] {
+  background: var(--destructive);
+}
 .userStatusGroup {
   display: inline-flex;
   align-items: center;
@@ -312,7 +330,7 @@
   flex: none;
 }
 .badge.userIpBadge {
-  font-size: 10px;
+  font-size: 10.5px;
   font-variant-numeric: tabular-nums;
   padding: 1px 6px;
   white-space: nowrap;
@@ -435,10 +453,25 @@
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
+.userExpiry.isStacked {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+}
 .userExpiry,
 .userNoExpiry {
   font-size: 12px;
   white-space: nowrap;
+}
+.userExpiry time {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.35;
+}
+.userExpirySub {
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--muted-foreground);
 }
 .userExpiry time,
 .userExpiry .badge {
@@ -489,15 +522,15 @@
 }
 .badge.userExternalGrant {
   gap: 4px;
-  background: color-mix(in oklch, var(--warning) 8%, var(--card));
-  border: 1px solid color-mix(in oklch, var(--warning) 24%, var(--border));
-  color: color-mix(in oklch, var(--warning) 72%, var(--foreground));
+  background: color-mix(in oklch, var(--info) 10%, var(--card));
+  border: 1px solid color-mix(in oklch, var(--info) 26%, var(--border));
+  color: color-mix(in oklch, var(--info) 78%, var(--foreground));
 }
 .userActivityCell {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 3px;
+  gap: 5px;
   min-width: 0;
 }
 .userActivityPrimary {
@@ -506,36 +539,57 @@
   flex-wrap: nowrap;
   gap: 5px;
   max-width: 100%;
+  min-width: 0;
   overflow: hidden;
   font-size: 12px;
+  line-height: 1.35;
   color: var(--muted-foreground);
 }
-.badge.userClientBadge {
-  font-size: 10.5px;
-  padding: 1px 6px;
-  color: var(--foreground);
+.userClientSep {
+  flex: none;
+  opacity: 0.45;
+}
+.userClientName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: color-mix(in oklch, var(--foreground) 78%, var(--muted-foreground));
 }
 .userAuditLink {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 0;
+  margin-inline-start: -5px;
+  padding: 1px 5px;
   border: 0;
+  border-radius: 5px;
   background: transparent;
   color: var(--muted-foreground);
   font-size: 11px;
-  line-height: 1.35;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
   text-align: start;
+  transition: color 140ms ease, background-color 140ms ease;
 }
 .userAuditLink:hover {
   color: var(--foreground);
-  text-decoration: underline;
-  text-underline-offset: 2px;
+  background: var(--muted);
 }
-.userAuditLink.badge.warning {
-  padding: 2px 7px;
-  border: 1px solid color-mix(in oklch, var(--warning) 32%, var(--card));
-  text-decoration: none;
+.userAuditWarnIcon {
+  flex: none;
+  color: var(--warning);
+}
+.userAuditSep {
+  opacity: 0.5;
+}
+.userAuditIpAlert {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: color-mix(in oklch, var(--warning) 15%, transparent);
+  color: color-mix(in oklch, var(--warning) 82%, var(--foreground));
+  font-weight: 600;
 }
 .userCardProperties .userActivityCell {
   width: 100%;
@@ -545,6 +599,9 @@
   justify-content: space-between;
   gap: 8px;
 }
+.userCardProperties .userAuditLink {
+  margin-inline-start: 0;
+}
 .userTableActions,
 .userCardFooterActions {
   display: flex;
@@ -553,6 +610,18 @@
 }
 .userTableActions {
   justify-content: flex-end;
+}
+.userTableActions .btn.subtle {
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted-foreground);
+}
+.userTable tbody tr:hover .userTableActions .btn.subtle,
+.userTableActions .btn.subtle:hover,
+.userTableActions .btn.subtle:focus-visible {
+  background: var(--muted);
+  border-color: var(--border);
+  color: var(--foreground);
 }
 .userTableActions .btn,
 .userCardFooterActions .btn {

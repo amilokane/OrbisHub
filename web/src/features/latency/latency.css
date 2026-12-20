@@ -27,14 +27,16 @@
   font-weight: 600;
 }
 [data-latency="0"] {
-  color: var(--success);
+  color: color-mix(in oklch, var(--success) 78%, var(--foreground));
 }
 [data-latency="1"] {
-  color: var(--warning);
+  color: color-mix(in oklch, var(--info) 74%, var(--foreground));
 }
-[data-latency="2"],
+[data-latency="2"] {
+  color: color-mix(in oklch, var(--warning) 80%, var(--foreground));
+}
 [data-latency="3"] {
-  color: var(--destructive);
+  color: color-mix(in oklch, var(--destructive) 84%, var(--foreground));
 }
 .latencyMore {
   flex: none;
@@ -825,9 +827,12 @@ button.routeLegHeader:hover {
   background: var(--success);
 }
 .routeRttBarFill[data-latency="1"] {
-  background: var(--warning);
+  background: var(--info);
 }
 .routeRttBarFill[data-latency="2"] {
+  background: var(--warning);
+}
+.routeRttBarFill[data-latency="3"] {
   background: var(--destructive);
 }
 .routeRttValue {

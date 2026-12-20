@@ -182,7 +182,7 @@
   gap: 10px;
 }
 .hostMeter {
-  --meter-color: color-mix(in oklch, var(--foreground) 76%, var(--card));
+  --meter-color: color-mix(in oklch, var(--foreground) 54%, var(--card));
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: baseline;
@@ -192,6 +192,9 @@
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
+.hostMeter.hostTraffic[data-level="normal"] {
+  --meter-color: var(--info);
+}
 .hostMeter[data-level="warning"] {
   --meter-color: var(--warning);
 }
@@ -200,7 +203,13 @@
 }
 .hostLoad .hostMeter > span:nth-child(2) {
   font-weight: 550;
-  color: var(--meter-color);
+  color: var(--foreground);
+}
+.hostLoad .hostMeter[data-level="warning"] > span:nth-child(2) {
+  color: color-mix(in oklch, var(--warning) 80%, var(--foreground));
+}
+.hostLoad .hostMeter[data-level="critical"] > span:nth-child(2) {
+  color: color-mix(in oklch, var(--destructive) 84%, var(--foreground));
 }
 .hostMeter progress {
   grid-column: 1 / -1;

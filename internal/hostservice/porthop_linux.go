@@ -1,6 +1,6 @@
 //go:build linux
 
-package tuning
+package hostservice
 
 import (
 	"bytes"
@@ -22,9 +22,12 @@ const (
 	legacyNFTTableName = "nodahub_hy2"
 	iptChainName       = "ORBISHUB_HY2_HOP"
 	legacyIPTChainName = "NODAHUB_HY2_HOP"
-	xtablesLockEnv     = "XTABLES_LOCKFILE=/run/orbishub-tuning/xtables.lock"
 )
 
+type linuxHost struct{}
+
+// The service selects its runtime directory before accepting requests.
+var xtablesLockEnv string
 var activePortHopBackend atomic.Value
 
 func findTrustedTool(name string) (string, bool) {
@@ -54,19 +57,15 @@ func (h linuxHost) syncPortHops(ctx context.Context, rules []p.PortHopRule) erro
 	_, hasNFT := findTrustedTool("nft")
 	_, hasIPT := findTrustedTool("iptables")
 	active, _ := activePortHopBackend.Load().(string)
-	if len(rules) == 0 {
-		switch active {
-		case "iptables":
-			return applyPortHopsIPTables(ctx, nil)
-		case "nftables":
-			return applyPortHopsNFT(ctx, nil)
-		}
-	}
-	if active == "iptables" && hasIPT {
-		hasNFT = false
+	// A backend switch could leave the previously managed rules live.
+	switch active {
+	case "iptables":
+		return applyPortHopsIPTables(ctx, rules)
+	case "nftables":
+		return applyPortHopsNFT(ctx, rules)
 	}
 	backend, err := syncPortHopsWithFallback(ctx, hasNFT, hasIPT, applyPortHopsNFT, applyPortHopsIPTables, rules)
-	if err == nil {
+	if err == nil && backend != "none" {
 		activePortHopBackend.Store(backend)
 	}
 	return err
@@ -140,9 +139,6 @@ func applyPortHopsIPTables(ctx context.Context, rules []p.PortHopRule) error {
 	}
 	for _, bin := range bins {
 		if err := syncIPTablesBin(ctx, bin.name, bin.path, rules); err != nil {
-			if bin.name == "ip6tables" && len(rules) > 0 {
-				continue // IPv6 NAT table may be absent on some kernels.
-			}
 			return err
 		}
 	}
@@ -221,6 +217,12 @@ func syncIPTablesBin(ctx context.Context, binName, binPath string, rules []p.Por
 			}
 		}
 		return nil
+	}
+	if binName == "ip6tables" {
+		lines, err := listIPTablesNAT(ctx, binName, binPath)
+		if err != nil || lines == nil {
+			return err // IPv6 NAT may be absent on this kernel.
+		}
 	}
 	// Best-effort cleanup of legacy NodaHub chain after upgrade.
 	_ = run("-t", "nat", "-D", "PREROUTING", "-j", legacyIPTChainName)

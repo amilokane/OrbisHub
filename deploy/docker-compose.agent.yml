@@ -11,6 +11,7 @@ services:
       ORBISHUB_HUB_URL: ${ORBISHUB_HUB_URL:?set public Hub URL}
       ORBISHUB_NODE_TOKEN: ${ORBISHUB_NODE_TOKEN:?set node token}
       ORBISHUB_DATA_DIR: /agent-data
+      ORBISHUB_HOST_NETWORK: "1"
     volumes:
       - agent-data:/agent-data
 volumes:

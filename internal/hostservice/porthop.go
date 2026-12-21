@@ -1,4 +1,4 @@
-package tuning
+package hostservice
 
 import (
 	"context"
@@ -75,6 +75,13 @@ func ValidatePortHopRules(rules []p.PortHopRule) ([]p.PortHopRule, error) {
 	}
 	slices.SortFunc(out, func(a, b p.PortHopRule) int { return a.ListenPort - b.ListenPort })
 	return out, nil
+}
+
+// EqualPortHopRules compares normalized snapshots, treating nil as empty.
+func EqualPortHopRules(a, b []p.PortHopRule) bool {
+	return slices.EqualFunc(a, b, func(x, y p.PortHopRule) bool {
+		return x.ListenPort == y.ListenPort && slices.Equal(x.PortRanges, y.PortRanges)
+	})
 }
 
 // syncPortHopsWithFallback applies port hopping rules preferring nftables, and

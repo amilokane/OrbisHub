@@ -115,7 +115,7 @@ function Installation({
   const { t } = useTranslation();
   const info = useResource<Install>(`nodes/${id}/install`, { staleTime: 0 });
   const [docker, setDocker] = useState(false);
-  const [tuning, setTuning] = useState(false);
+  const [portHopping, setPortHopping] = useState(false);
   const [advanced, setAdvanced] = useState<AdvancedMethod | null>(null);
   const [revealed, setRevealed] = useState(false);
   const [legacyMode, setLegacyMode] = useState(false);
@@ -130,7 +130,7 @@ function Installation({
   const activeInstall =
     !legacyMode && enrollment?.install ? enrollment.install : legacyInstall;
   const dockerMethod =
-    tuning && activeInstall.docker_managed_cmd ? "managed" : "docker";
+    portHopping && activeInstall.docker_managed_cmd ? "managed" : "docker";
   const method = advanced ?? (docker ? dockerMethod : "systemd");
   const commands = {
     systemd: activeInstall.systemd_cmd,
@@ -284,11 +284,11 @@ function Installation({
             {docker && <Check size={16} aria-hidden="true" />}
           </button>
           {docker && activeInstall.docker_managed_cmd && (
-            <Label className="row spread deployTuning">
-              {t("deployment.tuning")}
+            <Label className="row spread deployOption">
+              {t("deployment.portHopping")}
               <Switch
-                checked={tuning}
-                onChange={(e) => setTuning(e.target.checked)}
+                checked={portHopping}
+                onChange={(e) => setPortHopping(e.target.checked)}
               />
             </Label>
           )}
@@ -296,7 +296,7 @@ function Installation({
       )}
 
       {advanced && method !== "manual" && (
-        <Label className="row spread deployTuning">
+        <Label className="row spread deployOption">
           <span>{t("deployment.legacyTokenMode")}</span>
           <Switch
             checked={legacyMode}

@@ -73,12 +73,44 @@ export function InboundRow({
     cfg?.reality_server_names?.find((s) => s.trim())?.trim() ||
     cfg?.sni?.trim() ||
     "";
+  const hopSync = host?.sync_results?.port_hopping;
+  const showHops =
+    item.enabled &&
+    item.protocol === "hysteria2" &&
+    typeof cfg?.hy2_hop_ports === "string" &&
+    cfg.hy2_hop_ports.trim();
   const stackTags = (
-    <span className="hostInboundStack">
-      {Array.from(new Set(stack)).map((part) => (
-        <span key={part}>{part}</span>
-      ))}
-    </span>
+    <>
+      <span className="hostInboundStack">
+        {Array.from(new Set(stack)).map((part) => (
+          <span key={part}>{part}</span>
+        ))}
+      </span>
+      {showHops && (
+        <Badge
+          className={
+            hopSync?.error
+              ? "danger"
+              : hopSync?.pending
+                ? "info"
+                : hopSync?.attempted_at
+                  ? "success"
+                  : ""
+          }
+        >
+          {t("hostDetail.hopRules")} ·{" "}
+          {hopSync?.error
+            ? t(`hostDetail.syncFailure.${hopSync.error}`)
+            : t(
+                hopSync?.pending
+                  ? "hostDetail.syncPending"
+                  : hopSync?.attempted_at
+                    ? "hostDetail.syncOK"
+                    : "hostDetail.syncWaiting",
+              )}
+        </Badge>
+      )}
+    </>
   );
   const edit = () => cfg && onEdit(cfg);
   const pending = toggle.isPending;

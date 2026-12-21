@@ -6,15 +6,62 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/netip"
 	"slices"
+	"strconv"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/orbishub/orbishub/internal/model"
 	p "github.com/orbishub/orbishub/internal/protocol"
 )
+
+func linkBody(w http.ResponseWriter, r *http.Request, v any) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
+	dec.DisallowUnknownFields()
+	if dec.Decode(v) != nil || dec.Decode(new(any)) != io.EOF {
+		fail(w, 400, "invalid link test parameters")
+		return false
+	}
+	return true
+}
+
+func (s *Server) linkNode(w http.ResponseWriter, r *http.Request) (model.Node, bool) {
+	w.Header().Set("Cache-Control", "no-store")
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil || id <= 0 {
+		fail(w, 400, "invalid node id")
+		return model.Node{}, false
+	}
+	node, err := s.store.GetNode(id)
+	if err != nil {
+		result(w, nil, err)
+		return node, false
+	}
+	return node, true
+}
+
+func (s *Server) linkPeer(n model.Node) (*peer, string) {
+	if !n.Enabled {
+		return nil, "node_disabled"
+	}
+	s.WS.mu.Lock()
+	defer s.WS.mu.Unlock()
+	q := s.WS.peers[n.ID]
+	if q == nil {
+		return nil, "node_offline"
+	}
+	if q.stopping || n.PendingAction != "" {
+		return nil, "agent_unavailable"
+	}
+	if !q.hello || !q.supportsLinkTest {
+		return nil, "agent_upgrade_required"
+	}
+	return q, ""
+}
 
 type linkSample struct {
 	p.LinkResult
@@ -28,7 +75,6 @@ type linkReport struct {
 	Source     int64        `json:"source"`
 	Peer       int64        `json:"peer"`
 	Start      int64        `json:"start"`
-	Queue      string       `json:"queue"`
 	Congestion string       `json:"congestion"`
 	Budget     int64        `json:"budget"`
 	Bytes      int64        `json:"bytes"`
@@ -46,8 +92,8 @@ type linkJob struct {
 }
 
 func (s *Server) discardLinkTests(id int64) {
-	s.tuningMu.Lock()
-	defer s.tuningMu.Unlock()
+	s.linkMu.Lock()
+	defer s.linkMu.Unlock()
 	for source, job := range s.linkResults {
 		if id == 0 || source == id || job.report.Peer == id {
 			delete(s.linkResults, source)
@@ -62,22 +108,22 @@ func (s *Server) discardLinkTests(id int64) {
 }
 
 func (s *Server) linkStatus(w http.ResponseWriter, r *http.Request) {
-	n, ok := s.tuningNode(w, r)
+	n, ok := s.linkNode(w, r)
 	if !ok {
 		return
 	}
-	s.tuningMu.Lock()
+	s.linkMu.Lock()
 	job := s.linkJobs[n.ID]
 	if job == nil {
 		job = s.linkResults[n.ID]
 	}
 	if job == nil || job.discarded || job.epoch != s.restoreEpoch.Load() {
-		s.tuningMu.Unlock()
+		s.linkMu.Unlock()
 		reply(w, 200, struct{}{})
 		return
 	}
 	current, previous := job.report, job.previous
-	s.tuningMu.Unlock()
+	s.linkMu.Unlock()
 	reply(w, 200, map[string]any{"current": current, "previous": previous})
 }
 
@@ -85,15 +131,15 @@ func (s *Server) linkCancel(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		ID string `json:"id"`
 	}
-	if !tuningBody(w, r, &in) {
+	if !linkBody(w, r, &in) {
 		return
 	}
-	n, ok := s.tuningNode(w, r)
+	n, ok := s.linkNode(w, r)
 	if !ok {
 		return
 	}
-	s.tuningMu.Lock()
-	defer s.tuningMu.Unlock()
+	s.linkMu.Lock()
+	defer s.linkMu.Unlock()
 	job := s.linkJobs[n.ID]
 	if job == nil || job.epoch != r.Context().Value(restoreEpochKey{}).(uint64) || job.report.ID != in.ID {
 		fail(w, 409, "test ended")
@@ -108,7 +154,7 @@ func (s *Server) linkStart(w http.ResponseWriter, r *http.Request) {
 		Peer   int64 `json:"peer"`
 		Budget int64 `json:"budget_mib"`
 	}
-	if !tuningBody(w, r, &in) {
+	if !linkBody(w, r, &in) {
 		return
 	}
 	s.gate.Lock()
@@ -116,7 +162,7 @@ func (s *Server) linkStart(w http.ResponseWriter, r *http.Request) {
 	if !s.requestEpochCurrent(w, r) {
 		return
 	}
-	n, ok := s.tuningNode(w, r)
+	n, ok := s.linkNode(w, r)
 	if !ok {
 		return
 	}
@@ -129,42 +175,45 @@ func (s *Server) linkStart(w http.ResponseWriter, r *http.Request) {
 		result(w, nil, err)
 		return
 	}
-	a, reason := s.tuningPeer(n)
+	a, reason := s.linkPeer(n)
 	if a == nil {
 		fail(w, 409, reason)
 		return
 	}
-	b, reason := s.tuningPeer(remote)
+	b, reason := s.linkPeer(remote)
 	if b == nil {
 		fail(w, 409, reason)
 		return
 	}
 	epoch := s.restoreEpoch.Load()
-	s.WS.mu.Lock()
-	capable := a.supportsLinkTest && b.supportsLinkTest && !a.stopping && !b.stopping && a.epoch == epoch && b.epoch == epoch
-	s.WS.mu.Unlock()
-	if !capable {
-		fail(w, 409, "agent_upgrade_required")
-		return
-	}
 	from, _ := netip.ParseAddr(a.linkIP)
 	to, _ := netip.ParseAddr(b.linkIP)
 	if model.IsBlockedPublicAddr(from) || model.IsBlockedPublicAddr(to) || from == to || from.Is4() != to.Is4() {
 		fail(w, 409, "public_address_required")
 		return
 	}
-	s.tuningMu.Lock()
-	defer s.tuningMu.Unlock()
+	s.linkMu.Lock()
+	defer s.linkMu.Unlock()
 	if s.linkJobs == nil {
 		s.linkJobs = map[int64]*linkJob{}
 		s.linkResults = map[int64]*linkJob{}
 	}
-	if s.linkJobs[n.ID] != nil || s.linkJobs[remote.ID] != nil || s.tuningJobs[n.ID] != nil || s.tuningJobs[remote.ID] != nil || len(s.linkJobs) >= 8 {
+	if s.linkJobs[n.ID] != nil || s.linkJobs[remote.ID] != nil || len(s.linkJobs) >= 8 {
 		fail(w, 409, "link test busy")
 		return
 	}
+	s.WS.mu.Lock()
+	current := s.WS.peers[n.ID] == a && s.WS.peers[remote.ID] == b && a.epoch == epoch && b.epoch == epoch
+	if !current || a.stopping || b.stopping || time.Now().Before(a.upgradeUntil) || time.Now().Before(b.upgradeUntil) {
+		s.WS.mu.Unlock()
+		fail(w, 409, "agent_unavailable")
+		return
+	}
+	a.linkBusy, b.linkBusy = true, true
+	cc := a.tcpAlgorithm
+	s.WS.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	report := linkReport{ID: uuid.NewString(), Source: n.ID, Peer: remote.ID, Start: time.Now().Unix(), Budget: in.Budget << 20, State: "running"}
+	report := linkReport{Congestion: cc, ID: uuid.NewString(), Source: n.ID, Peer: remote.ID, Start: time.Now().Unix(), Budget: in.Budget << 20, State: "running"}
 	job := &linkJob{epoch: epoch, cancel: cancel, report: report}
 	if old := s.linkResults[n.ID]; old != nil && old.epoch == epoch && old.report.Peer == in.Peer && old.report.Budget == report.Budget {
 		if len(old.report.Samples) >= 2 && !old.report.Samples[1].Limited && (old.report.State == "verified" || old.report.State == "no_knee" || old.report.State == "peer_limited" || old.report.State == "budget") {
@@ -194,37 +243,43 @@ func (s *Server) linkCommand(ctx context.Context, q *peer, r p.LinkRound) (p.Lin
 	return res, nil
 }
 
-func (s *Server) runLink(ctx context.Context, job *linkJob, a, b *peer, report linkReport) {
+func (s *Server) runLink(parent context.Context, job *linkJob, a, b *peer, report linkReport) {
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	// Losing the listener must also interrupt a pending send on the other peer.
+	go func() {
+		select {
+		case <-a.done:
+		case <-b.done:
+		case <-ctx.Done():
+		}
+		cancel()
+	}()
 	defer func() {
-		s.tuningMu.Lock()
-		defer s.tuningMu.Unlock()
-		if ctx.Err() == context.Canceled {
+		s.linkMu.Lock()
+		defer s.linkMu.Unlock()
+		if parent.Err() == context.Canceled {
 			report.State = "cancelled"
 			report.Suggested = 0
 			report.Error = ""
 		} else if ctx.Err() != nil || report.State == "running" {
+			if ctx.Err() == context.Canceled {
+				report.Error = "session changed"
+			}
 			report.State = "failed"
 			report.Suggested = 0
 		}
 		job.cancel()
 		job.report = report
+		s.WS.mu.Lock()
+		a.linkBusy, b.linkBusy = false, false
+		s.WS.mu.Unlock()
 		delete(s.linkJobs, report.Source)
 		delete(s.linkJobs, report.Peer)
 		if !job.discarded && job.epoch == s.restoreEpoch.Load() {
 			s.linkResults[report.Source] = job
 		}
 	}()
-	status, err := s.tuningCommand(ctx, a, "status", "")
-	if err != nil || !status.OK || status.Status.Snapshot == nil || status.Status.Updating || status.Status.Current != nil && (tuningPending(status.Status.Current.State) || status.Status.Current.RecoveryPending) {
-		report.Error = "source status unavailable"
-		return
-	}
-	snap := status.Status.Snapshot
-	report.Congestion = snap.Congestion
-	report.Queue = snap.Policy
-	if report.Queue == "" {
-		report.Queue = snap.ActiveQdisc
-	}
 	take := func(streams, rate int) (linkSample, bool) {
 		if report.Budget-report.Bytes < 1<<20 {
 			report.State = "budget"
@@ -243,10 +298,10 @@ func (s *Server) runLink(ctx context.Context, job *linkJob, a, b *peer, report l
 			return sample, false
 		}
 		report.Samples = append(report.Samples, sample)
-		s.tuningMu.Lock()
+		s.linkMu.Lock()
 		job.report = report
 		job.report.Samples = slices.Clone(report.Samples)
-		s.tuningMu.Unlock()
+		s.linkMu.Unlock()
 		if sample.Limited {
 			report.State = "budget"
 			return sample, false

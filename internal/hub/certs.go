@@ -165,7 +165,7 @@ func (s *Server) certificate(w http.ResponseWriter, r *http.Request) {
 				dependents = append(dependents, model.Inbound{NodeID: ref.NodeID, KernelType: ref.KernelType})
 				if !affectedNodes[ref.NodeID] {
 					affectedNodes[ref.NodeID] = true
-					s.syncNodePortHoppingAsync(ref.NodeID, true)
+					s.syncNodePortHoppingAsync(ref.NodeID)
 				}
 			}
 			s.syncEntries(dependents)

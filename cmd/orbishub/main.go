@@ -11,7 +11,7 @@ import (
 
 	"github.com/orbishub/orbishub/internal/agent"
 	"github.com/orbishub/orbishub/internal/config"
-	"github.com/orbishub/orbishub/internal/tuning"
+	"github.com/orbishub/orbishub/internal/hostservice"
 	"github.com/orbishub/orbishub/internal/updater"
 	"github.com/orbishub/orbishub/internal/version"
 )
@@ -26,10 +26,10 @@ func main() {
 }
 func run() error {
 	if len(os.Args) < 2 {
-		return errors.New("usage: orbishub hub|agent|version|tuning-helper")
+		return errors.New("usage: orbishub hub|agent|version|host-helper")
 	}
 	if os.Args[1] == "-h" || os.Args[1] == "--help" || os.Args[1] == "help" {
-		fmt.Println("usage: orbishub hub|agent|version|tuning-helper")
+		fmt.Println("usage: orbishub hub|agent|version|host-helper")
 		return nil
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -38,8 +38,8 @@ func run() error {
 	switch os.Args[1] {
 	case "acme-issue":
 		return runACMEIssue()
-	case "tuning-helper":
-		return tuning.Serve(ctx, args)
+	case "host-helper", "tuning-helper":
+		return hostservice.Serve(ctx, args, os.Args[1] == "tuning-helper")
 	case "version":
 		fmt.Printf("%s commit=%s built=%s\n", version.Version, version.Commit, version.BuildTime)
 		return nil

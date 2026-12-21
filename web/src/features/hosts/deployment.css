@@ -87,10 +87,10 @@ dialog.deployDialog {
   flex: 1;
 }
 .deployMethods svg,
-.deployTuning .switch {
+.deployOption .switch {
   flex: none;
 }
-.deployTuning {
+.deployOption {
   grid-column: 1 / -1;
   padding: 2px 1px;
   cursor: pointer;

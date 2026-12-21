@@ -56,8 +56,7 @@ type Server struct {
 	subSyncOps            nodeProbeLock
 	externalPreviews      map[string]*externalPreview // guarded by gate
 	classifier            *routeClassifier
-	tuningMu              sync.Mutex
-	tuningJobs            map[int64]*tuningJob
+	linkMu                sync.Mutex
 	linkJobs              map[int64]*linkJob
 	linkResults           map[int64]*linkJob
 	notificationClient    *http.Client
@@ -282,7 +281,6 @@ func NewServer(cfg config.HubConfig, store *db.Store, webFS fs.FS) *Server {
 		subLimiter:   newIPLimiter(2, 30),
 		wsLimiter:    newIPLimiter(2, 30),
 		ipGuard:      newIPGuardTracker()}
-	s.tuningJobs = make(map[int64]*tuningJob)
 	s.setSubPath("sub")
 	if settings, err := store.GetAll(); err != nil {
 		log.Printf("load public URL: %v", err)
@@ -290,9 +288,6 @@ func NewServer(cfg config.HubConfig, store *db.Store, webFS fs.FS) *Server {
 		s.setSettingsCache(settings)
 		s.setWebMount(settings.HubPublicURL)
 		s.setSubPath(settings.SubPath)
-	}
-	if err := store.InterruptTuning(); err != nil {
-		log.Printf("recover tuning history: %v", err)
 	}
 	if err := store.ReconcileTasksOnStartup(); err != nil {
 		log.Printf("reconcile tasks on startup: %v", err)
@@ -373,7 +368,7 @@ func NewServer(cfg config.HubConfig, store *db.Store, webFS fs.FS) *Server {
 		}
 	}
 	r.Get("/install/agent.sh", serveScript(deploy.AgentInstallScript))
-	r.Get("/install/tuning.sh", serveScript(deploy.TuningInstallScript))
+	r.Get("/install/host.sh", serveScript(deploy.HostInstallScript))
 	r.Get("/install/agent-docker.sh", serveScript(deploy.DockerInstallScript))
 	issuer := acme.NewLegoIssuer(cfg.DataDir)
 	s.issuer = issuer
@@ -384,7 +379,9 @@ func NewServer(cfg config.HubConfig, store *db.Store, webFS fs.FS) *Server {
 	r.Post("/api/auth/login/2fa", s.login2FA)
 	a := r.With(s.auth, s.auditMiddleware)
 	s.securityRoutes(a)
-	s.tuningRoutes(a)
+	a.Get("/api/nodes/{id}/link-test", s.linkStatus)
+	a.Post("/api/nodes/{id}/link-test", s.linkStart)
+	a.Post("/api/nodes/{id}/link-test/cancel", s.linkCancel)
 	s.kernelRoutes(a)
 	s.fleetRoutes(a)
 	a.Put("/api/nodes/{id}/routing", s.nodeRouting)

@@ -4,7 +4,7 @@ import "time"
 
 type ConfigRevision struct {
 	ID              int64     `json:"id"`
-	ObjectType      string    `json:"object_type"` // node | inbound | routing | relay | sub_template | policy_group | tuning
+	ObjectType      string    `json:"object_type"` // node | inbound | routing | relay | sub_template | policy_group
 	ObjectID        int64     `json:"object_id"`
 	Revision        int64     `json:"revision"`
 	Actor           string    `json:"actor"`

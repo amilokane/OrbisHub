@@ -456,6 +456,7 @@ func (s *Server) install(w http.ResponseWriter, r *http.Request) {
       ORBISHUB_HUB_URL: %q
       ORBISHUB_NODE_TOKEN: %q
       ORBISHUB_DATA_DIR: /agent-data
+      ORBISHUB_HOST_NETWORK: "1"
     volumes:
       - agent-data:/agent-data
 volumes:
@@ -466,7 +467,7 @@ volumes:
 		systemdCmd += " --github-proxy " + shellQuote(settings.GitHubProxy)
 	}
 	dockerRunCmd := fmt.Sprintf(
-		"docker run -d --name orbishub-agent --restart unless-stopped --network host --cap-add NET_RAW --cap-add NET_BIND_SERVICE -e ORBISHUB_HUB_URL=%s -e ORBISHUB_NODE_TOKEN=%s -v orbishub-agent-data:/agent-data ghcr.io/amilokane/orbishub-agent:latest",
+		"docker run -d --name orbishub-agent --restart unless-stopped --network host -e ORBISHUB_HOST_NETWORK=1 --cap-add NET_RAW --cap-add NET_BIND_SERVICE -e ORBISHUB_HUB_URL=%s -e ORBISHUB_NODE_TOKEN=%s -v orbishub-agent-data:/agent-data ghcr.io/amilokane/orbishub-agent:latest",
 		shellQuote(url), shellQuote(n.Token),
 	)
 	dockerManagedCmd := "curl -fsSLg " + shellQuote(url+"/install/agent-docker.sh") + " | sudo bash -s -- " + shellQuote(url) + " " + shellQuote(n.Token)

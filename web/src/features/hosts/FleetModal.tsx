@@ -28,12 +28,10 @@ import {
   Switch,
 } from "../../components/ui";
 import { localizedBlueprint } from "../kernels/BlueprintModal";
-import { profiles } from "./TuningProfiles";
 import "./hosts.css";
 import "./routing.css";
 
 type FleetAction =
-  | "tuning"
   | "upgrade_agents"
   | "upgrade_kernels"
   | "sync_kernels"
@@ -54,7 +52,6 @@ export function FleetModal({
     hosts.filter((h) => h.online).map((h) => h.id),
   );
   const [action, setAction] = useState<FleetAction>("sync_kernels");
-  const [profile, setProfile] = useState("smart");
   const [kernelType, setKernelType] = useState("singbox");
   const [version, setVersion] = useState("latest");
   const [onlyOutdated, setOnlyOutdated] = useState(true);
@@ -69,75 +66,6 @@ export function FleetModal({
 
   const run = useMutation({
     mutationFn: async () => {
-      if (action === "tuning") {
-        const pending = hosts.filter((h) => selectedIds.includes(h.id));
-        const completed: FleetOpResult[] = [];
-        setResults([]);
-        const worker = async () => {
-          for (let host = pending.shift(); host; host = pending.shift()) {
-            const item: FleetOpResult = {
-              node_id: host.id,
-              node_name: host.name,
-              status: "failed",
-            };
-            try {
-              const path = `nodes/${host.id}/tuning`;
-              const plan = await api<{
-                plan_id: string;
-                changes: unknown[] | null;
-              }>(
-                `${path}/preview`,
-                "POST",
-                profile === "bbr"
-                  ? { mode: "congestion", algorithm: "bbr" }
-                  : { mode: profile },
-              );
-              if (!plan.changes?.length) {
-                item.status = "skipped";
-                item.message = t("tuning.state.unchanged");
-              } else {
-                type Operation = {
-                  id: string;
-                  state: string;
-                  message?: string;
-                };
-                const job = await api<Operation>(`${path}/apply-plan`, "POST", {
-                  plan_id: plan.plan_id,
-                });
-                const end = Date.now() + 125000;
-                let record = job;
-                while (
-                  [
-                    "queued",
-                    "running",
-                    "awaiting_confirm",
-                    "unconfirmed",
-                  ].includes(record.state) &&
-                  Date.now() < end
-                ) {
-                  await new Promise((resolve) => setTimeout(resolve, 2000));
-                  const history = await api<Operation[]>(`${path}/history`);
-                  record = history.find((r) => r.id === job.id) ?? record;
-                }
-                item.status = ["applied", "unchanged"].includes(record.state)
-                  ? "ok"
-                  : "failed";
-                item.message = record.message || record.state;
-                void client.invalidateQueries({ queryKey: [path] });
-                void client.invalidateQueries({
-                  queryKey: [`${path}/history`],
-                });
-              }
-            } catch (error) {
-              item.message = (error as Error).message;
-            }
-            completed.push(item);
-            setResults([...completed]);
-          }
-        };
-        await Promise.all([worker(), worker()]);
-        return completed;
-      }
       if (action === "upgrade_agents") {
         const res = await api<{ results: FleetOpResult[] }>(
           "fleet/upgrade-agents",
@@ -314,7 +242,6 @@ export function FleetModal({
               setResults(null);
             }}
           >
-            <option value="tuning">{t("tuning.batch")}</option>
             <option value="sync_kernels">{t("fleet.actionSync")}</option>
             <option value="restart_kernels">{t("fleet.actionRestart")}</option>
             <option value="unlock_probe">{t("fleet.actionUnlockProbe")}</option>
@@ -411,27 +338,6 @@ export function FleetModal({
           </div>
         )}
 
-        {action === "tuning" && (
-          <div className="stack">
-            <Select
-              aria-label={t("tuning.profile")}
-              value={profile}
-              disabled={run.isPending}
-              onChange={(e) => {
-                setProfile(e.target.value);
-                setResults(null);
-              }}
-            >
-              <option value="bbr">{t("tuning.bbrOn")}</option>
-              {profiles.map((id) => (
-                <option key={id} value={id}>
-                  {t(`tuning.mode_${id}`)}
-                </option>
-              ))}
-            </Select>
-            <small className="muted">{t("tuning.batchHint")}</small>
-          </div>
-        )}
         {results && (
           <div className="fleetResultList">
             {results.map((r, i) => (

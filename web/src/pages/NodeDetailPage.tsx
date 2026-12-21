@@ -1,11 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
-import {
-  Boxes,
-  LayoutGrid,
-  Network,
-  Route,
-  SlidersHorizontal,
-} from "lucide-react";
+import { Boxes, LayoutGrid, Network, Route } from "lucide-react";
 import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -38,7 +32,6 @@ import { HostImportConfigModal } from "../features/hosts/HostImportConfigModal";
 import { HostMaintenanceModal } from "../features/hosts/HostMaintenanceModal";
 import { HostOverviewTab } from "../features/hosts/HostOverviewTab";
 import { HostRemoveDialog } from "../features/hosts/HostRemoveDialog";
-import { HostTuningCard } from "../features/hosts/HostTuningCard";
 import type { RoutingDraft } from "../features/hosts/routingModel";
 import "../features/hosts/hosts.css";
 import "../features/hosts/detail.css";
@@ -66,13 +59,13 @@ const tabs = [
   ["inbounds", Network],
   ["kernels", Boxes],
   ["network", Route],
-  ["system", SlidersHorizontal],
 ] as const;
 type DetailTab = (typeof tabs)[number][0];
 
 const legacyTabMap: Record<string, DetailTab> = {
   routing: "network",
-  tuning: "system",
+  tuning: "overview",
+  system: "overview",
 };
 
 function tabLink(params: URLSearchParams, tab: DetailTab, hash?: string) {
@@ -353,7 +346,6 @@ function Detail({ id }: { id: number }) {
                 />
               </Suspense>
             )}
-            {active === "system" && <HostTuningCard key={n.id} node={n} />}
           </section>
           {showDeployment && (
             <Deployment

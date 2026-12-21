@@ -5,7 +5,7 @@
 <p><strong>轻量、单二进制、控制面与数据面分离的自托管代理节点与订阅管理平台</strong></p>
 
 <p>
-  <a href="internal/version/version.go"><img src="https://img.shields.io/badge/version-1.6.0-2563eb?style=flat-square" alt="Version" /></a>
+  <a href="internal/version/version.go"><img src="https://img.shields.io/badge/version-1.6.9-2563eb?style=flat-square" alt="Version" /></a>
   <a href="go.mod"><img src="https://img.shields.io/badge/Go-1.27+-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go" /></a>
   <a href="web/package.json"><img src="https://img.shields.io/badge/React_19-TypeScript-3178C6?style=flat-square&logo=react&logoColor=white" alt="Frontend" /></a>
   <a href="internal/db"><img src="https://img.shields.io/badge/SQLite-WAL-003B57?style=flat-square&logo=sqlite&logoColor=white" alt="SQLite" /></a>
@@ -109,7 +109,7 @@ curl -fsSL https://hub.example.com/install/agent.sh \
 ```
 
 ```bash
-# 方式 B · Docker + 宿主机调优（需要 systemd 和 Docker Compose v2）
+# 方式 B · Docker + Hysteria2 端口跳跃（需要 systemd 和 Docker Compose v2）
 curl -fsSL https://hub.example.com/install/agent-docker.sh \
   | sudo bash -s -- https://hub.example.com '<NODE_TOKEN>'
 ```
@@ -118,27 +118,38 @@ curl -fsSL https://hub.example.com/install/agent-docker.sh \
 # 方式 C · 单独启动 Docker Agent
 docker run -d --name orbishub-agent --restart unless-stopped \
   --network host --cap-add NET_RAW --cap-add NET_BIND_SERVICE \
+  -e ORBISHUB_HOST_NETWORK=1 \
   -e ORBISHUB_HUB_URL=https://hub.example.com \
   -e ORBISHUB_NODE_TOKEN='<NODE_TOKEN>' \
   -v orbishub-agent-data:/agent-data \
   ghcr.io/amilokane/orbishub-agent:latest
 ```
 
-### 3. 系统调优与存量节点迁移
+### 3. 主机管理与旧节点迁移
 
-在 **主机 → 主机详情 → 系统** 查看 BBR 版本依据、实际拥塞算法、队列和缓冲区。点「开启 BBR」仅切换新建 TCP 连接的默认算法。选择场景后先预览参数差异，再决定是否应用。调优服务逐项回读，90 秒内未收到原会话确认会触发本地回滚。
+从 v1.6.9 起，主机详情包含 **概览、入站、内核、网络**。Linux Agent 通过心跳上报默认 TCP 拥塞算法。主机列表和详情顶部显示只读标签，离线或缺少采样时隐藏。管理员在 VPS 上维护拥塞算法、队列和缓冲区。使用宿主机网络的 Docker 容器需设置 `ORBISHUB_HOST_NETWORK=1` 才会上报算法。
 
-systemd 一键安装会准备 Agent 和本机调优服务。Agent 以普通用户运行，调优服务通过 Unix Socket 接收受限操作，能力上限为 `CAP_NET_ADMIN` 和 `CAP_NET_RAW`。安装会按需尝试获取 `ip`、`tc` 和 `ss`。Hysteria2 端口跳跃还需要 `nftables` 或 `iptables`。
+- **概览 → 延迟质量 → ⋯ → 节点间测速**　选择接收节点和载荷上限，点击「开始测速」才会发送真实流量。两台 Linux 节点需有不同的同协议族公网地址，接收端的临时 TCP 高端口须可达。可重新打开弹窗查看进度或取消任务。协议开销和重传另计。
+- **入站 → Hysteria2**　填写跳跃端口范围和间隔。主机规则同步状态适用于同一主机的全部跳跃规则，失败原因和重试时间见概览。端口跳跃需要宿主机服务和 `nftables` 或 `iptables`。systemd 安装器会同时安装非特权 Agent 和宿主机服务，后者还负责托管升级。
 
-使用已有 `/etc/orbishub-agent.env` 的 systemd 节点可运行下列命令，复用现有令牌、Hub 地址及数据目录。
+**从 v1.6.8 升级时，先升级 Hub，再在节点上运行新版安装器。** Hub 将数据库升级到 Schema 20 并移除调优操作记录。若需回退 Hub，请配套还原数据库旁的 `*.before-upgrade-*.sqlite` 快照。
+
+保留原服务和日志，等在途升级完成。安装器停止旧服务时，旧服务会尝试恢复未确认的改动。若存在恢复冲突或日志损坏，请查看旧服务日志，处理后重试。已确认的参数保留当前运行值，迁移后由系统配置和管理员脚本决定启动值。**重启前请将希望长期生效的参数写入自己的持久化配置。**
+
+已有 `/etc/orbishub-agent.env` 的 systemd 节点运行以下命令，复用 Hub 地址、节点身份和数据目录。通过旧面板的托管升级路径替换二进制后，仍需执行一次该命令，完成服务名、Socket 和升级触发器交接。迁移备份位于 `/var/lib/orbishub-host/install.*`。
 
 ```bash
 curl -fsSL https://hub.example.com/install/agent.sh | sudo bash
 ```
 
-已有 Docker 部署可在宿主机运行 `curl -fsSL https://hub.example.com/install/agent.sh | sudo bash -s -- --tuning-only`。为原容器增加只读挂载 `/run/orbishub-tuning:/run/orbishub-tuning:ro`，将 `ORBISHUB_TUNING_GID` 设为宿主机 `stat -c %g /run/orbishub-tuning/control.sock` 输出的数字，使用新版镜像和原数据卷重建容器。
+普通 Docker 节点使用原数据卷、节点身份和 Hub 地址更新镜像。已挂载旧 Socket 的容器或独立安装的宿主机服务，先在宿主机运行以下命令。
 
-节点间测速需要两台已接入的 Linux 节点及可达的接收端临时 TCP 端口。按所选预算发送真实流量。策略阈值、API、存档、恢复和验证进度见[系统调优开发文档](docs/SYSTEM-TUNING.md)。
+```bash
+curl -fsSL https://hub.example.com/install/agent.sh | sudo bash -s -- --host-only
+stat -c %g /run/orbishub-host/control.sock
+```
+
+将原容器的旧挂载替换为 `/run/orbishub-host:/run/orbishub-host:ro`，用上方输出的数字设置 `ORBISHUB_HOST_GID`，移除旧的 `ORBISHUB_TUNING_GID`，沿用原 Compose 项目和数据卷重建容器。独立服务使用自定义访问组时，可通过 `/install/host.sh` 的 `--bin` 和 `--group` 指定新版 Linux 可执行文件和原访问组。
 
 ## 协议支持
 

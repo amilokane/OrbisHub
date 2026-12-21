@@ -28,7 +28,7 @@ var schema string
 //go:embed schema_v5.sql
 var schemaV5 string
 
-const SchemaVersion = 19
+const SchemaVersion = 20
 
 type Store struct {
 	DB          *sql.DB
@@ -187,9 +187,6 @@ func (s *Store) migrate() error {
 		if _, e = tx.Exec(preserveDetours); e != nil {
 			return e
 		}
-		if _, e = tx.Exec(tuningSchema); e != nil {
-			return e
-		}
 		if _, e = tx.Exec(`CREATE TABLE IF NOT EXISTS traffic_streams(node_id INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, stream TEXT NOT NULL, sequence INTEGER NOT NULL, PRIMARY KEY(node_id,stream))`); e != nil {
 			return e
 		}
@@ -315,6 +312,12 @@ func (s *Store) migrate() error {
 			return e
 		}
 	}
+	if v < 20 {
+		if _, e = tx.Exec(`DROP TABLE IF EXISTS tuning_operations;
+ INSERT INTO schema_migrations VALUES(20)`); e != nil {
+			return e
+		}
+	}
 	if e = migrateLatencyEndpoints(tx); e != nil {
 		return e
 	}
@@ -341,7 +344,6 @@ func ensureIndexes(tx *sql.Tx) error {
 		CREATE INDEX IF NOT EXISTS idx_task_queue ON task_items(task_id,status,id);
 		CREATE INDEX IF NOT EXISTS idx_metrics_ts ON node_metrics_history(ts);
 		DROP INDEX IF EXISTS traffic_user;
-		DROP INDEX IF EXISTS tuning_node;
 		CREATE INDEX IF NOT EXISTS idx_sub_pull_time ON sub_pull_logs(pulled_at DESC, id DESC);
 		CREATE INDEX IF NOT EXISTS idx_latency_sampled_at ON node_latency_history(sampled_at);
 		CREATE INDEX IF NOT EXISTS idx_relays_entry ON relays(entry_inbound_id);

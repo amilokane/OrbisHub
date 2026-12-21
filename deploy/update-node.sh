@@ -2,8 +2,8 @@
 # Root-owned, fixed-purpose systemd oneshot. The request contains only a release tag.
 set -euo pipefail
 umask 077
-state=/var/lib/orbishub-tuning
-helper=/usr/local/libexec/orbishub-tuning
+state=/var/lib/orbishub-host
+helper=/usr/local/libexec/orbishub-host
 agent=/usr/local/libexec/orbishub-agent-managed
 request=$state/update.request
 result=$state/update.result
@@ -22,7 +22,7 @@ finish() {
       install -m 0755 "$backup/agent" "$agent.next"
       mv -f "$helper.next" "$helper"
       mv -f "$agent.next" "$agent"
-      systemctl restart orbishub-tuning.service
+      systemctl restart orbishub-host.service
       systemctl restart orbishub-agent.service
       rm -f "$backup/pending"
       echo "rolled_back $release" > "$result"
@@ -55,6 +55,8 @@ curl -fsSL --proto '=https' --max-time 120 "$proxy$base/$asset" -o "$stage/binar
 printf '%s  %s\n' "$expected" "$stage/binary" | sha256sum -c -
 chmod 0700 "$stage/binary"
 [[ $("$stage/binary" version | awk '{print $1}') == "${release#v}" ]] || exit 1
+# Older binaries cannot serve the new restricted socket.
+[[ $("$stage/binary" --help) == *host-helper* ]] || exit 1
 required=$(( $(stat -c %s "$helper") + $(stat -c %s "$agent") + 2 * $(stat -c %s "$stage/binary") ))
 for filesystem in "$state" /usr/local/libexec; do
   available=$(df -Pk "$filesystem" | awk 'END {print $4}')
@@ -67,19 +69,19 @@ touch "$backup/pending"
 install -m 0755 "$stage/binary" "$helper.next"
 install -m 0755 "$stage/binary" "$agent.next"
 mv -f "$helper.next" "$helper"
-systemctl restart orbishub-tuning.service
+systemctl restart orbishub-host.service
 for attempt in {1..20}; do
-  if [[ -S /run/orbishub-tuning/control.sock ]] && systemctl is-active --quiet orbishub-tuning.service; then break; fi
+  if [[ -S /run/orbishub-host/control.sock ]] && systemctl is-active --quiet orbishub-host.service; then break; fi
   sleep 1
 done
-[[ -S /run/orbishub-tuning/control.sock ]] || exit 1
-systemctl is-active --quiet orbishub-tuning.service || exit 1
+[[ -S /run/orbishub-host/control.sock ]] || exit 1
+systemctl is-active --quiet orbishub-host.service || exit 1
 [[ $("$helper" version | awk '{print $1}') == "${release#v}" ]] || exit 1
 rm -f "$ready"
 mv -f "$agent.next" "$agent"
 systemctl restart orbishub-agent.service
 for attempt in {1..60}; do
-  if [[ -f $ready ]] && [[ $(cat "$ready") == "${release#v}" ]] && systemctl is-active --quiet orbishub-tuning.service; then
+  if [[ -f $ready ]] && [[ $(cat "$ready") == "${release#v}" ]] && systemctl is-active --quiet orbishub-host.service; then
     echo "applied $release" > "$result"
     rm -f "$backup/pending"
     exit 0

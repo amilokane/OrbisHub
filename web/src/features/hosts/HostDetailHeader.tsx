@@ -1,4 +1,3 @@
-import { useQuery } from "@tanstack/react-query";
 import { CalendarClock, Check, Copy, Wrench } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -16,8 +15,7 @@ import {
   hostNetworkSummary,
 } from "./HostDetailTelemetry";
 import { HostRoleBadges } from "./HostRoleBadges";
-import { AgentInfo, HostPendingAction } from "./HostSummary";
-import { hostTuningStatusOptions } from "./HostTuningCard";
+import { AgentInfo, HostPendingAction, useTCPAlgorithm } from "./HostSummary";
 
 function uptime(seconds: number, language: string) {
   const [unit, divisor] =
@@ -72,16 +70,12 @@ function CopyAddress({ address }: { address: string }) {
 interface RuntimeProps {
   node: Node;
   caps?: KernelCapabilities[];
-  tabTarget: (tab: "kernels" | "network" | "system", hash?: string) => To;
+  tabTarget: (tab: "kernels" | "network", hash?: string) => To;
 }
 
 function RuntimePills({ node, caps, tabTarget }: RuntimeProps) {
   const { t } = useTranslation();
-  const status = useQuery(hostTuningStatusOptions(node));
-  const congestion =
-    status.isEnabled && !status.error
-      ? status.data?.snapshot?.congestion?.trim().toUpperCase()
-      : undefined;
+  const congestion = useTCPAlgorithm(node);
   const network = hostNetworkSummary(node, t);
   const kernels = (node.kernels ?? []).filter(
     (kernel) =>
@@ -141,14 +135,12 @@ function RuntimePills({ node, caps, tabTarget }: RuntimeProps) {
         </Link>
       )}
       {congestion && (
-        <Link
-          to={tabTarget("system")}
-          preventScrollReset
-          className={`badge ${congestion === "BBR" ? "success" : "info"}`}
+        <Badge
+          className="info"
           title={t("hostDetail.overview.congestion", { algo: congestion })}
         >
           {congestion}
-        </Link>
+        </Badge>
       )}
     </nav>
   );
@@ -185,6 +177,11 @@ export function HostDetailHeader({
           )}
           <HostRoleBadges node={node} />
           <HostPendingAction node={node} />
+          {node.legacy_host_service && (
+            <Badge className="warning" title={t("hostDetail.migrationHint")}>
+              {t("hostDetail.migration")}
+            </Badge>
+          )}
           {expiry?.tone && (
             <Badge
               className={expiry.tone}

@@ -3,9 +3,10 @@ package db
 import (
 	"database/sql"
 	"errors"
-	"github.com/orbishub/orbishub/internal/model"
 	"path/filepath"
 	"testing"
+
+	"github.com/orbishub/orbishub/internal/model"
 )
 
 func TestStore(t *testing.T) {
@@ -111,5 +112,73 @@ func TestRejectNewerSchema(t *testing.T) {
 	if s, err = Open(path); err == nil {
 		s.Close()
 		t.Fatal("accepted database from a newer version")
+	}
+}
+
+func TestRetireTuningOperations(t *testing.T) {
+	for _, history := range []bool{true, false} {
+		path := filepath.Join(t.TempDir(), "hub.db")
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, err := s.CreateNode(model.Node{Name: "existing", Enabled: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.DB.Exec("DELETE FROM schema_migrations WHERE version > 19"); err != nil {
+			t.Fatal(err)
+		}
+		if history {
+			_, err = s.DB.Exec(`CREATE TABLE tuning_operations(id TEXT, state TEXT);
+			CREATE INDEX tuning_by_state ON tuning_operations(state);
+			INSERT INTO tuning_operations VALUES('previous','queued')`)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		backup, err := s.ExportBackup(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		backup.SchemaVersion = 19
+		if err = s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		s, err = Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		checkSchema(t, s)
+		if got, err := s.GetNode(n.ID); err != nil || got.Token != n.Token {
+			t.Fatal("lost node identity", err)
+		}
+		files, err := filepath.Glob(path + ".before-upgrade-*.sqlite")
+		if err != nil || len(files) != 1 {
+			t.Fatal(files, err)
+		}
+		if history {
+			old, err := sql.Open("sqlite", files[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer old.Close()
+			var state string
+			if err = old.QueryRow("SELECT state FROM tuning_operations").Scan(&state); err != nil || state != "queued" {
+				t.Fatal(state, err)
+			}
+		}
+		if err = s.RestoreBackup(t.Context(), backup); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.GetNode(n.ID); err != nil || got.Name != n.Name {
+			t.Fatal("lost restored node", err)
+		}
+		var count int
+		err = s.DB.QueryRow("SELECT COUNT(*) FROM sqlite_schema WHERE tbl_name='tuning_operations'").Scan(&count)
+		if err != nil || count != 0 {
+			t.Fatal("retired table or index survived", count, err)
+		}
 	}
 }

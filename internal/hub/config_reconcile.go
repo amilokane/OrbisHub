@@ -29,10 +29,10 @@ func (s *Server) scheduleConfigCheck(id int64, q *peer) {
 		return
 	}
 	now := time.Now()
-	if q.supportsTuning && !q.hopRecheck.IsZero() && !now.Before(q.hopRecheck) {
+	if q.supportsPortHopping && !q.hopRecheck.IsZero() && !now.Before(q.hopRecheck) {
 		q.hopRecheck = time.Time{}
 		q.hopAttempt++
-		s.schedulePortHops(id, q, q.hopAttempt, true)
+		s.schedulePortHops(id, q, q.hopAttempt)
 	}
 	discover := !now.Before(q.nextDiscovery)
 	kinds := map[string]bool{}

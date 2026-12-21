@@ -48,16 +48,13 @@ project_name="orbishub-agent-$install_id"
 [[ ! -e $install_dir || -f $install_dir/.env ]] || die 'Unexpected existing installation directory'
 [[ $version == latest || $version =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]] || die 'Invalid version'
 if [[ $version != latest && -z ${ORBISHUB_AGENT_IMAGE:-} ]]; then image="ghcr.io/amilokane/orbishub-agent:$version"; fi
-access_gid=
-if [[ -d /run/systemd/system ]]; then
-  installer=$(mktemp)
-  trap 'rm -f -- "$installer"' EXIT
-  if curl -fsSLg "${hub_url%/}/install/agent.sh" -o "$installer" && bash "$installer" --tuning-only --version "$version"; then
-    access_gid=$(stat -c %g /run/orbishub-tuning/control.sock)
-  else
-    echo 'Host tuning unavailable, starting Agent in read-only mode.' >&2
-  fi
-fi
+[[ -d /run/systemd/system ]] || die 'Host port hopping requires systemd. Use plain Docker for standalone deployment.'
+installer=$(mktemp)
+trap 'rm -f -- "$installer"' EXIT
+curl -fsSLg "${hub_url%/}/install/agent.sh" -o "$installer"
+bash "$installer" --host-only --version "$version" || die 'Host service unavailable. Check the service before retrying.'
+access_gid=$(stat -c %g /run/orbishub-host/control.sock)
+[[ $access_gid =~ ^[1-9][0-9]*$ ]] || die 'Missing host socket group. Check orbishub-host.service.'
 
 install -d -m 0750 "$install_dir/deploy"
 cat > "$install_dir/.env" <<EOF
@@ -67,7 +64,7 @@ ORBISHUB_NODE_TOKEN=$token
 ORBISHUB_ENROLL_CODE=$enroll_code
 ORBISHUB_NODE_ID=$node_id
 ORBISHUB_AGENT_IMAGE=$image
-ORBISHUB_TUNING_GID=$access_gid
+ORBISHUB_HOST_GID=$access_gid
 EOF
 chmod 0600 "$install_dir/.env"
 
@@ -86,27 +83,28 @@ services:
       ORBISHUB_NODE_TOKEN: ${ORBISHUB_NODE_TOKEN:-}
       ORBISHUB_ENROLL_CODE: ${ORBISHUB_ENROLL_CODE:-}
       ORBISHUB_DATA_DIR: /agent-data
-      ORBISHUB_TUNING_GID: ${ORBISHUB_TUNING_GID:-}
+      ORBISHUB_HOST_NETWORK: "1"
+      ORBISHUB_HOST_GID: ${ORBISHUB_HOST_GID:-}
     volumes:
       - agent-data:/agent-data
+      - /run/orbishub-host:/run/orbishub-host:ro
 volumes:
   agent-data:
 EOF
 
 printf 'Pulling prebuilt Agent image (%s)...\n' "$image"
-if [[ -n $access_gid ]]; then
-  sed -i '/^      - agent-data:/a\      - /run/orbishub-tuning:/run/orbishub-tuning:ro' "$install_dir/deploy/docker-compose.agent.yml"
-fi
-
 docker compose --project-name "$project_name" --env-file "$install_dir/.env" \
   -f "$install_dir/deploy/docker-compose.agent.yml" pull
 docker compose --project-name "$project_name" --env-file "$install_dir/.env" \
   -f "$install_dir/deploy/docker-compose.agent.yml" up -d
 
-if [[ -n $access_gid ]]; then
-  docker compose --project-name "$project_name" --env-file "$install_dir/.env" \
+for attempt in {1..10}; do
+  if docker compose --project-name "$project_name" --env-file "$install_dir/.env" \
     -f "$install_dir/deploy/docker-compose.agent.yml" exec -T agent \
-    setpriv --reuid=orbishub --regid=orbishub --init-groups -- sh -c 'test -S /run/orbishub-tuning/control.sock && test -w /run/orbishub-tuning/control.sock' ||
-    echo 'Agent cannot access the host tuning socket. Check its group and mount.' >&2
-fi
+    setpriv --reuid=orbishub --regid=orbishub --init-groups -- sh -c 'test -S /run/orbishub-host/control.sock && test -w /run/orbishub-host/control.sock'; then
+    break
+  fi
+  if ((attempt == 10)); then die 'Agent cannot access the host service socket. Check the group and mount, then retry.'; fi
+  sleep 1
+done
 printf 'Agent started in %s. Confirm that the node is online in the Hub.\n' "$install_dir"

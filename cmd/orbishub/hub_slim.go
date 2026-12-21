@@ -7,7 +7,7 @@ import (
 	"errors"
 )
 
-var errAgentSlimOnly = errors.New("this binary was built with -tags agent_slim (agent and tuning-helper only)")
+var errAgentSlimOnly = errors.New("this binary was built with -tags agent_slim (agent and host-helper only)")
 
 func runACMEIssue() error {
 	return errAgentSlimOnly

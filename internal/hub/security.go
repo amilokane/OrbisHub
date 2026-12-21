@@ -137,7 +137,7 @@ func classifyAuditAction(method, rawPath string) (action, target string) {
 				return "kernel." + parts[4], target + "/" + parts[3]
 			}
 			return "kernel." + verb(method), target
-		case "routing", "ddns", "latency-targets", "tuning", "upgrade", "reset-token", "probe", "route", "unlock-probe", "blueprints":
+		case "routing", "ddns", "latency-targets", "link-test", "upgrade", "reset-token", "probe", "route", "unlock-probe", "blueprints":
 			act := strings.ReplaceAll(parts[2], "-", "_")
 			if len(parts) >= 4 {
 				act += "." + strings.ReplaceAll(parts[3], "-", "_")

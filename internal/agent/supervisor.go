@@ -476,9 +476,9 @@ func (s *MultiKernelSupervisor) ApplyConfig(ctx context.Context, v p.PushKernelC
 	return nil
 }
 func (s *MultiKernelSupervisor) Handle(ctx context.Context, env p.Envelope) (p.Envelope, error) {
-	if env.Type == p.HostTuning {
-		reply := handleHostTuning(ctx, env.Payload, tuningSocket)
-		return p.NewEnvelope(p.HostTuningAck, env.RequestID, reply)
+	if env.Type == p.PortHopping {
+		reply := handlePortHops(ctx, env.Payload)
+		return p.NewEnvelope(p.PortHoppingAck, env.RequestID, reply)
 	}
 	if env.Type == p.StopNode {
 		var err error

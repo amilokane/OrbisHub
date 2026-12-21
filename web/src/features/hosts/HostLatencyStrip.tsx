@@ -30,6 +30,7 @@ import {
   updateNodeCaches,
 } from "../latency/latencyModel";
 import { targetDisplayName } from "../latency/presets";
+import { LinkTest } from "./LinkTest";
 import "../latency/latency.css";
 
 const LatencyTrendModal = lazy(() => import("../latency/LatencyTrendModal"));
@@ -47,7 +48,9 @@ export function HostLatencyCard({
 }) {
   const { t, i18n } = useTranslation();
   const [modal, setModal] = useState<
-    { kind: "route" } | { kind: "trend"; target: string | null } | null
+    | { kind: "route" | "linkTest" }
+    | { kind: "trend"; target: string | null }
+    | null
   >(null);
   const active = effectiveTargets(node, targets);
   const results = new Map(
@@ -118,6 +121,12 @@ export function HostLatencyCard({
                     label: t("latencyUI.route.title"),
                     icon: <Route size={14} />,
                     onSelect: () => setModal({ kind: "route" }),
+                  },
+                  {
+                    id: "linkTest",
+                    label: t("linkTest.linkTitle"),
+                    icon: <Gauge size={14} />,
+                    onSelect: () => setModal({ kind: "linkTest" }),
                   },
                   {
                     id: "targets",
@@ -234,6 +243,15 @@ export function HostLatencyCard({
         )}
       </SectionCard>
 
+      {modal?.kind === "linkTest" && (
+        <Dialog
+          title={t("linkTest.linkTitle")}
+          size="lg"
+          onClose={() => setModal(null)}
+        >
+          <LinkTest node={node} />
+        </Dialog>
+      )}
       {modal?.kind === "route" && (
         <RouteModal
           node={node}

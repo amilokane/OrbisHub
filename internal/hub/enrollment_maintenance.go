@@ -49,6 +49,7 @@ func (s *Server) buildEnrollmentInstallInfo(url string, settings model.SystemSet
       ORBISHUB_ENROLL_CODE: %q
       ORBISHUB_NODE_ID: %q
       ORBISHUB_DATA_DIR: /agent-data
+      ORBISHUB_HOST_NETWORK: "1"
     volumes:
       - agent-data:/agent-data
 volumes:
@@ -59,7 +60,7 @@ volumes:
 		systemdCmd += " --github-proxy " + shellQuote(settings.GitHubProxy)
 	}
 	dockerRunCmd := fmt.Sprintf(
-		"docker run -d --name orbishub-agent-node-%d --restart unless-stopped --network host --cap-add NET_RAW --cap-add NET_BIND_SERVICE -e ORBISHUB_HUB_URL=%s -e ORBISHUB_ENROLL_CODE=%s -e ORBISHUB_NODE_ID=%d -v orbishub-agent-node-%d-data:/agent-data ghcr.io/amilokane/orbishub-agent:latest",
+		"docker run -d --name orbishub-agent-node-%d --restart unless-stopped --network host -e ORBISHUB_HOST_NETWORK=1 --cap-add NET_RAW --cap-add NET_BIND_SERVICE -e ORBISHUB_HUB_URL=%s -e ORBISHUB_ENROLL_CODE=%s -e ORBISHUB_NODE_ID=%d -v orbishub-agent-node-%d-data:/agent-data ghcr.io/amilokane/orbishub-agent:latest",
 		nodeID, shellQuote(url), shellQuote(code), nodeID, nodeID,
 	)
 	dockerManagedCmd := fmt.Sprintf(

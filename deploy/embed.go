@@ -17,9 +17,9 @@ var DockerInstallScript string
 // Serve one self-contained installer, including when piped to bash.
 var AgentInstallScript = strings.NewReplacer(
 	"bundled=false # INSTALLER_MODE", "bundled=true",
-	"# INSERT_TUNING_INSTALLER", TuningInstallScript,
+	"# INSERT_HOST_INSTALLER", HostInstallScript,
 	"# INSERT_NODE_UPDATER", updateScript,
 ).Replace(agentScript)
 
-//go:embed install-tuning.sh
-var TuningInstallScript string
+//go:embed install-host.sh
+var HostInstallScript string

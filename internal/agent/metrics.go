@@ -79,6 +79,12 @@ func (s *sampler) sample(dataDir string) (h p.HeartbeatPayload) {
 		return
 	}
 	if runtime.GOOS == "linux" {
+		// Only report the host default, never an isolated container's TCP stack.
+		if !inContainer() || os.Getenv("ORBISHUB_HOST_NETWORK") == "1" {
+			if cc, err := os.ReadFile("/proc/sys/net/ipv4/tcp_congestion_control"); err == nil {
+				h.TCPAlgorithm = strings.TrimSpace(string(cc))
+			}
+		}
 		b, _ := os.ReadFile("/proc/meminfo")
 		var free uint64
 		var gotTotal, gotAvail bool

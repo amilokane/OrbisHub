@@ -517,7 +517,7 @@ func (s *Server) deployBlueprintToNode(ctx context.Context, epoch uint64, nodeID
 		s.syncEntries(createdEntries)
 	}
 	if hasHy2 && len(createdEntries) > 0 {
-		s.syncNodePortHoppingAsync(nodeID, false)
+		s.syncNodePortHoppingAsync(nodeID)
 	}
 	return res, nil
 }

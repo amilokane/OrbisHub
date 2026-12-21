@@ -170,8 +170,8 @@ func (c *Client) session(parent context.Context, conn *websocket.Conn, start tim
 	linuxNode := c.Supervisor != nil && runtime.GOOS == "linux"
 	hello, _ := p.NewEnvelope(p.Hello, "", p.HelloPayload{
 		MaxConfigMessageBytes: p.MaxConfigMessageBytes, SupportsTrace: true,
-		SupportsStop: c.Supervisor != nil, SupportsTuning: c.Supervisor != nil,
-		SupportsLinkTest: linuxNode, SupportsTuningPlans: linuxNode, SupportsUpgrade: canUpgrade,
+		SupportsStop: c.Supervisor != nil, SupportsPortHopping: linuxNode,
+		SupportsLinkTest: linuxNode, LegacyHostService: linuxNode && legacyHostService(), SupportsUpgrade: canUpgrade,
 		SupportsRealityProbe: true, SupportsUnlockProbe: true, SupportsIPDetect: true,
 		SupportsAccessLog: c.Supervisor != nil, AgentVersion: version.Version,
 		OS: runtime.GOOS, Arch: runtime.GOARCH, Hostname: host, Kernels: status(),
@@ -501,8 +501,7 @@ func (c *Client) handleUpgradeAgent(ctx context.Context, m p.Envelope) (p.Envelo
 			}
 			release = rel.TagName
 		}
-		raw, _ := json.Marshal(p.TuningRequest{Action: "upgrade", Release: "v" + strings.TrimPrefix(release, "v")})
-		result := handleHostTuning(ctx, raw, tuningSocket)
+		result := requestHostUpgrade(ctx, "v"+strings.TrimPrefix(release, "v"))
 		if !result.OK {
 			return p.Envelope{}, errors.New(result.Error)
 		}

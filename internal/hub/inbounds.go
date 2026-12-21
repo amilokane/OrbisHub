@@ -251,7 +251,7 @@ func (s *Server) inbounds(w http.ResponseWriter, r *http.Request) {
 		if e == nil {
 			s.syncEntries(entries)
 			if old.Protocol == "hysteria2" {
-				s.syncNodePortHoppingAsync(old.NodeID, false)
+				s.syncNodePortHoppingAsync(old.NodeID)
 			}
 		}
 		result(w, ok, e)
@@ -363,6 +363,7 @@ func (s *Server) inbounds(w http.ResponseWriter, r *http.Request) {
 		v, e = s.store.CreateInbound(v)
 	} else {
 		status = 200
+		v.UpdatedAt = old.UpdatedAt
 		e = s.store.UpdateInbound(v)
 		if e == nil {
 			v, e = s.store.GetInbound(id)
@@ -374,7 +375,7 @@ func (s *Server) inbounds(w http.ResponseWriter, r *http.Request) {
 	}
 	s.syncEntries(append(entries, v))
 	if v.Protocol == "hysteria2" || old.Protocol == "hysteria2" {
-		s.syncNodePortHoppingAsync(v.NodeID, false)
+		s.syncNodePortHoppingAsync(v.NodeID)
 	}
 	reply(w, status, v)
 }

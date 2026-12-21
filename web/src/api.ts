@@ -664,6 +664,7 @@ export interface Node {
   os: string;
   arch: string;
   supports_link_test?: boolean;
+  legacy_host_service?: boolean;
   tcp_algorithm?: string;
   tcp_sampled_at?: number;
   agent_version: string;

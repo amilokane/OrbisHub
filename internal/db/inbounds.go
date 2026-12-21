@@ -122,7 +122,13 @@ func createInboundsTx(tx *sql.Tx, planned []model.Inbound) ([]model.Inbound, err
 	return created, nil
 }
 func (s *Store) UpdateInbound(i model.Inbound) error {
-	return affected(s.DB.Exec(`UPDATE inbounds SET kernel_type=?,name=?,protocol=?,listen=?,port=?,share_host=?,share_port=?,cert_id=?,config_json=?,enabled=?,sort_order=?,updated_at=? WHERE id=? AND node_id=?`, i.KernelType, i.Name, i.Protocol, i.Listen, i.Port, i.ShareHost, i.SharePort, i.CertID, i.ConfigJSON, i.Enabled, i.SortOrder, time.Now().UTC(), i.ID, i.NodeID))
+	// The editor uses updated_at to detect stale saves, even when successive
+	// writes land in the same clock tick.
+	now := time.Now().UTC()
+	if !now.After(i.UpdatedAt) {
+		now = i.UpdatedAt.Add(time.Nanosecond).UTC()
+	}
+	return affected(s.DB.Exec(`UPDATE inbounds SET kernel_type=?,name=?,protocol=?,listen=?,port=?,share_host=?,share_port=?,cert_id=?,config_json=?,enabled=?,sort_order=?,updated_at=? WHERE id=? AND node_id=?`, i.KernelType, i.Name, i.Protocol, i.Listen, i.Port, i.ShareHost, i.SharePort, i.CertID, i.ConfigJSON, i.Enabled, i.SortOrder, now, i.ID, i.NodeID))
 }
 func (s *Store) DeleteInbound(id int64) error {
 	return s.deleteAndPruneUserPolicies("DELETE FROM inbounds WHERE id=?", id)

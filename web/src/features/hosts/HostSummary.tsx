@@ -55,18 +55,22 @@ export function HostIdentity({
   );
 }
 
+export function useTCPAlgorithm(node: Node) {
+  const { t } = useTranslation();
+  const tcp =
+    node.online && node.tcp_algorithm ? node.tcp_algorithm.toUpperCase() : "";
+  const sampled = node.tcp_sampled_at ?? 0;
+  return tcp && Date.now() / 1000 - sampled > 300
+    ? `${tcp} (${t("hostDetail.stale")})`
+    : tcp;
+}
+
 export function HostMetadata({
   node,
   compact = false,
 }: { node: Node; compact?: boolean }) {
   const { t, i18n } = useTranslation();
-  const tcp =
-    node.online && node.tcp_algorithm ? node.tcp_algorithm.toUpperCase() : "";
-  const sampled = node.tcp_sampled_at ?? 0;
-  const cc =
-    tcp && Date.now() / 1000 - sampled > 300
-      ? `${tcp} (${t("tuning.stale")})`
-      : tcp;
+  const cc = useTCPAlgorithm(node);
   const platform = [node.os, node.arch].filter(Boolean).join("/");
   const version = node.agent_version?.replace(/^v/i, "");
   const agent =

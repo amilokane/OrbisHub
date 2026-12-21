@@ -92,11 +92,12 @@ type KernelRuntimeInfo struct {
 }
 type HelloPayload struct {
 	SupportsLinkTest    bool `json:"supports_link_test,omitempty"`
-	SupportsTuningPlans bool `json:"supports_tuning_plans,omitempty"`
+	SupportsPortHopping bool `json:"supports_port_hopping,omitempty"`
+	LegacyHostService   bool `json:"legacy_host_service,omitempty"`
 	// Older agents omit this field and accept at most 1 MiB per message.
 	MaxConfigMessageBytes int                          `json:"max_config_message_bytes,omitempty"`
 	SupportsTrace         bool                         `json:"supports_trace,omitempty"`
-	SupportsTuning        bool                         `json:"supports_tuning,omitempty"`
+	LegacyTuning          bool                         `json:"supports_tuning,omitempty"`
 	SupportsStop          bool                         `json:"supports_stop,omitempty"`
 	SupportsUpgrade       bool                         `json:"supports_upgrade,omitempty"`
 	SupportsRealityProbe  bool                         `json:"supports_reality_probe,omitempty"`
@@ -122,6 +123,7 @@ type UpgradeAgentPayload struct {
 type AccessLogStats = model.AccessLogStats
 
 type HeartbeatPayload struct {
+	TCPAlgorithm           string                       `json:"tcp_algorithm,omitempty"`
 	AccessLogs             map[string]AccessLogStats    `json:"access_logs,omitempty"`
 	CPUPercent             float64                      `json:"cpu_percent"`
 	MemUsed                uint64                       `json:"mem_used"`

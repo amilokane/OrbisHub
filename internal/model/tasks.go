@@ -8,7 +8,6 @@ const (
 	TaskTypeKernelUpgrade = "kernel_upgrade"
 	TaskTypeKernelSync    = "kernel_sync"
 	TaskTypeKernelRestart = "kernel_restart"
-	TaskTypeTuning        = "tuning"
 	TaskTypeBlueprint     = "blueprint"
 	TaskTypeConfigRestore = "config_restore"
 )

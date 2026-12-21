@@ -20,7 +20,7 @@ RUN apk add --no-cache ca-certificates tzdata iproute2 setpriv \
 COPY --from=build /out/orbishub /usr/local/bin/orbishub
 COPY deploy/agent-entrypoint.sh /usr/local/bin/agent-entrypoint.sh
 RUN chmod 0755 /usr/local/bin/agent-entrypoint.sh
-ENV ORBISHUB_DATA_DIR=/agent-data
+ENV ORBISHUB_DATA_DIR=/agent-data ORBISHUB_CONTAINER=1
 VOLUME ["/agent-data"]
 ENTRYPOINT ["/usr/local/bin/agent-entrypoint.sh"]
 CMD ["agent"]

@@ -1,0 +1,115 @@
+.linkTestPanel,
+.linkTestJob {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+}
+.linkTestPanel {
+  container-type: inline-size;
+}
+.linkTestPanel p {
+  margin: 0;
+}
+.linkTestHint {
+  font-size: 13px;
+  line-height: 1.5;
+}
+.linkTestPanel [role="alert"] {
+  color: var(--destructive);
+}
+.linkTable {
+  min-width: 0;
+  overflow-x: auto;
+}
+.linkTable .linkTestTable th:first-child {
+  width: 28%;
+}
+@container (max-width: 590px) {
+  .linkActions select:first-child {
+    flex: 1 1 100%;
+  }
+  .linkActions select:nth-child(2) {
+    flex: 1;
+  }
+  .linkTable thead {
+    display: none;
+  }
+  .linkTable :is(table, tbody, tr) {
+    display: block;
+  }
+  .linkTable .linkTestTable th:first-child {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    align-items: baseline;
+    width: 100%;
+    background: var(--muted);
+  }
+  .linkTable .linkTestTable td {
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 3px 10px;
+    border: 0;
+  }
+  .linkTable td::before {
+    content: attr(data-label);
+    color: var(--muted-foreground);
+    font-family: var(--font-sans);
+  }
+}
+.linkTestExtra summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+}
+.linkTestExtra[open] > * + * {
+  margin-top: 10px;
+}
+.linkActions select {
+  max-width: 100%;
+  width: auto;
+}
+.linkActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2, 8px);
+  min-width: 0;
+}
+.linkTestJob {
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+.linkTestTable {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm, 6px);
+  overflow: hidden;
+}
+.linkTestTable :is(th, td) {
+  padding: 6px 10px;
+  text-align: start;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.linkTestTable thead {
+  background: var(--muted);
+  color: var(--muted-foreground);
+}
+.linkTestTable tbody :is(th, td) {
+  border-top: 1px solid var(--border);
+  font-family: var(--font-mono);
+}
+.linkTestReason {
+  display: block;
+  margin-top: 3px;
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--muted-foreground);
+  white-space: normal;
+}

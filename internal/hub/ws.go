@@ -29,12 +29,15 @@ type peer struct {
 	candidateEnrollmentID int64 // non-zero until promoted on Hello
 	linkIP                string
 	supportsLinkTest      bool
-	supportsTuningPlans   bool // guarded by WSManager.mu
+	legacyHops            bool
+	legacyHostService     bool
+	linkBusy              bool
+	upgradeUntil          time.Time
+	upgradeAccepted       bool
 	tcpAlgorithm          string
 	tcpSampledAt          int64
-	plans                 map[string]sessionPlan // guarded by Server.tuningMu
-	hopMu                 sync.Mutex             // serialize edits and reconnect reconciliation
-	hopAttempt            uint64                 // guarded by WSManager.mu
+	hopMu                 sync.Mutex // serialize edits and reconnect reconciliation
+	hopAttempt            uint64     // guarded by WSManager.mu
 	hopResult             model.SyncResult
 	hopRecheck            time.Time // slow retry on heartbeat after transient failures
 	token                 string    // immutable authenticated identity
@@ -56,7 +59,7 @@ type peer struct {
 	checkingConfigs       bool
 	nextDiscovery         time.Time
 	supportsStop          bool
-	supportsTuning        bool // guarded by WSManager.mu
+	supportsPortHopping   bool // guarded by WSManager.mu
 	supportsTrace         bool // guarded by WSManager.mu
 	supportsUpgrade       bool // guarded by WSManager.mu
 	supportsRealityProbe  bool // guarded by WSManager.mu
@@ -219,7 +222,34 @@ func (m *WSManager) SendCommand(ctx context.Context, id int64, t string, v any) 
 // Bind a command to the session for which its configuration was prepared.
 // A reconnect after restore may belong to another node with the same ID.
 func (m *WSManager) sendToPeer(ctx context.Context, q *peer, t string, v any) (p.Envelope, error) {
-	return m.request(ctx, q, t, v, false)
+	if t != p.UpgradeAgent || q == nil {
+		return m.request(ctx, q, t, v, false)
+	}
+	// Reserve both sides of a link test against single, fleet and scheduled
+	// upgrades. A successful upgrade replaces this session. A failed managed
+	// download can leave it connected until the systemd job times out.
+	m.mu.Lock()
+	if q.linkBusy || time.Now().Before(q.upgradeUntil) {
+		m.mu.Unlock()
+		return p.Envelope{}, errors.New("link test or upgrade in progress")
+	}
+	q.upgradeAccepted = false
+	q.upgradeUntil = time.Now().Add(8 * time.Minute)
+	m.mu.Unlock()
+	ack, err := m.request(ctx, q, t, v, false)
+	var result p.CommandAckPayload
+	accepted := err == nil && ack.Type == p.CommandAck && json.Unmarshal(ack.Payload, &result) == nil && result.OK
+	m.mu.Lock()
+	q.upgradeAccepted = accepted
+	if !accepted {
+		q.upgradeUntil = time.Time{}
+	} else if q.supportsPortHopping {
+		// Recheck the local request on the next heartbeat. A failed download
+		// leaves the same Agent running and should allow a retry immediately.
+		q.hopRecheck = time.Now()
+	}
+	m.mu.Unlock()
+	return ack, err
 }
 
 var errConfigMessageSize = errors.New("kernel configuration exceeds Agent message limit")
@@ -346,6 +376,7 @@ func (m *WSManager) merge(n *model.Node) {
 		h := q.metrics
 		n.Online = true
 		n.SupportsLinkTest = q.supportsLinkTest
+		n.LegacyHostService = q.legacyHostService
 		n.TCPAlgorithm, n.TCPSampledAt = q.tcpAlgorithm, q.tcpSampledAt
 		if !q.lastSeenAt.IsZero() && (n.LastSeenAt == nil || q.lastSeenAt.After(*n.LastSeenAt)) {
 			ts := q.lastSeenAt
@@ -513,8 +544,8 @@ func (s *Server) receive(id int64, q *peer, env p.Envelope) bool {
 	var metrics *p.HeartbeatPayload
 	var firstHello bool
 	var maxConfigBytes int
-	var supportsTuningPlans, supportsLinkTest bool
-	var supportsStop, supportsTuning, supportsTrace, supportsUpgrade, supportsRealityProbe, supportsUnlockProbe, supportsIPDetect bool
+	var legacyHops, legacyHostService, supportsLinkTest bool
+	var supportsStop, supportsPortHopping, supportsTrace, supportsUpgrade, supportsRealityProbe, supportsUnlockProbe, supportsIPDetect bool
 	switch env.Type {
 	case p.Hello:
 		var h p.HelloPayload
@@ -523,9 +554,10 @@ func (s *Server) receive(id int64, q *peer, env p.Envelope) bool {
 		}
 		os, arch, version, kernels = h.OS, h.Arch, h.AgentVersion, h.Kernels
 		supportsStop = h.SupportsStop
-		supportsTuning = h.SupportsTuning
+		legacyHops = h.LegacyTuning && !h.SupportsPortHopping && h.OS == "linux"
+		legacyHostService = h.LegacyHostService
+		supportsPortHopping = h.SupportsPortHopping || legacyHops
 		supportsLinkTest = h.SupportsLinkTest
-		supportsTuningPlans = h.SupportsTuningPlans
 		supportsTrace = h.SupportsTrace
 		supportsUpgrade = h.SupportsUpgrade
 		supportsRealityProbe = h.SupportsRealityProbe
@@ -569,6 +601,10 @@ func (s *Server) receive(id int64, q *peer, env p.Envelope) bool {
 	case p.Heartbeat:
 		q.metrics = *metrics
 		q.lastHeartbeatAt = time.Now().UTC()
+		q.tcpAlgorithm, q.tcpSampledAt = "", 0
+		if cc := metrics.TCPAlgorithm; cc != "" && len(cc) <= 32 {
+			q.tcpAlgorithm, q.tcpSampledAt = cc, q.lastHeartbeatAt.Unix()
+		}
 		q.heartbeatCount++
 		if kernels != nil {
 			q.reported = kernels
@@ -584,9 +620,10 @@ func (s *Server) receive(id int64, q *peer, env p.Envelope) bool {
 		q.arch = arch
 		q.reported = kernels
 		q.supportsStop = supportsStop
-		q.supportsTuning = supportsTuning
+		q.supportsPortHopping = supportsPortHopping
 		q.supportsLinkTest = supportsLinkTest
-		q.supportsTuningPlans = supportsTuningPlans
+		q.legacyHops = legacyHops
+		q.legacyHostService = legacyHostService
 		q.supportsTrace = supportsTrace
 		q.supportsUpgrade = supportsUpgrade
 		q.supportsRealityProbe = supportsRealityProbe
@@ -605,7 +642,7 @@ func (s *Server) receive(id int64, q *peer, env p.Envelope) bool {
 	case p.AccessLogBatch:
 		m.mu.Unlock()
 		return s.recordAccessLogs(id, q, env)
-	case p.CommandAck, p.ConfigAck, p.LogsAck, p.ProbeLatencyAck, p.ProbeRealitySNIAck, p.ProbeUnlockAck, p.DetectPublicIPAck, p.TraceRouteAck, p.HostTuningAck, p.LinkTestAck, p.Pong:
+	case p.CommandAck, p.ConfigAck, p.LogsAck, p.ProbeLatencyAck, p.ProbeRealitySNIAck, p.ProbeUnlockAck, p.DetectPublicIPAck, p.TraceRouteAck, p.PortHoppingAck, p.LegacyHostAck, p.LinkTestAck, p.Pong:
 		if ch := q.pending[env.RequestID]; ch != nil {
 			select {
 			case ch <- env:
@@ -705,13 +742,8 @@ func (s *Server) receive(id int64, q *peer, env p.Envelope) bool {
 		s.goBackground(func() { s.probeInBackground(id) })
 		s.goBackground(func() { s.routeInBackground(id) })
 		s.syncDependentRelaysAsync(id, q.epoch)
-		if supportsTuning {
-			s.goBackground(func() {
-				s.reconcileTuning(id, q)
-				if s.WS.currentPeer(id) == q {
-					s.syncNodePortHoppingAsync(id, true)
-				}
-			})
+		if supportsPortHopping && s.WS.currentPeer(id) == q {
+			s.syncNodePortHoppingAsync(id)
 		}
 	}
 	return true

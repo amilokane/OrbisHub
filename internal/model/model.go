@@ -294,6 +294,7 @@ type Node struct {
 	Plan                   string                    `json:"plan,omitempty"`
 	UploadMbps             float64                   `json:"upload_mbps,omitempty"`
 	DownloadMbps           float64                   `json:"download_mbps,omitempty"`
+	LegacyHostService      bool                      `json:"legacy_host_service,omitempty"`
 	SupportsLinkTest       bool                      `json:"supports_link_test,omitempty"`
 	TCPAlgorithm           string                    `json:"tcp_algorithm,omitempty"`
 	TCPSampledAt           int64                     `json:"tcp_sampled_at,omitempty"`

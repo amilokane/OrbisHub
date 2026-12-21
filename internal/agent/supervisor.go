@@ -183,6 +183,12 @@ func (k *managed) start() error {
 	started := time.Now()
 	cmd := exec.Command(k.bin, k.driver.RunArgs(k.config())...)
 	cmd.Dir = k.dir
+	if k.kind == "xray" {
+		cmd.Env = append(os.Environ(),
+			"XRAY_LOCATION_CERT="+k.dir,
+			"XRAY_LOCATION_ASSET="+filepath.Dir(k.bin),
+		)
+	}
 	setChildProcAttr(cmd)
 	onLine := func(line string) { k.access.ObserveLine(k.kind, line) }
 	stdout, stderr := &lineWriter{r: &k.logs, onLine: onLine}, &lineWriter{r: &k.logs, onLine: onLine}
@@ -396,13 +402,27 @@ func (s *MultiKernelSupervisor) ApplyConfig(ctx context.Context, v p.PushKernelC
 	if err != nil {
 		return err
 	}
-	if err = os.WriteFile(tmp, local, 0600); err != nil {
+	preflightCfg := local
+	liveCfg := local
+	if v.KernelType == "xray" {
+		// Resolve relative "certs/<id>.{crt,key}" to absolute paths in both
+		// preflight stage dir and live kernel dir so Xray loads TLS material
+		// reliably across Windows, Linux, and custom data directories (R8).
+		preflightCfg = resolveXrayCertPaths(local, stage)
+		liveCfg = resolveXrayCertPaths(local, k.dir)
+	}
+	if err = os.WriteFile(tmp, preflightCfg, 0600); err != nil {
 		return
 	}
 	preflight, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	if err = k.driver.Validate(preflight, k.bin, tmp); err != nil {
 		return
+	}
+	if v.KernelType == "xray" && !bytes.Equal(liveCfg, preflightCfg) {
+		if err = os.WriteFile(tmp, liveCfg, 0600); err != nil {
+			return
+		}
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -576,4 +596,64 @@ func (s *MultiKernelSupervisor) Handle(ctx context.Context, env p.Envelope) (p.E
 		return p.NewEnvelope(p.CommandAck, env.RequestID, p.InstallAckPayload{CommandAckPayload: ack, Runtime: st})
 	}
 	return p.NewEnvelope(p.CommandAck, env.RequestID, ack)
+}
+
+// resolveXrayCertPaths rewrites relative "certs/<id>.{crt,key}" references inside
+// Xray inbound tlsSettings to absolute paths rooted at baseDir so Xray loads TLS
+// material reliably across Windows, Linux, and custom data directories (R8).
+func resolveXrayCertPaths(raw []byte, baseDir string) []byte {
+	var cfg map[string]any
+	if json.Unmarshal(raw, &cfg) != nil || cfg == nil {
+		return raw
+	}
+	inbounds, ok := cfg["inbounds"].([]any)
+	if !ok {
+		return raw
+	}
+	changed := false
+	rewritePath := func(m map[string]any, key string) {
+		val, ok := m[key].(string)
+		if !ok || val == "" || filepath.IsAbs(val) {
+			return
+		}
+		clean := filepath.Clean(val)
+		if strings.HasPrefix(clean, "certs"+string(filepath.Separator)) || strings.HasPrefix(val, "certs/") {
+			m[key] = filepath.Join(baseDir, clean)
+			changed = true
+		}
+	}
+	for _, item := range inbounds {
+		inb, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		ss, ok := inb["streamSettings"].(map[string]any)
+		if !ok {
+			continue
+		}
+		tlsCfg, ok := ss["tlsSettings"].(map[string]any)
+		if !ok {
+			continue
+		}
+		certs, ok := tlsCfg["certificates"].([]any)
+		if !ok {
+			continue
+		}
+		for _, ci := range certs {
+			cm, ok := ci.(map[string]any)
+			if !ok {
+				continue
+			}
+			rewritePath(cm, "certificateFile")
+			rewritePath(cm, "keyFile")
+		}
+	}
+	if !changed {
+		return raw
+	}
+	out, err := json.Marshal(cfg)
+	if err != nil {
+		return raw
+	}
+	return out
 }

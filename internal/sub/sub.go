@@ -151,16 +151,22 @@ func ExportAll(u model.User, ns []model.Node, ins []model.Inbound, exts []model.
 	for _, rg := range regionCatalog {
 		used[rg.label] = true
 	}
-	add := func(ep Endpoint, base string) Endpoint {
+	add := func(ep Endpoint, base string) (Endpoint, bool) {
+		normHost, ok := model.IsConnectableHost(ep.Host)
+		if !ok || ep.Port <= 0 || ep.Port > 65535 {
+			return ep, false
+		}
+		ep.Host = normHost
 		ep.Name = base
 		for j := 2; used[ep.Name]; j++ {
 			ep.Name = fmt.Sprintf("%s-%d", base, j)
 		}
 		used[ep.Name] = true
 		out = append(out, ep)
-		return ep
+		return ep, true
 	}
 	managed := make(map[int64]Endpoint)
+	exportedManaged := make(map[int64]bool)
 	external := make(map[int64]Endpoint)
 	for _, i := range ins {
 		n, ok := nodes[i.NodeID]
@@ -184,8 +190,13 @@ func ExportAll(u model.User, ns []model.Node, ins []model.Inbound, exts []model.
 				NodeRole: n.NodeRole, AccessMode: n.AccessMode, RelayRequired: n.AccessMode == "byo_relay",
 				BlockCNInbound: n.Routing != nil && n.Routing.BlockCNInbound}
 			if n.AccessMode != "managed_relay_only" {
-				endpoint = add(endpoint, base)
+				if added, ok := add(endpoint, base); ok {
+					endpoint = added
+					exportedManaged[i.ID] = true
+				}
 			}
+			// Always retain internal reference for port_forward relays whose entry
+			// host overrides the exit host.
 			managed[i.ID] = endpoint
 		}
 	}
@@ -203,7 +214,9 @@ func ExportAll(u model.User, ns []model.Node, ins []model.Inbound, exts []model.
 		}
 		ep.ScopedExternal = n.Scope != ""
 		ep.Favorite = n.Favorite
-		external[n.ID] = add(ep, ep.Name)
+		if added, ok := add(ep, ep.Name); ok {
+			external[n.ID] = added
+		}
 	}
 	for _, r := range relays {
 		entry, ok := managed[r.EntryInboundID]
@@ -234,10 +247,10 @@ func ExportAll(u model.User, ns []model.Node, ins []model.Inbound, exts []model.
 			exit.RelayRequired = false
 			exit.Source = "relay"
 			exit.Node.Tags = r.Tags
-			add(exit, r.Name)
+			_, _ = add(exit, r.Name)
 			continue
 		}
-		if entry.AccessMode == "managed_relay_only" || r.Mode != "client_chain" {
+		if entry.AccessMode == "managed_relay_only" || r.Mode != "client_chain" || !exportedManaged[r.EntryInboundID] {
 			continue
 		}
 		resolveExit := func(exitType string, inID, extID *int64) (Endpoint, bool) {
@@ -255,13 +268,13 @@ func ExportAll(u model.User, ns []model.Node, ins []model.Inbound, exts []model.
 		if exit, ok := resolveExit(r.ExitType, r.ExitInboundID, r.ExitExternalID); ok {
 			exit.DialerProxy, exit.Source = entry.Name, "relay"
 			exit.Node.Tags = r.Tags
-			add(exit, r.Name)
+			_, _ = add(exit, r.Name)
 		}
 		for idx, backup := range r.BackupExits {
 			if exit, ok := resolveExit(backup.ExitType, backup.ExitInboundID, backup.ExitExternalID); ok {
 				exit.DialerProxy, exit.Source = entry.Name, "relay"
 				exit.Node.Tags = r.Tags
-				add(exit, fmt.Sprintf("%s-B%d", r.Name, idx+1))
+				_, _ = add(exit, fmt.Sprintf("%s-B%d", r.Name, idx+1))
 			}
 		}
 	}
@@ -388,7 +401,13 @@ func (e Endpoint) URI() string {
 	add("sni", e.ServerName())
 	add("fp", c.Fingerprint)
 	add("alpn", strings.Join(c.ALPN, ","))
-	u := url.URL{Scheme: scheme, User: auth, Host: net.JoinHostPort(e.Host, strconv.Itoa(e.Port)), RawQuery: q.Encode(), Fragment: e.Name}
+	host := e.Host
+	if norm, ok := model.IsConnectableHost(host); ok {
+		host = norm
+	} else {
+		host = strings.Trim(strings.TrimSpace(host), "[]")
+	}
+	u := url.URL{Scheme: scheme, User: auth, Host: net.JoinHostPort(host, strconv.Itoa(e.Port)), RawQuery: q.Encode(), Fragment: e.Name}
 	return u.String()
 }
 func opt(m obj, k, v string) {

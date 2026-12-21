@@ -1,8 +1,12 @@
 package hub
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"regexp"
 	"slices"
@@ -12,34 +16,41 @@ import (
 	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/orbishub/orbishub/internal/db"
 	"github.com/orbishub/orbishub/internal/model"
 	"github.com/orbishub/orbishub/internal/notify"
 )
 
 // Decode only administrator-editable fields. Runtime state and credentials are server-owned.
 type nodePatch struct {
-	Provider     *string         `json:"provider"`
-	Country      *string         `json:"country"`
-	City         *string         `json:"city"`
-	Datacenter   *string         `json:"datacenter"`
-	Plan         *string         `json:"plan"`
-	UploadMbps   *float64        `json:"upload_mbps"`
-	DownloadMbps *float64        `json:"download_mbps"`
-	NodeRole     *string         `json:"node_role"`
-	AccessMode   *string         `json:"access_mode"`
-	Routing      json.RawMessage `json:"routing"`
-	Name         *string         `json:"name"`
-	Host         *string         `json:"host"`
-	Tags         *[]string       `json:"tags"`
-	Enabled      *bool           `json:"enabled"`
-	Limit        *int64          `json:"traffic_limit"`
-	Multiplier   *float64        `json:"traffic_multiplier"`
-	Reset        *int            `json:"reset_day"`
-	Expire       json.RawMessage `json:"expire_at"`
-	Remark       *string         `json:"remark"`
+	Provider       *string                       `json:"provider"`
+	Country        *string                       `json:"country"`
+	City           *string                       `json:"city"`
+	Datacenter     *string                       `json:"datacenter"`
+	Plan           *string                       `json:"plan"`
+	UploadMbps     *float64                      `json:"upload_mbps"`
+	DownloadMbps   *float64                      `json:"download_mbps"`
+	NodeRole       *string                       `json:"node_role"`
+	AccessMode     *string                       `json:"access_mode"`
+	MonitorOnly    *bool                         `json:"monitor_only"`
+	Routing        json.RawMessage               `json:"routing"`
+	Name           *string                       `json:"name"`
+	Host           *string                       `json:"host"`
+	Tags           *[]string                     `json:"tags"`
+	Enabled        *bool                         `json:"enabled"`
+	Limit          *int64                        `json:"traffic_limit"`
+	Multiplier     *float64                      `json:"traffic_multiplier"`
+	Reset          *int                          `json:"reset_day"`
+	Expire         json.RawMessage               `json:"expire_at"`
+	Remark         *string                       `json:"remark"`
+	Initialization *model.NodeInitializationSpec `json:"initialization"`
 }
 
 func (in nodePatch) apply(w http.ResponseWriter, n *model.Node) (ok, routingEdited bool) {
+	return in.applyWithContext(w, n, n.Host, false)
+}
+
+func (in nodePatch) applyWithContext(w http.ResponseWriter, n *model.Node, originalHost string, isCreate bool) (ok, routingEdited bool) {
 	if in.Provider != nil {
 		n.Provider = strings.TrimSpace(*in.Provider)
 	}
@@ -56,16 +67,29 @@ func (in nodePatch) apply(w http.ResponseWriter, n *model.Node) (ok, routingEdit
 		n.Plan = strings.TrimSpace(*in.Plan)
 	}
 	if in.UploadMbps != nil {
-		n.UploadMbps = *in.UploadMbps
+		v := *in.UploadMbps
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+			fail(w, 400, "invalid upload bandwidth")
+			return false, false
+		}
+		n.UploadMbps = v
 	}
 	if in.DownloadMbps != nil {
-		n.DownloadMbps = *in.DownloadMbps
+		v := *in.DownloadMbps
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+			fail(w, 400, "invalid download bandwidth")
+			return false, false
+		}
+		n.DownloadMbps = v
 	}
 	if in.NodeRole != nil {
 		n.NodeRole = *in.NodeRole
 	}
 	if in.AccessMode != nil {
 		n.AccessMode = *in.AccessMode
+	}
+	if in.MonitorOnly != nil {
+		n.MonitorOnly = *in.MonitorOnly
 	}
 	if in.Routing != nil {
 		var routing *model.NodeRouting
@@ -87,10 +111,20 @@ func (in nodePatch) apply(w http.ResponseWriter, n *model.Node) (ok, routingEdit
 		n.Name = strings.TrimSpace(*in.Name)
 	}
 	if in.Host != nil {
-		n.Host = *in.Host
+		rawHost := *in.Host
+		// Preserve an unchanged legacy invalid host when editing unrelated fields,
+		// but strictly validate on create or whenever the host value changes.
+		if isCreate || rawHost != originalHost {
+			norm, err := model.NormalizeConnectHost(rawHost)
+			if err != nil {
+				fail(w, 400, err.Error())
+				return false, false
+			}
+			n.Host = norm
+		}
 	}
 	if in.Tags != nil {
-		n.Tags = *in.Tags
+		n.Tags = model.NormalizeTags(*in.Tags)
 	}
 	if in.Enabled != nil {
 		n.Enabled = *in.Enabled
@@ -99,7 +133,15 @@ func (in nodePatch) apply(w http.ResponseWriter, n *model.Node) (ok, routingEdit
 		n.TrafficLimit = *in.Limit
 	}
 	if in.Multiplier != nil {
-		n.TrafficMultiplier = *in.Multiplier
+		v := *in.Multiplier
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+			fail(w, 400, "invalid traffic multiplier")
+			return false, false
+		}
+		if v == 0 {
+			v = 1
+		}
+		n.TrafficMultiplier = v
 	}
 	if in.Reset != nil {
 		n.ResetDay = *in.Reset
@@ -113,10 +155,11 @@ func (in nodePatch) apply(w http.ResponseWriter, n *model.Node) (ok, routingEdit
 	if in.Remark != nil {
 		n.Remark = *in.Remark
 	}
-	if n.Name == "" || n.TrafficLimit < 0 || n.TrafficMultiplier < 0 || n.ResetDay < 0 || n.ResetDay > 31 {
+	if n.Name == "" || n.TrafficLimit < 0 || math.IsNaN(n.TrafficMultiplier) || math.IsInf(n.TrafficMultiplier, 0) || n.TrafficMultiplier < 0 || n.ResetDay < 0 || n.ResetDay > 31 {
 		fail(w, 400, "invalid node configuration")
 		return false, false
 	}
+	n.TrafficMultiplier = model.EffectiveTrafficMultiplier(n.TrafficMultiplier)
 	return true, in.Routing != nil
 }
 
@@ -133,19 +176,8 @@ func relayRoleIP(n model.Node) string {
 func (s *Server) nodes(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "GET" {
 		ns, e := s.store.ListNodes()
-		nowUnix := time.Now().Unix()
-		maint, _ := s.store.ActiveMaintenanceMap(nowUnix)
-		badges, _ := s.store.ListNodeTaskBadges(nowUnix - 86400)
-		for i := range ns {
-			s.WS.merge(&ns[i])
-			if mw, ok := maint[ns[i].ID]; ok {
-				cp := mw
-				ns[i].Maintenance = &cp
-			}
-			if b, ok := badges[ns[i].ID]; ok {
-				cp := b
-				ns[i].ActiveTask = &cp
-			}
+		if e == nil {
+			s.enrichNodes(ns)
 		}
 		result(w, ns, e)
 		return
@@ -155,13 +187,36 @@ func (s *Server) nodes(w http.ResponseWriter, r *http.Request) {
 	if !body(w, r, &patch) {
 		return
 	}
-	if ok, _ := patch.apply(w, &n); !ok {
+	if ok, _ := patch.applyWithContext(w, &n, "", true); !ok {
 		return
 	}
+	idemKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if len(idemKey) > 128 {
+		fail(w, 400, "invalid Idempotency-Key")
+		return
+	}
+	if patch.Initialization != nil {
+		if err := validateInitSpec(n, patch.Initialization); err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+	}
+	reqHash, err := hashNodeCreateRequest(n, patch.Initialization)
+	if err != nil {
+		result(w, nil, err)
+		return
+	}
+	actor, _ := r.Context().Value(adminKey{}).(model.Admin)
 	s.gate.Lock()
 	defer s.gate.Unlock()
 	if !s.requestEpochCurrent(w, r) {
 		return
+	}
+	if patch.Initialization != nil && patch.Initialization.SourceRevision != "" {
+		if err := s.verifyNodeSourceRevision(patch.Initialization); err != nil {
+			failCode(w, http.StatusConflict, "source_changed", err.Error())
+			return
+		}
 	}
 	var filtered []model.Inbound
 	if relayRoleIP(n) != "" {
@@ -172,13 +227,64 @@ func (s *Server) nodes(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	n, e := s.store.CreateNode(n)
+	created, deduped, e := s.store.CreateNodeIdempotent(actor.ID, idemKey, reqHash, n, patch.Initialization)
+	if errors.Is(e, db.ErrNodeIdempotencyConflict) {
+		failCode(w, http.StatusConflict, "idempotency_conflict", e.Error())
+		return
+	}
+	if errors.Is(e, db.ErrNodeIdempotencyDeleted) {
+		failCode(w, http.StatusConflict, "original_host_deleted", e.Error())
+		return
+	}
 	if e != nil {
 		result(w, nil, e)
 		return
 	}
-	s.syncEntries(filtered)
-	reply(w, 201, n)
+	if !deduped {
+		s.syncEntries(filtered)
+	}
+	reply(w, 201, created)
+}
+
+func hashNodeCreateRequest(n model.Node, initSpec *model.NodeInitializationSpec) (string, error) {
+	payload := struct {
+		Node model.Node                    `json:"node"`
+		Init *model.NodeInitializationSpec `json:"init,omitempty"`
+	}{Node: n, Init: initSpec}
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func validateInitSpec(n model.Node, spec *model.NodeInitializationSpec) error {
+	if spec == nil {
+		return nil
+	}
+	spec.Mode = strings.TrimSpace(spec.Mode)
+	switch spec.Mode {
+	case "", "agent_only":
+		spec.Mode = "agent_only"
+		return nil
+	case "kernels", "blueprint", "template", "clone":
+	default:
+		return fmt.Errorf("invalid initialization mode %q", spec.Mode)
+	}
+	if n.MonitorOnly {
+		return errors.New("monitor-only host only supports agent-only initialization")
+	}
+	if spec.Mode == "blueprint" && strings.TrimSpace(spec.BlueprintID) == "" {
+		return errors.New("blueprint_id is required for blueprint initialization")
+	}
+	if spec.Mode == "template" && spec.TemplateID <= 0 {
+		return errors.New("template_id is required for template initialization")
+	}
+	if spec.Mode == "clone" && spec.SourceNodeID <= 0 {
+		return errors.New("source_node_id is required for clone initialization")
+	}
+	return nil
 }
 func (s *Server) node(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
@@ -221,7 +327,7 @@ func (s *Server) node(w http.ResponseWriter, r *http.Request) {
 	var routingEdited bool
 	if r.Method == "PUT" {
 		var valid bool
-		if valid, routingEdited = patch.apply(w, &n); !valid {
+		if valid, routingEdited = patch.applyWithContext(w, &n, old.Host, false); !valid {
 			return
 		}
 	} else if r.Method == "DELETE" {
@@ -316,11 +422,8 @@ func (s *Server) node(w http.ResponseWriter, r *http.Request) {
 			n, e = s.store.GetNode(id)
 		}
 	}
-	s.WS.merge(&n)
 	if e == nil {
-		if mw, err := s.store.ActiveMaintenanceForNode(id, time.Now().Unix()); err == nil && mw != nil {
-			n.Maintenance = mw
-		}
+		s.enrichNode(&n)
 	}
 	if e == nil && r.Method == "DELETE" && n.PendingAction != "" {
 		reply(w, http.StatusAccepted, n)
@@ -788,11 +891,11 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now()
 	expiringBy := now.Add(14 * 24 * time.Hour)
+	s.enrichNodes(d.Nodes)
 	d.NodesTotal = len(d.Nodes)
 	onlineByID := make(map[int64]bool, len(d.Nodes))
 	for i := range d.Nodes {
 		n := &d.Nodes[i]
-		s.WS.merge(n)
 		onlineByID[n.ID] = n.Online
 		if n.Enabled && n.ExpireAt != nil && n.ExpireAt.After(now) && !n.ExpireAt.After(expiringBy) {
 			d.NodesExpiring++

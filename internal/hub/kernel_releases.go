@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/orbishub/orbishub/internal/model"
 	"github.com/orbishub/orbishub/internal/notify"
 	"github.com/orbishub/orbishub/internal/updater"
 )
@@ -59,7 +60,11 @@ func (s *Server) listKernelReleases(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
-	items, err := fetchKernelReleases(ctx, nil, meta.repo, meta.minVersion)
+	proxy := ""
+	if st, serr := s.cachedSettings(); serr == nil {
+		proxy = st.GitHubProxy
+	}
+	items, err := fetchKernelReleasesWithProxy(ctx, nil, meta.repo, meta.minVersion, proxy)
 	if err != nil {
 		// Return 200 with empty list + warning so the UI smoothly falls back to manual version input.
 		reply(w, http.StatusOK, map[string]any{"kernel_type": kind, "releases": []KernelRelease{}, "error": err.Error()})
@@ -74,50 +79,68 @@ func (s *Server) listKernelReleases(w http.ResponseWriter, r *http.Request) {
 var defaultKernelReleaseClient = notify.SafeHTTPClient()
 
 func fetchKernelReleases(ctx context.Context, client *http.Client, repo, minVersion string) ([]KernelRelease, error) {
+	return fetchKernelReleasesWithProxy(ctx, client, repo, minVersion, "")
+}
+
+func fetchKernelReleasesWithProxy(ctx context.Context, client *http.Client, repo, minVersion, githubProxy string) ([]KernelRelease, error) {
 	if client == nil {
 		client = defaultKernelReleaseClient
 	}
-	url := "https://api.github.com/repos/" + repo + "/releases?per_page=30"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", "OrbisHub-KernelReleases")
-	req.Header.Set("Accept", "application/vnd.github+json")
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, errors.New("could not reach GitHub API")
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GitHub API returned HTTP %d", resp.StatusCode)
-	}
-	var raw []struct {
-		TagName     string `json:"tag_name"`
-		Name        string `json:"name"`
-		PublishedAt string `json:"published_at"`
-		Draft       bool   `json:"draft"`
-		Prerelease  bool   `json:"prerelease"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&raw); err != nil {
-		return nil, errors.New("invalid GitHub release response")
-	}
-	out := make([]KernelRelease, 0, 15)
-	for _, r := range raw {
-		if r.Draft || r.Prerelease || r.TagName == "" {
-			continue
+	endpoint := "https://api.github.com/repos/" + repo + "/releases?per_page=30"
+	doFetch := func(c context.Context, rawURL string) ([]KernelRelease, error) {
+		req, err := http.NewRequestWithContext(c, http.MethodGet, rawURL, nil)
+		if err != nil {
+			return nil, err
 		}
-		if minVersion != "" && updater.CompareVersions(r.TagName, minVersion) < 0 {
-			continue
+		req.Header.Set("User-Agent", "OrbisHub-KernelReleases")
+		req.Header.Set("Accept", "application/vnd.github+json")
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, errors.New("could not reach GitHub API")
 		}
-		out = append(out, KernelRelease{
-			Tag:         r.TagName,
-			Name:        r.Name,
-			PublishedAt: r.PublishedAt,
-		})
-		if len(out) >= 15 {
-			break
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("GitHub API returned HTTP %d", resp.StatusCode)
 		}
+		var raw []struct {
+			TagName     string `json:"tag_name"`
+			Name        string `json:"name"`
+			PublishedAt string `json:"published_at"`
+			Draft       bool   `json:"draft"`
+			Prerelease  bool   `json:"prerelease"`
+		}
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&raw); err != nil {
+			return nil, errors.New("invalid GitHub release response")
+		}
+		out := make([]KernelRelease, 0, 15)
+		for _, r := range raw {
+			if r.Draft || r.Prerelease || r.TagName == "" {
+				continue
+			}
+			if minVersion != "" && updater.CompareVersions(r.TagName, minVersion) < 0 {
+				continue
+			}
+			out = append(out, KernelRelease{
+				Tag:         r.TagName,
+				Name:        r.Name,
+				PublishedAt: r.PublishedAt,
+			})
+			if len(out) >= 15 {
+				break
+			}
+		}
+		return out, nil
 	}
-	return out, nil
+	useProxy := githubProxy != "" && model.ValidGitHubProxy(githubProxy)
+	directCtx := ctx
+	if useProxy {
+		var cancel context.CancelFunc
+		directCtx, cancel = context.WithTimeout(ctx, 6*time.Second)
+		defer cancel()
+	}
+	items, err := doFetch(directCtx, endpoint)
+	if err != nil && useProxy {
+		return doFetch(ctx, strings.TrimRight(githubProxy, "/")+"/"+endpoint)
+	}
+	return items, err
 }

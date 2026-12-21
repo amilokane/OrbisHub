@@ -22,7 +22,7 @@ import {
   client,
   useResource,
 } from "../api";
-import { NodeForm } from "../components/NodeForm";
+import { NodeForm, type NodeFormAction } from "../components/NodeForm";
 import {
   ConfirmDialog,
   EmptyState,
@@ -37,6 +37,7 @@ import {
   useNarrowViewport,
 } from "../components/common/ManagementTools";
 import { Button, Skeleton } from "../components/ui";
+import { hasConnected, isPendingDeploy } from "../features/dashboard/health";
 import { Deployment } from "../features/hosts/Deployment";
 import { FleetModal } from "../features/hosts/FleetModal";
 import { type HostAction, HostActions } from "../features/hosts/HostActions";
@@ -127,7 +128,9 @@ export default function NodesPage() {
   const [params, setParams] = useSearchParams();
   const tab = params.get("tab") === "kernels" ? "kernels" : "hosts";
   const [search, find] = useState("");
-  const [status, filter] = useState<"all" | "online" | "offline">("all");
+  const [status, filter] = useState<
+    "all" | "online" | "pending_deploy" | "offline"
+  >("all");
   const sort =
     hostSorts.find((value) => value === params.get("sort")) ?? "default";
   const activeTag = params.get("tag")?.trim() ?? "";
@@ -179,7 +182,16 @@ export default function NodesPage() {
   const hosts = q.data ?? [];
   const targets = settings.data?.latency_targets ?? [];
   const online = hosts.filter((n) => n.online).length;
-  const counts = { all: hosts.length, online, offline: hosts.length - online };
+  const pendingDeploy = hosts.filter(
+    (n) => !n.online && isPendingDeploy(n),
+  ).length;
+  const offline = hosts.filter((n) => !n.online && hasConnected(n)).length;
+  const counts = {
+    all: hosts.length,
+    online,
+    pending_deploy: pendingDeploy,
+    offline,
+  };
   const tagCounts = useMemo(() => {
     const map = new Map<string, number>();
     for (const h of hosts) {
@@ -195,11 +207,22 @@ export default function NodesPage() {
   const onAction = (action: HostAction, id: number) => open({ action, id });
   const node = hosts.find((n) => n.id === modal?.id);
   const query = search.trim().toLowerCase();
+  const matchesStatus = (n: Node) => {
+    if (status === "all") return true;
+    if (status === "online") return n.online;
+    if (status === "pending_deploy") return !n.online && isPendingDeploy(n);
+    return !n.online && hasConnected(n);
+  };
   const visible = useMemo(() => {
     const filtered = hosts.filter(
       (n) =>
         (!params.has("node") || String(n.id) === params.get("node")) &&
-        (status === "all" || (status === "online") === n.online) &&
+        (status === "all" ||
+          (status === "online"
+            ? n.online
+            : status === "pending_deploy"
+              ? !n.online && isPendingDeploy(n)
+              : !n.online && hasConnected(n))) &&
         (!activeTag ||
           (n.tags ?? []).some((tag) => tag.trim() === activeTag)) &&
         [
@@ -234,19 +257,50 @@ export default function NodesPage() {
     { up: 0, down: 0, total: 0 },
   );
 
-  async function saved(n: Node) {
+  async function saved(n: Node, action?: NodeFormAction) {
     await updateNodeCaches(n, () => n, { insertIfMissing: true });
     void client.invalidateQueries({ queryKey: ["dashboard"] });
-    if (
+    const hiddenByFilter =
+      (params.has("node") && String(n.id) !== params.get("node")) ||
+      !matchesStatus(n) ||
+      (!!activeTag &&
+        !(n.tags ?? []).some((tag) => tag.trim() === activeTag)) ||
+      (!!query &&
+        ![
+          n.name,
+          n.host,
+          n.provider,
+          n.country,
+          n.city,
+          n.datacenter,
+          n.plan,
+          ...(n.tags ?? []),
+        ]
+          .join(" ")
+          .toLowerCase()
+          .includes(query));
+
+    if (action === "continue") {
+      // Keep create modal open for batch creation
+    } else if (
       n.enabled &&
       !n.pending_action &&
-      (modal?.action === "create" || modal?.action === "reset")
+      (action === "deploy" || modal?.action === "reset")
     ) {
       open({ action: "deploy", id: n.id });
     } else {
       open(null);
     }
-    toast.success(t("saved"));
+    if (hiddenByFilter && modal?.action === "create") {
+      toast.success(t("hostForm.createdHiddenHint"), {
+        action: {
+          label: t("hostForm.viewHost"),
+          onClick: () => navigate(`/hosts/${n.id}`),
+        },
+      });
+    } else {
+      toast.success(t("saved"));
+    }
   }
   const mutation = useMutation({
     mutationFn: async ({
@@ -347,24 +401,32 @@ export default function NodesPage() {
               className="hostPills"
               aria-label={t("hostsUI.statusFilter")}
             >
-              {(["all", "online", "offline"] as const).map((value) => (
-                <button
-                  type="button"
-                  key={value}
-                  onClick={() => filter(value)}
-                  aria-pressed={value === status}
-                >
-                  {value !== "all" && (
-                    <span
-                      className={
-                        value === "online" ? "statusDot isOnline" : "statusDot"
-                      }
-                    />
-                  )}
-                  {t(value === "all" ? "hostsUI.all" : value)}
-                  <span className="pillCount">{counts[value]}</span>
-                </button>
-              ))}
+              {(["all", "online", "pending_deploy", "offline"] as const).map(
+                (value) => (
+                  <button
+                    type="button"
+                    key={value}
+                    onClick={() => filter(value)}
+                    aria-pressed={value === status}
+                  >
+                    {(value === "online" || value === "offline") && (
+                      <span
+                        className={
+                          value === "online"
+                            ? "statusDot isOnline"
+                            : "statusDot"
+                        }
+                      />
+                    )}
+                    {value === "all"
+                      ? t("hostsUI.all")
+                      : value === "pending_deploy"
+                        ? t("hostLifecycle.pending_deploy")
+                        : t(value)}
+                    <span className="pillCount">{counts[value]}</span>
+                  </button>
+                ),
+              )}
               {params.has("node") && (
                 <button
                   type="button"

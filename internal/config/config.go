@@ -170,7 +170,9 @@ func LoadAgent(args []string) (AgentConfig, error) {
 		if e != nil || d <= 0 || m["hub_url"] == "" {
 			return AgentConfig{}, fmt.Errorf("hub-url, node-token (or enroll-code) and positive heartbeat-interval required")
 		}
-		if _, statErr := os.Stat(filepath.Join(m["data_dir"], "agent-identity.json")); statErr != nil {
+		_, errConfirmed := os.Stat(filepath.Join(m["data_dir"], "agent-identity.json"))
+		_, errCandidate := os.Stat(filepath.Join(m["data_dir"], "agent-identity.candidate.json"))
+		if errConfirmed != nil && errCandidate != nil {
 			return AgentConfig{}, fmt.Errorf("hub-url, node-token (or enroll-code) and positive heartbeat-interval required")
 		}
 	}

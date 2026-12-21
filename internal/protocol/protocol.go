@@ -18,6 +18,7 @@ func NewEnvelope(t, id string, v any) (Envelope, error) {
 }
 
 const Hello = "hello"
+const IdentityConfirm = "identity_confirm"
 const Heartbeat = "heartbeat"
 const PushKernelConfig = "push_kernel_config"
 const ConfigAck = "config_ack"
@@ -95,26 +96,40 @@ type HelloPayload struct {
 	SupportsPortHopping bool `json:"supports_port_hopping,omitempty"`
 	LegacyHostService   bool `json:"legacy_host_service,omitempty"`
 	// Older agents omit this field and accept at most 1 MiB per message.
-	MaxConfigMessageBytes int                          `json:"max_config_message_bytes,omitempty"`
-	SupportsTrace         bool                         `json:"supports_trace,omitempty"`
-	LegacyTuning          bool                         `json:"supports_tuning,omitempty"`
-	SupportsStop          bool                         `json:"supports_stop,omitempty"`
-	SupportsUpgrade       bool                         `json:"supports_upgrade,omitempty"`
-	SupportsRealityProbe  bool                         `json:"supports_reality_probe,omitempty"`
-	SupportsUnlockProbe   bool                         `json:"supports_unlock_probe,omitempty"`
-	SupportsIPDetect      bool                         `json:"supports_ip_detect,omitempty"`
-	SupportsAccessLog     bool                         `json:"supports_access_log,omitempty"`
-	AgentVersion          string                       `json:"agent_version"`
-	OS                    string                       `json:"os"`
-	Arch                  string                       `json:"arch"`
-	Hostname              string                       `json:"hostname"`
-	Kernels               map[string]KernelRuntimeInfo `json:"kernels"`
+	MaxConfigMessageBytes   int                          `json:"max_config_message_bytes,omitempty"`
+	SupportsTrace           bool                         `json:"supports_trace,omitempty"`
+	LegacyTuning            bool                         `json:"supports_tuning,omitempty"`
+	SupportsStop            bool                         `json:"supports_stop,omitempty"`
+	SupportsUpgrade         bool                         `json:"supports_upgrade,omitempty"`
+	SupportsRealityProbe    bool                         `json:"supports_reality_probe,omitempty"`
+	SupportsUnlockProbe     bool                         `json:"supports_unlock_probe,omitempty"`
+	SupportsIPDetect        bool                         `json:"supports_ip_detect,omitempty"`
+	SupportsAccessLog       bool                         `json:"supports_access_log,omitempty"`
+	SupportsIdentityConfirm bool                         `json:"supports_identity_confirm,omitempty"`
+	StartupID               string                       `json:"startup_id,omitempty"`
+	Distro                  string                       `json:"distro,omitempty"`
+	CPUCores                int                          `json:"cpu_cores,omitempty"`
+	AgentVersion            string                       `json:"agent_version"`
+	OS                      string                       `json:"os"`
+	Arch                    string                       `json:"arch"`
+	Hostname                string                       `json:"hostname"`
+	Kernels                 map[string]KernelRuntimeInfo `json:"kernels"`
 }
 
 const (
 	LegacyConfigMessageBytes = 1 << 20
 	MaxConfigMessageBytes    = 16 << 20
 )
+
+type IdentityConfirmPayload struct {
+	Stage            string `json:"stage"` // hello_confirmed | agent_ready
+	NodeID           int64  `json:"node_id"`
+	EnrollmentID     int64  `json:"enrollment_id,omitempty"`
+	SessionID        string `json:"session_id"`
+	StartupID        string `json:"startup_id,omitempty"`
+	AgentVersion     string `json:"agent_version,omitempty"`
+	TokenFingerprint string `json:"token_fingerprint,omitempty"`
+}
 
 type UpgradeAgentPayload struct {
 	Version     string `json:"version"`
@@ -138,11 +153,14 @@ type HeartbeatPayload struct {
 	Kernels                map[string]KernelRuntimeInfo `json:"kernels"`
 }
 type InstallKernelPayload struct {
-	ReleaseRepo string `json:"release_repo"`
-	GitHubProxy string `json:"github_proxy"`
-	SHA256      string `json:"sha256,omitempty"`
-	KernelType  string `json:"kernel_type"`
-	Version     string `json:"version"`
+	ReleaseRepo      string `json:"release_repo"`
+	GitHubProxy      string `json:"github_proxy"`
+	SHA256           string `json:"sha256,omitempty"`
+	HubAssetURL      string `json:"hub_asset_url,omitempty"`
+	AssetAuthToken   string `json:"asset_auth_token,omitempty"`
+	DownloadStrategy string `json:"download_strategy,omitempty"` // auto | hub | official
+	KernelType       string `json:"kernel_type"`
+	Version          string `json:"version"`
 }
 type RestartKernelPayload struct {
 	KernelType string `json:"kernel_type"`

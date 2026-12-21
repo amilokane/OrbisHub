@@ -141,7 +141,7 @@ func clearForRestore(ctx context.Context, tx *sql.Tx, d *BackupData) error {
 			}
 		}
 	}
-	clear := []string{"rider_sessions", "rider_pairings", "digest_dispatch_log", "alerts", "node_events", "node_metrics_history", "task_attempts", "task_items", "tasks", "agent_enrollments", "node_kernels", "node_latency_latest", "node_latency_history", "node_unlock_probes", "traffic_hourly", "sub_pull_logs", "user_activity_logs", "user_access_logs", "traffic_streams", "node_ddns_secrets"}
+	clear := []string{"rider_sessions", "rider_pairings", "digest_dispatch_log", "alerts", "node_events", "node_metrics_history", "task_attempts", "task_items", "tasks", "agent_install_events", "agent_enrollments", "node_initializations", "inbound_deployment_items", "inbound_deployments", "runtime_auth_snapshots", "node_idempotency_keys", "inbound_idempotency_keys", "node_kernels", "node_latency_latest", "node_latency_history", "node_unlock_probes", "traffic_hourly", "sub_pull_logs", "user_activity_logs", "user_access_logs", "traffic_streams", "node_ddns_secrets"}
 	tables := d.tables()
 	for i := len(tables) - 1; i >= 0; i-- {
 		clear = append(clear, tables[i].name)

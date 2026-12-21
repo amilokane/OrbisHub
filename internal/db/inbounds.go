@@ -67,7 +67,37 @@ func queryInbounds(q interface {
 		out[i].RestrictedSourceID = v.source
 		out[i].RestrictedUnavailable = v.unavailable
 	}
-	return out, restricted.Err()
+	if err := restricted.Err(); err != nil {
+		return nil, err
+	}
+	pubRows, err := q.Query(`SELECT inbound_id,publish_status,isolated,deployment_id,last_error FROM inbound_publish_states`)
+	if err == nil {
+		defer pubRows.Close()
+		type pubMeta struct {
+			status   string
+			isolated bool
+			depID    int64
+			errText  string
+		}
+		pubs := make(map[int64]pubMeta)
+		for pubRows.Next() {
+			var id, depID int64
+			var st, errText string
+			var iso int
+			if scanErr := pubRows.Scan(&id, &st, &iso, &depID, &errText); scanErr == nil {
+				pubs[id] = pubMeta{status: st, isolated: iso != 0, depID: depID, errText: errText}
+			}
+		}
+		for i := range out {
+			if p, ok := pubs[out[i].ID]; ok {
+				out[i].PublishStatus = p.status
+				out[i].Isolated = p.isolated
+				out[i].DeploymentID = p.depID
+				out[i].DeployError = p.errText
+			}
+		}
+	}
+	return out, nil
 }
 func (s *Store) ListAllInbounds() ([]model.Inbound, error) { return s.listInbounds("") }
 func (s *Store) ListInboundsByNode(id int64) ([]model.Inbound, error) {
@@ -91,6 +121,16 @@ func (s *Store) CreateInbound(i model.Inbound) (model.Inbound, error) {
 	return result[0], nil
 }
 
+// CreateInboundWithPendingPublishState commits an inbound and its initial
+// publication gate in one transaction.
+func (s *Store) CreateInboundWithPendingPublishState(i model.Inbound) (model.Inbound, error) {
+	created, err := s.CreateInboundsWithPendingPublishState([]model.Inbound{i})
+	if err != nil {
+		return i, err
+	}
+	return created[0], nil
+}
+
 // CreateInbounds commits the planned inbounds for one node together.
 func (s *Store) CreateInbounds(planned []model.Inbound) ([]model.Inbound, error) {
 	if len(planned) == 0 {
@@ -107,6 +147,39 @@ func (s *Store) CreateInbounds(planned []model.Inbound) ([]model.Inbound, error)
 	}
 	return created, tx.Commit()
 }
+
+// CreateInboundsWithPendingPublishState commits planned inbounds and pending
+// publication states together so an interrupted follow-up deployment cannot
+// expose an inbound before its runtime configuration is confirmed.
+func (s *Store) CreateInboundsWithPendingPublishState(planned []model.Inbound) ([]model.Inbound, error) {
+	if len(planned) == 0 {
+		return []model.Inbound{}, nil
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	created, err := createInboundsTx(tx, planned)
+	if err != nil {
+		return nil, err
+	}
+	for _, inbound := range created {
+		if !inbound.Enabled {
+			continue
+		}
+		if err := upsertInboundPublishState(tx, model.InboundPublishState{
+			InboundID: inbound.ID, NodeID: inbound.NodeID, KernelType: inbound.KernelType,
+			PublishStatus: model.PublishStatusPending,
+		}); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return created, nil
+}
 func createInboundsTx(tx *sql.Tx, planned []model.Inbound) ([]model.Inbound, error) {
 	created := make([]model.Inbound, 0, len(planned))
 	now := time.Now().UTC()
@@ -122,13 +195,39 @@ func createInboundsTx(tx *sql.Tx, planned []model.Inbound) ([]model.Inbound, err
 	return created, nil
 }
 func (s *Store) UpdateInbound(i model.Inbound) error {
+	return updateInbound(s.DB, i)
+}
+
+// UpdateInboundWithPendingPublishState commits the inbound edit and pending
+// publication state together.
+func (s *Store) UpdateInboundWithPendingPublishState(i model.Inbound, certFingerprint string) error {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := updateInbound(tx, i); err != nil {
+		return err
+	}
+	if err := upsertInboundPublishState(tx, model.InboundPublishState{
+		InboundID: i.ID, NodeID: i.NodeID, KernelType: i.KernelType,
+		PublishStatus: model.PublishStatusPending, CertFingerprint: certFingerprint,
+	}); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func updateInbound(q interface {
+	Exec(string, ...any) (sql.Result, error)
+}, i model.Inbound) error {
 	// The editor uses updated_at to detect stale saves, even when successive
 	// writes land in the same clock tick.
 	now := time.Now().UTC()
 	if !now.After(i.UpdatedAt) {
 		now = i.UpdatedAt.Add(time.Nanosecond).UTC()
 	}
-	return affected(s.DB.Exec(`UPDATE inbounds SET kernel_type=?,name=?,protocol=?,listen=?,port=?,share_host=?,share_port=?,cert_id=?,config_json=?,enabled=?,sort_order=?,updated_at=? WHERE id=? AND node_id=?`, i.KernelType, i.Name, i.Protocol, i.Listen, i.Port, i.ShareHost, i.SharePort, i.CertID, i.ConfigJSON, i.Enabled, i.SortOrder, now, i.ID, i.NodeID))
+	return affected(q.Exec(`UPDATE inbounds SET kernel_type=?,name=?,protocol=?,listen=?,port=?,share_host=?,share_port=?,cert_id=?,config_json=?,enabled=?,sort_order=?,updated_at=? WHERE id=? AND node_id=?`, i.KernelType, i.Name, i.Protocol, i.Listen, i.Port, i.ShareHost, i.SharePort, i.CertID, i.ConfigJSON, i.Enabled, i.SortOrder, now, i.ID, i.NodeID))
 }
 func (s *Store) DeleteInbound(id int64) error {
 	return s.deleteAndPruneUserPolicies("DELETE FROM inbounds WHERE id=?", id)

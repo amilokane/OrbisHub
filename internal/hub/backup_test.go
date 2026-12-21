@@ -35,9 +35,10 @@ func TestBackupRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	var cert model.Certificate
-	f.request("POST", "/api/certificates", `{"name":"cert","domain":"edge.example","provider":"self_signed","acme_email":"acme@example.org","dns_config":{"token":"dns-value"}}`, 201, &cert)
+	f.request("POST", "/api/certificates", `{"name":"cert","domain":"node.example","provider":"self_signed","acme_email":"acme@example.org","dns_config":{"token":"dns-value"}}`, 201, &cert)
 	var in model.Inbound
 	f.request("POST", fmt.Sprintf("/api/nodes/%d/inbounds", node.ID), fmt.Sprintf(`{"name":"tuic","kernel_type":"singbox","protocol":"tuic","port":443,"cert_id":%d}`, cert.ID), 201, &in)
+	f.confirmInbounds(node.ID, "singbox")
 	var user model.User
 	f.request("POST", "/api/users", `{"username":"alice"}`, 201, &user)
 	f.request("POST", "/api/templates", `{"name":"conf","format":"singbox","content":"{}","is_default":true}`, 201, nil)
@@ -210,7 +211,12 @@ func TestBackupRoundTrip(t *testing.T) {
 		t.Fatal("restored external nodes or relays differ")
 	}
 	restored := decode([]byte(f.request("GET", exportPath, "", 200, nil)))
-	if !reflect.DeepEqual(original.Data, restored.Data) {
+	expectedRestoredData := *original.Data
+	expectedRestoredData.InboundPublishStates = restored.Data.InboundPublishStates
+	if len(restored.Data.InboundPublishStates) != 1 || restored.Data.InboundPublishStates[0]["publish_status"] != "unverified" {
+		t.Fatal("restored inbound was not gated for runtime confirmation", restored.Data.InboundPublishStates)
+	}
+	if !reflect.DeepEqual(&expectedRestoredData, restored.Data) {
 		t.Fatal("restored rows differ")
 	}
 	afterAdmin, err := f.store.AdminByUsername("root")

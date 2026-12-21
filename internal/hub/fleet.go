@@ -36,6 +36,7 @@ func (s *Server) fleetRoutes(a chi.Router) {
 	a.Post("/api/fleet/kernels/restart", s.fleetRestartKernels)
 	a.Post("/api/fleet/unlock-probe", s.fleetUnlockProbe)
 	a.Get("/api/blueprints", s.listBlueprints)
+	a.Post("/api/nodes/{id}/blueprints/preview", s.previewNodeBlueprint)
 	a.Post("/api/nodes/{id}/blueprints/apply", s.applyNodeBlueprint)
 	a.Post("/api/fleet/blueprints/apply", s.fleetApplyBlueprint)
 }

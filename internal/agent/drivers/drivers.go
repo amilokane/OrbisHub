@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -47,7 +48,17 @@ func (d Native) Validate(ctx context.Context, bin, cfg string) error {
 		args = []string{"run", "-test", "-config", cfg}
 	}
 	cmd := exec.CommandContext(ctx, bin, args...)
-	cmd.Dir = filepath.Dir(cfg)
+	cfgDir := filepath.Dir(cfg)
+	cmd.Dir = cfgDir
+	if d.Kind == "xray" {
+		// Xray resolves relative certificate paths via XRAY_LOCATION_CERT (falling back
+		// to executable dir, NOT cmd.Dir). Point cert location at cfgDir while keeping
+		// geoip/geosite assets in the binary directory (R8).
+		cmd.Env = append(os.Environ(),
+			"XRAY_LOCATION_CERT="+cfgDir,
+			"XRAY_LOCATION_ASSET="+filepath.Dir(bin),
+		)
+	}
 	b, e := cmd.CombinedOutput()
 	if e != nil {
 		return fmt.Errorf("preflight: %w: %.4096s", e, b)

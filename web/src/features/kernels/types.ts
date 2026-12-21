@@ -31,6 +31,16 @@ export interface Inbound {
   config_json: string;
   enabled: boolean;
   sort_order: number;
+  publish_status?:
+    | "pending"
+    | "syncing"
+    | "published"
+    | "failed"
+    | "unverified"
+    | string;
+  isolated?: boolean;
+  deployment_id?: number;
+  deploy_error?: string;
   created_at: string;
   updated_at: string;
 }

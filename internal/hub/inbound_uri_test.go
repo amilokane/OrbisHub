@@ -24,6 +24,7 @@ func TestRealityKeyPairOnInboundSave(t *testing.T) {
 	}
 	var in model.Inbound
 	f.request("POST", fmt.Sprintf("/api/nodes/%d/inbounds", node.ID), body(private+"=", ""), 201, &in)
+	f.confirmInbounds(node.ID, "singbox")
 	path := fmt.Sprintf("/api/inbounds/%d", in.ID)
 	checkKeys := func() {
 		t.Helper()
@@ -48,6 +49,7 @@ func TestRealityKeyPairOnInboundSave(t *testing.T) {
 	checkKeys()
 	f.request("PUT", path, body(private, strings.ReplaceAll(public, "_", "/")+"="), 200, nil)
 	f.request("PUT", path, body(private, ""), 200, nil)
+	f.confirmInbounds(node.ID, "singbox")
 	checkKeys()
 	if msg := f.request("PUT", path, body(private, private), 400, nil); !strings.Contains(msg, "does not match") {
 		t.Fatal(msg)

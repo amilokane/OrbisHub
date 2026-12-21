@@ -641,12 +641,17 @@ export interface Node {
   >;
   node_role?: NodeRole;
   access_mode?: AccessMode;
+  monitor_only?: boolean;
+  active_enrollment_id?: number;
   pending_action?: "delete" | "disable";
   routing?: NodeRouting | null;
   ddns?: NodeDDNSConfig | null;
   unlock_probe?: NodeUnlockProbe | null;
   maintenance?: MaintenanceWindow | null;
   active_task?: NodeTaskSummary | null;
+  lifecycle?: HostLifecycleSummary | null;
+  deployment_summary?: NodeDeploymentSummary | null;
+  initialization?: NodeInitialization | null;
   id: number;
   name: string;
   host: string;
@@ -728,6 +733,272 @@ export interface Dashboard {
   alert_users?: DashboardAlertUser[];
   alert_certs?: DashboardAlertCert[];
 }
+export interface HostLifecycleSummary {
+  state:
+    | "disabling"
+    | "deleting"
+    | "disabled"
+    | "pending_deploy"
+    | "deploying"
+    | "offline"
+    | "connected"
+    | "pending_config"
+    | "initializing"
+    | "running"
+    | "error"
+    | string;
+  deploy_state?: string;
+  has_connected: boolean;
+  monitor_only?: boolean;
+  needs_deploy?: boolean;
+  init_status?: string;
+  pending_inbounds?: number;
+  failed_inbounds?: number;
+}
+export interface NodeDeploymentSummary {
+  enrollment_id?: number;
+  status?: string;
+  deploy_method?: string;
+  agent_ready?: boolean;
+  current_step?: string;
+  error_code?: string;
+  updated_at?: number;
+}
+export interface NodeInitializationSpec {
+  mode: "agent_only" | "kernels" | "blueprint" | "template" | "clone" | string;
+  kernels?: string[];
+  kernel_versions?: Record<string, string>;
+  blueprint_id?: string;
+  blueprint_options?: Record<string, unknown>;
+  template_id?: number;
+  source_node_id?: number;
+  source_revision?: string;
+  selected_items?: string[];
+  conflict_mode?: "fail" | "skip" | string;
+  target_agent_version?: string;
+  auto_start?: boolean;
+}
+export interface NodeInitProgress {
+  current_stage?: string;
+  installed_kernels?: Record<string, string>;
+  failed_kernels?: Record<string, string>;
+  created_inbound_ids?: number[];
+  missing_fields?: string[];
+  task_ids?: number[];
+  deployment_id?: number;
+  applied_routing?: boolean;
+  applied_latency?: boolean;
+  notes?: string[];
+}
+export interface NodeInitialization {
+  id: number;
+  node_id: number;
+  version: number;
+  mode: string;
+  status: string;
+  enrollment_id?: number;
+  execution_id?: string;
+  session_id?: string;
+  spec: NodeInitializationSpec;
+  progress: NodeInitProgress;
+  failed_stage?: string;
+  last_error?: string;
+  created_at: number;
+  updated_at: number;
+}
+export interface HostTemplateProfile {
+  node_role?: NodeRole;
+  access_mode?: AccessMode;
+  monitor_only?: boolean;
+  tags?: string[];
+  traffic_limit?: number;
+  traffic_multiplier?: number;
+  reset_day?: number;
+  provider?: string;
+  country?: string;
+  city?: string;
+  datacenter?: string;
+  plan?: string;
+  upload_mbps?: number;
+  download_mbps?: number;
+  initialization?: NodeInitializationSpec | null;
+}
+export interface HostTemplateSummary {
+  inbound_count: number;
+  required_kernels: string[];
+  requires_cert: boolean;
+  has_routing: boolean;
+  has_latency_targets: boolean;
+  has_profile: boolean;
+  protocols?: string[];
+}
+export interface HostTemplate {
+  id: number;
+  name: string;
+  description?: string;
+  source_node_id?: number;
+  schema_version?: number;
+  revision?: string;
+  profile_json?: string;
+  routing_json?: string;
+  inbounds_json?: string;
+  latency_targets_json?: string;
+  summary?: HostTemplateSummary;
+  created_at: string;
+  updated_at: string;
+}
+export interface DuplicateNodeRef {
+  id: number;
+  name: string;
+  host: string;
+  match_by: "name" | "host" | "both" | string;
+}
+export interface InboundPreviewIssue {
+  field?: string;
+  code: string;
+  message: string;
+  suggested_port?: number;
+  conflict_owner?: string;
+}
+export interface NodePreviewItem {
+  kind: string;
+  name: string;
+  kernel_type?: string;
+  protocol?: string;
+  port?: number;
+  action: string;
+  reason?: string;
+}
+export interface NodePreviewResponse {
+  valid: boolean;
+  normalized_host: string;
+  extracted_host?: string;
+  normalized_tags: string[];
+  duplicates?: DuplicateNodeRef[];
+  source_revision?: string;
+  required_kernels?: string[];
+  matched_policies?: string[];
+  relay_impact?: string[];
+  missing_items?: string[];
+  conflicts?: string[];
+  warnings?: string[];
+  errors?: InboundPreviewIssue[];
+  items?: NodePreviewItem[];
+  suggested_profile?: HostTemplateProfile | null;
+}
+export interface DetectedAddressResult {
+  node_id: number;
+  ipv4?: string;
+  ipv6?: string;
+  source?: string;
+  detected_at: number;
+  egress_ipv4?: EgressIPInfo | null;
+  egress_ipv6?: EgressIPInfo | null;
+  current_host?: string;
+  ddns_enabled?: boolean;
+  error?: string;
+}
+export interface InstallEvent {
+  id: number;
+  enrollment_id: number;
+  node_id: number;
+  seq: number;
+  stage: string;
+  result: string;
+  error_code?: string;
+  duration_ms?: number;
+  detail?: string;
+  created_at: number;
+}
+export interface CachedAssetInfo {
+  component: string;
+  version: string;
+  os: string;
+  arch: string;
+  filename: string;
+  sha256: string;
+  size: number;
+  verified_at: number;
+  source?: string;
+}
+export interface InboundPreviewItem {
+  key?: string;
+  name: string;
+  node_id?: number;
+  node_name?: string;
+  kernel_type: string;
+  protocol: string;
+  transport?: string;
+  security?: string;
+  listen?: string;
+  port: number;
+  suggested_port?: number;
+  networks?: string[];
+  connect_host?: string;
+  connect_port?: number;
+  action: string;
+  cert_status?: string;
+  cert_id?: number | null;
+  cert_name?: string;
+  cert_not_after?: number;
+  kernel_installed?: boolean;
+  kernel_running?: boolean;
+  kernel_version?: string;
+  authorized_users?: number;
+  access_scope?: string;
+  effective_sni?: string;
+  reason?: string;
+}
+export interface InboundPreviewResponse {
+  valid: boolean;
+  revision: string;
+  node_id: number;
+  node_name?: string;
+  node_online: boolean;
+  node_enabled: boolean;
+  monitor_only?: boolean;
+  recommended_action: string;
+  required_kernels?: string[];
+  missing_kernels?: string[];
+  items?: InboundPreviewItem[];
+  warnings?: InboundPreviewIssue[];
+  errors?: InboundPreviewIssue[];
+}
+export interface InboundDeploymentItem {
+  id: number;
+  deployment_id: number;
+  node_id: number;
+  inbound_id?: number;
+  item_key?: string;
+  name: string;
+  kernel_type: string;
+  protocol: string;
+  port: number;
+  status: string;
+  publish_status?: string;
+  expected_hash?: string;
+  reason?: string;
+  error?: string;
+  updated_at: number;
+}
+export interface InboundDeployment {
+  id: number;
+  node_id: number;
+  node_name?: string;
+  kind: string;
+  blueprint_id?: string;
+  status: string;
+  execution_id?: string;
+  task_id?: number;
+  deployed_count?: number;
+  waiting_count?: number;
+  skipped_count?: number;
+  failed_count?: number;
+  last_error?: string;
+  created_at: number;
+  updated_at: number;
+  items?: InboundDeploymentItem[];
+}
 export interface AgentEnrollment {
   id: number;
   node_id: number;
@@ -737,8 +1008,13 @@ export interface AgentEnrollment {
   copied_at?: number;
   consumed_at?: number;
   verified_at?: number;
+  heartbeat_at?: number;
+  ready_at?: number;
   session_id?: string;
+  session_before?: string;
   agent_version?: string;
+  target_version?: string;
+  error_code?: string;
   last_error?: string;
   created_at: string;
   enroll_code?: string;
@@ -762,12 +1038,21 @@ export interface DeploymentStatus {
   os?: string;
   arch?: string;
   ready_for_kernels: boolean;
+  enrollment_confirmed?: boolean;
+  agent_ready?: boolean;
+  current_step?: string;
+  error_code?: string;
+  tracked_enrollment_id?: number;
+  superseded?: boolean;
   wait_seconds: number;
   slow_warning: boolean;
   deploy_method: string;
   troubleshooting?: string[];
   latest_enrollment?: AgentEnrollment | null;
   steps: DeploymentStep[];
+  install_events?: InstallEvent[];
+  initialization?: NodeInitialization | null;
+  actions?: string[];
 }
 export interface MaintenanceWindow {
   id: number;
@@ -1039,10 +1324,13 @@ export interface Install {
   hub_url: string;
   node_token: string;
   systemd_cmd: string;
+  plain_docker_cmd?: string;
   docker_managed_cmd?: string;
   docker_run_cmd: string;
   binary_cmd: string;
   docker_compose: string;
+  target_version?: string;
+  asset_source?: string;
 }
 export function safeReturnPath(raw?: string | null): string {
   if (
@@ -1088,9 +1376,19 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    readonly code?: string,
   ) {
     super(message);
   }
+}
+export function createIdempotencyKey(): string {
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.randomUUID === "function"
+  ) {
+    return crypto.randomUUID();
+  }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
 async function authenticatedFetch(path: string, init?: RequestInit) {
   const token = localStorage.getItem("token");
@@ -1103,19 +1401,29 @@ async function authenticatedFetch(path: string, init?: RequestInit) {
   }
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    throw new ApiError(res.status, err.error || i18n.t("failed"));
+    throw new ApiError(res.status, err.error || i18n.t("failed"), err.code);
   }
   return res;
+}
+export interface ApiRequestOptions {
+  headers?: Record<string, string>;
+  idempotencyKey?: string;
 }
 export async function api<T>(
   path: string,
   method = "GET",
   body?: unknown,
+  options?: ApiRequestOptions,
 ): Promise<T> {
+  const headers: Record<string, string> = { ...(options?.headers ?? {}) };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (options?.idempotencyKey) {
+    headers["Idempotency-Key"] = options.idempotencyKey;
+  }
   const res = await authenticatedFetch(path, {
     method,
-    headers: body ? { "Content-Type": "application/json" } : undefined,
-    body: body ? JSON.stringify(body) : undefined,
+    headers: Object.keys(headers).length ? headers : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   return res.json();
 }
@@ -1295,7 +1603,16 @@ export interface Certificate {
   acme_challenge: string;
   dns_provider?: string;
   auto_renew: boolean;
+  not_before?: number;
   not_after: number;
+  status?:
+    | "valid"
+    | "expiring"
+    | "expired"
+    | "not_yet_valid"
+    | "invalid"
+    | "missing"
+    | string;
   last_error: string;
   in_use_count: number;
   created_at: string;

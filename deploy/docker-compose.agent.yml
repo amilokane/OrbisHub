@@ -9,7 +9,8 @@ services:
       - NET_BIND_SERVICE
     environment:
       ORBISHUB_HUB_URL: ${ORBISHUB_HUB_URL:?set public Hub URL}
-      ORBISHUB_NODE_TOKEN: ${ORBISHUB_NODE_TOKEN:?set node token}
+      ORBISHUB_NODE_TOKEN: ${ORBISHUB_NODE_TOKEN:-}
+      ORBISHUB_ENROLL_CODE: ${ORBISHUB_ENROLL_CODE:-}
       ORBISHUB_DATA_DIR: /agent-data
       ORBISHUB_HOST_NETWORK: "1"
     volumes:

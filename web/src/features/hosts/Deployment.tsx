@@ -47,11 +47,54 @@ import "./deployment.css";
 
 const advancedMethods = ["compose", "binary", "manual"] as const;
 type AdvancedMethod = (typeof advancedMethods)[number];
+type DeployMethod = "systemd" | "docker" | "managed" | AdvancedMethod;
 
-function DeploymentSteps({ diag }: { diag: DeploymentStatus }) {
+function DeploymentSteps({
+  diag,
+  nodeId,
+  onRefetch,
+}: {
+  diag: DeploymentStatus;
+  nodeId: number;
+  onRefetch?: () => void;
+}) {
   const { t } = useTranslation();
+  const [initBusy, setInitBusy] = useState(false);
+
+  async function initAction(action: "retry" | "cancel" | "start") {
+    if (!diag.initialization) return;
+    setInitBusy(true);
+    try {
+      await api(`nodes/${nodeId}/initialization/${action}`, "POST", {
+        version: diag.initialization.version,
+      });
+      toast.success(t("saved"));
+      onRefetch?.();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("failed"));
+    } finally {
+      setInitBusy(false);
+    }
+  }
+
   return (
     <div className="deployDiag">
+      {diag.superseded && (
+        <output className="deploySlowHelp">
+          <div className="row">
+            <AlertTriangle size={15} aria-hidden="true" />
+            <strong>{t("deployment.supersededWarn")}</strong>
+          </div>
+        </output>
+      )}
+      {diag.enrollment_confirmed && !diag.agent_ready && (
+        <output className="deploySlowHelp">
+          <div className="row">
+            <Clock size={15} aria-hidden="true" />
+            <strong>{t("deployment.waitingHeartbeat")}</strong>
+          </div>
+        </output>
+      )}
       <ol className="deploySteps">
         {diag.steps.map((step) => (
           <li key={step.key} className={`deployStep is-${step.status}`}>
@@ -60,7 +103,13 @@ function DeploymentSteps({ diag }: { diag: DeploymentStatus }) {
               <strong>
                 {t(`deployment.step.${step.key}`, { defaultValue: step.key })}
               </strong>
-              {step.detail && <small>{step.detail}</small>}
+              {step.detail && (
+                <small>
+                  {step.detail === "waiting_heartbeat"
+                    ? t("deployment.waitingHeartbeat")
+                    : step.detail}
+                </small>
+              )}
             </div>
             <Badge
               className={
@@ -80,7 +129,92 @@ function DeploymentSteps({ diag }: { diag: DeploymentStatus }) {
           </li>
         ))}
       </ol>
-      {diag.slow_warning &&
+
+      {!!diag.install_events?.length && (
+        <div className="deploySlowHelp" aria-live="polite">
+          <strong>{t("deployment.installEventsTitle")}</strong>
+          <ul>
+            {diag.install_events.map((ev) => (
+              <li key={ev.id || `${ev.seq}-${ev.stage}`}>
+                <code>
+                  [{ev.stage}] {ev.result}
+                  {ev.duration_ms
+                    ? ` (${Math.round(ev.duration_ms / 100) / 10}s)`
+                    : ""}
+                  {ev.error_code ? ` · ${ev.error_code}` : ""}
+                  {ev.detail ? ` — ${ev.detail}` : ""}
+                </code>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {diag.initialization && diag.initialization.mode !== "agent_only" && (
+        <div className="deploySlowHelp" aria-live="polite">
+          <div className="row spread">
+            <strong>
+              {t("deployment.initTitle")} · {diag.initialization.mode}
+            </strong>
+            <Badge
+              className={
+                diag.initialization.status === "completed"
+                  ? "success"
+                  : diag.initialization.status === "failed"
+                    ? "danger"
+                    : "warning"
+              }
+            >
+              {diag.initialization.status}
+            </Badge>
+          </div>
+          {diag.initialization.progress?.current_stage && (
+            <small>{diag.initialization.progress.current_stage}</small>
+          )}
+          {diag.initialization.last_error && (
+            <small style={{ color: "var(--destructive)" }}>
+              {diag.initialization.last_error}
+            </small>
+          )}
+          <div className="row" style={{ marginTop: 6 }}>
+            {(diag.initialization.status === "failed" ||
+              diag.initialization.status === "unverified" ||
+              diag.initialization.status === "waiting_input") && (
+              <Button
+                className="sm primary"
+                disabled={initBusy}
+                onClick={() => void initAction("retry")}
+              >
+                <RefreshCw size={13} />
+                {t("deployment.initRetry")}
+              </Button>
+            )}
+            {(diag.initialization.status === "draft" ||
+              diag.initialization.status === "waiting_agent") &&
+              diag.agent_ready && (
+                <Button
+                  className="sm primary"
+                  disabled={initBusy}
+                  onClick={() => void initAction("start")}
+                >
+                  {t("deployment.initStart")}
+                </Button>
+              )}
+            {diag.initialization.status !== "completed" &&
+              diag.initialization.status !== "cancelled" && (
+                <Button
+                  className="sm"
+                  disabled={initBusy}
+                  onClick={() => void initAction("cancel")}
+                >
+                  {t("deployment.initCancel")}
+                </Button>
+              )}
+          </div>
+        </div>
+      )}
+
+      {(diag.slow_warning || diag.error_code) &&
         diag.troubleshooting &&
         diag.troubleshooting.length > 0 && (
           <div className="deploySlowHelp" aria-live="polite">
@@ -105,52 +239,104 @@ function DeploymentSteps({ diag }: { diag: DeploymentStatus }) {
 
 function Installation({
   id,
+  nodeOnline,
   onEnrollmentIssued,
   diag,
+  onRefetchDiag,
 }: {
   id: number;
+  nodeOnline: boolean;
   onEnrollmentIssued: (id: number | undefined) => void;
   diag?: DeploymentStatus;
+  onRefetchDiag: () => void;
 }) {
   const { t } = useTranslation();
-  const info = useResource<Install>(`nodes/${id}/install`, { staleTime: 0 });
   const [docker, setDocker] = useState(false);
   const [portHopping, setPortHopping] = useState(false);
+  const [rawDockerRun, setRawDockerRun] = useState(false);
   const [advanced, setAdvanced] = useState<AdvancedMethod | null>(null);
   const [revealed, setRevealed] = useState(false);
   const [legacyMode, setLegacyMode] = useState(false);
   const [enrollment, setEnrollment] = useState<AgentEnrollment | null>(null);
   const [issuing, setIssuing] = useState(false);
   const [copiedFlag, setCopiedFlag] = useState(false);
+  const [markRetryId, setMarkRetryId] = useState<number | null>(null);
 
-  if (info.error) return <ErrorState error={info.error} retry={info.refetch} />;
-  if (!info.data || !info.isFetchedAfterMount) return <Skeleton />;
+  const dockerMethod: DeployMethod = portHopping ? "managed" : "docker";
+  const method: DeployMethod = advanced ?? (docker ? dockerMethod : "systemd");
+  const needLegacyInstall = legacyMode || method === "manual";
+  const info = useResource<Install>(`nodes/${id}/install`, {
+    staleTime: 0,
+    enabled: needLegacyInstall,
+  });
+
+  if (needLegacyInstall && info.error) {
+    return <ErrorState error={info.error} retry={info.refetch} />;
+  }
+  if (needLegacyInstall && (!info.data || !info.isFetchedAfterMount)) {
+    return <Skeleton />;
+  }
 
   const legacyInstall = info.data;
-  const activeInstall =
-    !legacyMode && enrollment?.install ? enrollment.install : legacyInstall;
-  const dockerMethod =
-    portHopping && activeInstall.docker_managed_cmd ? "managed" : "docker";
-  const method = advanced ?? (docker ? dockerMethod : "systemd");
-  const commands = {
-    systemd: activeInstall.systemd_cmd,
-    docker: activeInstall.docker_run_cmd,
-    managed: activeInstall.docker_managed_cmd ?? activeInstall.docker_run_cmd,
-    compose: activeInstall.docker_compose,
-    binary: activeInstall.binary_cmd,
-    manual: legacyInstall.node_token,
-  };
+  const activeInstall = !legacyMode ? enrollment?.install : legacyInstall;
+  const methodChangedFromIssued =
+    !legacyMode &&
+    enrollment != null &&
+    enrollment.deploy_method !== method &&
+    method !== "manual";
+  const enrollmentConsumed =
+    !legacyMode &&
+    diag?.latest_enrollment?.id === enrollment?.id &&
+    diag?.latest_enrollment?.status === "consumed";
+
+  function selectCommand(inst: Install | undefined, m: DeployMethod): string {
+    if (!inst) return "";
+    switch (m) {
+      case "systemd":
+        return inst.systemd_cmd;
+      case "docker":
+        return rawDockerRun
+          ? inst.docker_run_cmd
+          : inst.plain_docker_cmd || inst.docker_run_cmd;
+      case "managed":
+        return inst.docker_managed_cmd || inst.docker_run_cmd;
+      case "compose":
+        return inst.docker_compose;
+      case "binary":
+        return inst.binary_cmd;
+      case "manual":
+        return inst.node_token;
+    }
+  }
+
+  const command = selectCommand(activeInstall, method);
   const secretToMask =
     !legacyMode && enrollment?.enroll_code
       ? enrollment.enroll_code
-      : legacyInstall.node_token;
-  const command = commands[method];
+      : (legacyInstall?.node_token ?? "");
   const preview =
-    !legacyMode && !enrollment && method !== "manual"
-      ? t("deployment.oneTimeReadyHint")
+    !legacyMode &&
+    (!enrollment || methodChangedFromIssued) &&
+    method !== "manual"
+      ? t(
+          methodChangedFromIssued
+            ? "deployment.switchMethodWarn"
+            : "deployment.oneTimeReadyHint",
+        )
       : revealed || !secretToMask
         ? command
         : command.replaceAll(secretToMask, "••••••••");
+
+  const retryMarkCopied = async (eid: number) => {
+    try {
+      await api(`nodes/${id}/enrollments/${eid}/copied`, "POST");
+      setMarkRetryId(null);
+      onRefetchDiag();
+      toast.success(t("saved"));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("failed"));
+    }
+  };
 
   const issueAndCopy = async (forceReissue = false) => {
     if (legacyMode || method === "manual") {
@@ -165,7 +351,18 @@ function Installation({
     try {
       let current = enrollment;
       const nowSec = Math.floor(Date.now() / 1000);
-      if (forceReissue || !current || current.expires_at <= nowSec + 15) {
+      const expiredOrRevoked =
+        diag?.latest_enrollment?.id === current?.id &&
+        (diag?.latest_enrollment?.status === "expired" ||
+          diag?.latest_enrollment?.status === "revoked");
+      const needNew =
+        forceReissue ||
+        !current ||
+        current.deploy_method !== method ||
+        current.expires_at <= nowSec + 15 ||
+        expiredOrRevoked ||
+        diag?.superseded;
+      if (needNew) {
         current = await api<AgentEnrollment>(
           `nodes/${id}/enrollments`,
           "POST",
@@ -176,26 +373,31 @@ function Installation({
         setEnrollment(current);
         onEnrollmentIssued(current.id);
       }
-      const nextInstall = current.install ?? legacyInstall;
-      const nextCommands = {
-        systemd: nextInstall.systemd_cmd,
-        docker: nextInstall.docker_run_cmd,
-        managed: nextInstall.docker_managed_cmd ?? nextInstall.docker_run_cmd,
-        compose: nextInstall.docker_compose,
-        binary: nextInstall.binary_cmd,
-        manual: legacyInstall.node_token,
-      };
-      const cmdToCopy = nextCommands[method];
-      const ok = await copyText(cmdToCopy);
-      if (!ok) {
+      if (!current) {
         toast.error(t("failed"));
         return;
       }
-      await api(`nodes/${id}/enrollments/${current.id}/copied`, "POST");
-      onEnrollmentIssued(current.id);
+      const cmdToCopy = selectCommand(current.install, method);
+      if (!cmdToCopy) {
+        toast.error(t("failed"));
+        return;
+      }
+      const ok = await copyText(cmdToCopy);
+      if (!ok) {
+        toast.error(t("deployment.copyFailed"));
+        return;
+      }
       setCopiedFlag(true);
       window.setTimeout(() => setCopiedFlag(false), 2000);
-      toast.success(t("deployment.oneTimeCopied"));
+      try {
+        await api(`nodes/${id}/enrollments/${current.id}/copied`, "POST");
+        setMarkRetryId(null);
+        onEnrollmentIssued(current.id);
+        toast.success(t("deployment.oneTimeCopied"));
+      } catch {
+        setMarkRetryId(current.id);
+        toast.warning(t("deployment.markCopiedFailed"));
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("failed"));
     } finally {
@@ -224,6 +426,11 @@ function Installation({
 
   return (
     <div className="deploySetup">
+      {nodeOnline && (
+        <output className="deploySlowHelp">
+          <small>{t("deployment.redeployOnlineHint")}</small>
+        </output>
+      )}
       {advanced ? (
         <div className="deployAdvanced">
           <Button
@@ -283,14 +490,28 @@ function Installation({
             </span>
             {docker && <Check size={16} aria-hidden="true" />}
           </button>
-          {docker && activeInstall.docker_managed_cmd && (
-            <Label className="row spread deployOption">
-              {t("deployment.portHopping")}
-              <Switch
-                checked={portHopping}
-                onChange={(e) => setPortHopping(e.target.checked)}
-              />
-            </Label>
+          {docker && (
+            <>
+              <Label className="row spread deployOption">
+                {t("deployment.portHopping")}
+                <Switch
+                  checked={portHopping}
+                  onChange={(e) => {
+                    setPortHopping(e.target.checked);
+                    if (e.target.checked) setRawDockerRun(false);
+                  }}
+                />
+              </Label>
+              {!portHopping && (
+                <Label className="row spread deployOption">
+                  {t("deployment.rawDockerRun")}
+                  <Switch
+                    checked={rawDockerRun}
+                    onChange={(e) => setRawDockerRun(e.target.checked)}
+                  />
+                </Label>
+              )}
+            </>
           )}
         </fieldset>
       )}
@@ -308,7 +529,7 @@ function Installation({
         </Label>
       )}
 
-      {method === "manual" ? (
+      {method === "manual" && legacyInstall ? (
         <div className="deployCredentials">
           <div className="row spread">
             <strong>{t("deployment.hub")}</strong>
@@ -332,7 +553,7 @@ function Installation({
           </div>
           <code>{revealed ? legacyInstall.node_token : "••••••••"}</code>
         </div>
-      ) : (
+      ) : method !== "manual" ? (
         <div className="deployCommand">
           <div className="row spread">
             <p>{t(`deployment.${method}Hint`)}</p>
@@ -367,30 +588,56 @@ function Installation({
                     {t("deployment.reissue")}
                   </button>
                 )}
-                {(legacyMode || enrollment) && toggleToken}
+                {(legacyMode || (enrollment && !methodChangedFromIssued)) &&
+                  toggleToken}
               </div>
             </div>
             <pre dir="ltr">{preview}</pre>
           </div>
-          <Button
-            className="primary deployCopy"
-            disabled={issuing}
-            onClick={() => void issueAndCopy(false)}
-          >
-            {copiedFlag ? <Check size={15} /> : <Copy size={15} />}
-            {copiedFlag
-              ? t("copied")
-              : t(
-                  method === "compose"
-                    ? "deployment.copyCompose"
-                    : method === "binary"
-                      ? "deployment.copyBinary"
-                      : "deployment.copyCommand",
-                )}
-          </Button>
+          {enrollmentConsumed && (
+            <output className="deploySlowHelp">
+              <small>{t("deployment.consumedWaitingHint")}</small>
+            </output>
+          )}
+          <div className="row" style={{ gap: 8 }}>
+            <Button
+              className="primary deployCopy"
+              disabled={
+                issuing || (enrollmentConsumed && !methodChangedFromIssued)
+              }
+              onClick={() => void issueAndCopy(false)}
+            >
+              {copiedFlag ? <Check size={15} /> : <Copy size={15} />}
+              {copiedFlag
+                ? t("copied")
+                : t(
+                    legacyMode
+                      ? method === "compose"
+                        ? "deployment.copyComposeLegacy"
+                        : method === "binary"
+                          ? "deployment.copyBinaryLegacy"
+                          : "deployment.copyCommandLegacy"
+                      : method === "compose"
+                        ? "deployment.copyCompose"
+                        : method === "binary"
+                          ? "deployment.copyBinary"
+                          : "deployment.copyCommand",
+                  )}
+            </Button>
+            {markRetryId !== null && (
+              <Button
+                className="sm"
+                onClick={() => void retryMarkCopied(markRetryId)}
+              >
+                {t("deployment.retryMark")}
+              </Button>
+            )}
+          </div>
         </div>
+      ) : null}
+      {diag?.steps && diag.steps.length > 0 && (
+        <DeploymentSteps diag={diag} nodeId={id} onRefetch={onRefetchDiag} />
       )}
-      {diag?.steps && diag.steps.length > 0 && <DeploymentSteps diag={diag} />}
       {!advanced && (
         <button
           type="button"
@@ -426,25 +673,27 @@ export function Deployment({
     staleTime: 0,
     refetchInterval: phase === "connected" ? 10000 : 3000,
   });
-  const diag = useResource<DeploymentStatus>(
-    `nodes/${node.id}/deployment-status`,
-    {
-      staleTime: 0,
-      refetchInterval: phase === "connected" ? 10000 : 3000,
-    },
-  );
+  const diagPath =
+    issuedId !== undefined
+      ? `nodes/${node.id}/deployment-status?enrollment_id=${issuedId}`
+      : `nodes/${node.id}/deployment-status`;
+  const diag = useResource<DeploymentStatus>(diagPath, {
+    staleTime: 0,
+    refetchInterval: phase === "connected" ? 10000 : 3000,
+  });
   const current =
     status.isFetchedAfterMount && status.data ? status.data : node;
   const blocked = !current.enabled || Boolean(current.pending_action);
 
   useEffect(() => {
     if (!status.isFetchedAfterMount || status.error || blocked) return;
-    const latest = diag.data?.latest_enrollment;
+    const d = diag.data;
+    const latest = d?.latest_enrollment;
     const verifiedEnroll =
       issuedId !== undefined &&
       latest?.id === issuedId &&
       latest.status === "verified" &&
-      diag.data?.ready_for_kernels;
+      Boolean(d?.agent_ready || d?.ready_for_kernels);
     if (issuedId !== undefined && !verifiedEnroll) return;
     if (!current.online) {
       setPhase("waiting");
@@ -460,8 +709,7 @@ export function Deployment({
     blocked,
     current.online,
     issuedId,
-    diag.data?.latest_enrollment,
-    diag.data?.ready_for_kernels,
+    diag.data,
     phase,
     status.error,
     status.isFetchedAfterMount,
@@ -520,14 +768,22 @@ export function Deployment({
           <CircleCheck size={38} aria-hidden="true" />
           <h3 aria-live="polite">{t("deployment.connected")}</h3>
           <AgentInfo node={current} />
-          {diag.data && <DeploymentSteps diag={diag.data} />}
+          {diag.data && (
+            <DeploymentSteps
+              diag={diag.data}
+              nodeId={current.id}
+              onRefetch={() => void diag.refetch()}
+            />
+          )}
           <div className="row">
             <Button onClick={onClose}>{t("deployment.done")}</Button>
-            <Button className="primary" onClick={onKernels}>
-              <Boxes size={15} />
-              {t(installed ? "deployment.kernels" : "deployment.install")}
-              <ArrowRight size={14} />
-            </Button>
+            {!current.monitor_only && (
+              <Button className="primary" onClick={onKernels}>
+                <Boxes size={15} />
+                {t(installed ? "deployment.kernels" : "deployment.install")}
+                <ArrowRight size={14} />
+              </Button>
+            )}
           </div>
         </div>
       ) : checking ? (
@@ -543,7 +799,13 @@ export function Deployment({
             )}
           </h3>
           <HostLastSeen node={current} />
-          {diag.data && <DeploymentSteps diag={diag.data} />}
+          {diag.data && (
+            <DeploymentSteps
+              diag={diag.data}
+              nodeId={current.id}
+              onRefetch={() => void diag.refetch()}
+            />
+          )}
           {status.isFetchedAfterMount && !status.error && (
             <p>{t("deployment.troubleshoot")}</p>
           )}
@@ -567,13 +829,14 @@ export function Deployment({
         </div>
       ) : (
         <Installation
-          key={current.token}
           id={current.id}
+          nodeOnline={current.online}
           diag={diag.data}
-          onEnrollmentIssued={(id) => {
-            setIssuedId(id);
+          onRefetchDiag={() => void diag.refetch()}
+          onEnrollmentIssued={(eid) => {
+            setIssuedId(eid);
             setPhase(
-              id === undefined && current.online ? "redeploy" : "waiting",
+              eid === undefined && current.online ? "redeploy" : "waiting",
             );
             void diag.refetch();
           }}

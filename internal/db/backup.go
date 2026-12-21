@@ -65,6 +65,7 @@ type BackupData struct {
 	Nodes                 []BackupRow                  `json:"nodes"`
 	NodeRoutes            []BackupRow                  `json:"node_routes"`
 	Inbounds              []BackupRow                  `json:"inbounds"`
+	InboundPublishStates  []BackupRow                  `json:"inbound_publish_states"`
 	Users                 []BackupRow                  `json:"users"`
 	Templates             []BackupRow                  `json:"sub_templates"`
 	ExternalSnapshots     []BackupRow                  `json:"external_snapshots"`
@@ -99,6 +100,7 @@ func (d *BackupData) tables() []backupTable {
 		{"nodes", nodeColumns, &d.Nodes, true},
 		{"node_routes", "node_id,result_json,checked_at", &d.NodeRoutes, false},
 		{"inbounds", inCols, &d.Inbounds, true},
+		{"inbound_publish_states", "inbound_id,node_id,kernel_type,publish_status,isolated,deployment_id,expected_hash,confirmed_hash,cert_fingerprint,last_error,updated_at", &d.InboundPublishStates, false},
 		{"policy_groups", policyGroupCols, &d.PolicyGroups, true},
 		{"users", userCols, &d.Users, true},
 		{"sub_templates", templateCols, &d.Templates, true},
@@ -111,7 +113,7 @@ func (d *BackupData) tables() []backupTable {
 		{"traffic_cycle_totals", "kind,account_id,day,upload,download", &d.CycleTotals, false},
 		{"traffic_packs", "id,membership_id,user_id,group_id,total_bytes,used_bytes,source,capacity_origin,expire_at,note,created_at", &d.TrafficPacks, true},
 		{"config_revisions", "id,object_type,object_id,revision,actor,source,summary,snapshot_json,affected_summary,created_at", &d.ConfigRevisions, true},
-		{"host_templates", "id,name,description,source_node_id,routing_json,inbounds_json,latency_targets_json,created_at,updated_at", &d.HostTemplates, true},
+		{"host_templates", "id,name,description,source_node_id,schema_version,revision,profile_json,routing_json,inbounds_json,latency_targets_json,created_at,updated_at", &d.HostTemplates, true},
 		{"maintenance_windows", "id,node_id,reason,starts_at,ends_at,pause_alerts,pause_probes,exclude_from_sub,status,affected_groups_json,affected_user_count,ended_at,created_by,created_at,updated_at", &d.MaintenanceWindows, true},
 		{"auto_update_policy", "id,enabled,channel,target_version,window_start,window_end,timezone,target_tags,canary_count,concurrency,pause_on_failure,paused_reason,last_run_at,updated_at", &d.AutoUpdatePolicy, false},
 		{"rider_bindings", "id,user_id,channel,external_id,external_handle,notify_expiry,notify_quota,notify_maintenance,notify_requests,created_at", &d.RiderBindings, true},
@@ -296,6 +298,13 @@ func validBackupValue(table, col string, value any) bool {
 	if col == "created_at" && table == "membership_idempotency_keys" {
 		return integer && n >= 0
 	}
+	if col == "updated_at" && table == "inbound_publish_states" {
+		return integer && n >= 0
+	}
+	if col == "revision" && table == "host_templates" {
+		_, ok := value.(string)
+		return ok
+	}
 	if col == "inbound_id" || col == "node_id" && table == "entitlement_intervals" {
 		return integer && n >= 0
 	}
@@ -315,9 +324,9 @@ func validBackupValue(table, col string, value any) bool {
 			return false
 		}
 		return f > 0 && !math.IsInf(f, 0)
-	case "owner_id", "sequence", "entry_index", "collected_at_ns", "raw_upload", "raw_download", "billed_upload", "billed_download", "source_node_id", "target_node_id", "object_id", "starts_at", "ends_at", "ended_at", "affected_user_count", "canary_count", "concurrency", "last_run_at", "total_bytes", "used_bytes", "account_id", "day", "upload", "download":
+	case "owner_id", "sequence", "entry_index", "collected_at_ns", "raw_upload", "raw_download", "billed_upload", "billed_download", "source_node_id", "target_node_id", "object_id", "starts_at", "ends_at", "ended_at", "affected_user_count", "canary_count", "concurrency", "last_run_at", "total_bytes", "used_bytes", "account_id", "day", "upload", "download", "deployment_id", "schema_version":
 		return integer && n >= 0
-	case "notify_expiry", "notify_quota", "notify_maintenance", "notify_requests", "pause_alerts", "pause_probes", "exclude_from_sub", "pause_on_failure":
+	case "notify_expiry", "notify_quota", "notify_maintenance", "notify_requests", "pause_alerts", "pause_probes", "exclude_from_sub", "pause_on_failure", "isolated":
 		return integer && (n == 0 || n == 1)
 	case "id", "node_id", "cert_id", "entry_inbound_id", "exit_inbound_id", "exit_external_id", "subscription_id", "policy_group_id", "user_id", "group_id", "membership_id", "inbound_id":
 		return integer && n > 0 && n < math.MaxInt64
@@ -343,7 +352,7 @@ func validBackupValue(table, col string, value any) bool {
 	case "uuid":
 		_, err := uuid.Parse(s)
 		return err == nil
-	case "token", "username", "sub_token", "password", "domain", "protocol", "kernel_type", "host", "mode", "exit_type", "source", "status", "traffic_mode", "quota_source", "quota_mode":
+	case "token", "username", "sub_token", "password", "domain", "protocol", "kernel_type", "host", "mode", "exit_type", "source", "status", "traffic_mode", "quota_source", "quota_mode", "publish_status":
 		return strings.TrimSpace(s) != ""
 	case "config":
 		var node *model.Node
@@ -360,7 +369,7 @@ func validBackupValue(table, col string, value any) bool {
 		return err == nil
 	case "result_json", "snapshot_json", "inbounds_json", "affected_groups_json":
 		return json.Valid([]byte(s))
-	case "routing_json", "latency_targets_json":
+	case "routing_json", "latency_targets_json", "profile_json":
 		return s == "" || json.Valid([]byte(s))
 	case "san_domains", "tags", "target_tags":
 		var tags []string
@@ -461,6 +470,9 @@ func (b *Backup) Validate() error {
 		if b.SchemaVersion < 19 && name == "external_snapshots" && b.Data.ExternalSnapshots == nil {
 			continue
 		}
+		if b.SchemaVersion < 21 && name == "inbound_publish_states" && b.Data.InboundPublishStates == nil {
+			continue
+		}
 		if !strict && (name == "sequences" || name == "settings" || name == "traffic_streams" || name == "node_routes" && b.SchemaVersion == 5 && b.Data.NodeRoutes == nil) {
 			continue
 		}
@@ -500,7 +512,9 @@ func (b *Backup) Validate() error {
 	}
 	for _, table := range b.Data.tables() {
 		if *table.rows == nil {
-			if b.SchemaVersion < 19 && table.name == "external_snapshots" || !strict && legacyOptionalTable(table.name, b.SchemaVersion) {
+			if b.SchemaVersion < 19 && table.name == "external_snapshots" ||
+				b.SchemaVersion < 21 && table.name == "inbound_publish_states" ||
+				!strict && legacyOptionalTable(table.name, b.SchemaVersion) {
 				continue
 			}
 			return invalidField("data", table.name)
@@ -512,6 +526,9 @@ func (b *Backup) Validate() error {
 		}
 		isOptionalCol := func(tbl, col string) bool {
 			if b.SchemaVersion < 19 && tbl == "external_nodes" && slices.Contains([]string{"scope", "owner_id", "alias", "favorite", "hidden"}, col) {
+				return true
+			}
+			if b.SchemaVersion < 21 && tbl == "host_templates" && slices.Contains([]string{"schema_version", "revision", "profile_json"}, col) {
 				return true
 			}
 			if strict {
@@ -636,6 +653,16 @@ UPDATE external_nodes SET scope='paused',owner_id=0 WHERE owner_id>0 AND owner_i
 			return err
 		}
 	}
+	if _, err := tx.ExecContext(ctx, `UPDATE nodes SET active_enrollment_id=0;
+		UPDATE inbound_publish_states
+		SET publish_status='unverified', deployment_id=0, expected_hash='', confirmed_hash='', last_error='runtime confirmation required after restore'
+		WHERE isolated=0;
+		INSERT OR IGNORE INTO inbound_publish_states
+			(inbound_id,node_id,kernel_type,publish_status,isolated,deployment_id,expected_hash,confirmed_hash,cert_fingerprint,last_error,updated_at)
+			SELECT id,node_id,kernel_type,'unverified',0,0,'','','','runtime confirmation required after restore',unixepoch()
+			FROM inbounds;`); err != nil {
+		return err
+	}
 	if err := reconcileStopTokens(ctx, tx); err != nil {
 		return err
 	}
@@ -698,7 +725,15 @@ func restoreRows(ctx context.Context, tx *sql.Tx, table backupTable) error {
 				case "favorite", "hidden", "owner_id", "suspended_until", "personal_access_disabled", "max_members", "grace_days", "archived":
 					v = int64(0)
 				case "revision":
+					if table.name == "host_templates" {
+						v = ""
+					} else {
+						v = int64(1)
+					}
+				case "schema_version":
 					v = int64(1)
+				case "profile_json":
+					v = "{}"
 				case "alias", "scope", "color", "rules_json":
 					v = ""
 				case "quota_mode":

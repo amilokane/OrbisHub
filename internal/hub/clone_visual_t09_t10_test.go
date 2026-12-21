@@ -74,6 +74,8 @@ func Test7_T09_T10_HostCloneIdempotencyAndVisualSubPreview(t *testing.T) {
 	var uAll, uSrcOnly model.User
 	f.request("POST", "/api/users", `{"username":"user-all","enabled":true,"policy":{"mode":"all"}}`, 201, &uAll)
 	f.request("POST", "/api/users", fmt.Sprintf(`{"username":"user-src","enabled":true,"policy":{"mode":"filtered","node_ids":[%d]}}`, src.ID), 201, &uSrcOnly)
+	f.confirmInbounds(src.ID, "singbox")
+	f.confirmInbounds(dst.ID, "singbox")
 
 	// Cycle validation must reject cyclic proxy groups!
 	f.request("POST", "/api/templates/visual-preview", fmt.Sprintf(`{
@@ -132,6 +134,8 @@ func Test7_T09_T10_HostCloneIdempotencyAndVisualSubPreview(t *testing.T) {
 	f.request("PUT", path, `{"rules_json":""}`, 200, nil)
 	checkDownload(false)
 	f.request("POST", "/api/backup/restore", raw, 200, nil)
+	f.confirmInbounds(src.ID, "singbox")
+	f.confirmInbounds(dst.ID, "singbox")
 	checkDownload(true)
 
 	// Valid sing-box preview parses cleanly as valid JSON with injected visual selector/urltest!

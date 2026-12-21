@@ -1,13 +1,23 @@
-import { useMutation } from "@tanstack/react-query";
-import { Layers, Sparkles } from "lucide-react";
-import { useState } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Layers,
+  Loader2,
+  RefreshCw,
+  Sparkles,
+} from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import {
   type Certificate,
   type InboundBlueprint,
+  type InboundDeployment,
+  type InboundPreviewResponse,
   type Node,
   api,
+  createIdempotencyKey,
   useResource,
 } from "../../api";
 import {
@@ -53,6 +63,20 @@ export function localizedBlueprint(
   return { name: bp.name, desc: bp.description };
 }
 
+function isCertUsable(cert: Certificate): boolean {
+  if (
+    cert.status === "expired" ||
+    cert.status === "not_yet_valid" ||
+    cert.status === "invalid"
+  ) {
+    return false;
+  }
+  if (cert.not_after > 0 && cert.not_after * 1000 <= Date.now()) {
+    return false;
+  }
+  return true;
+}
+
 export function BlueprintModal({
   hosts,
   defaultNodeId,
@@ -75,8 +99,73 @@ export function BlueprintModal({
   const [hy2HopPorts, setHy2HopPorts] = useState("");
   const [hy2Obfs, setHy2Obfs] = useState(false);
   const [skipTlsWithoutCert, setSkipTlsWithoutCert] = useState(false);
+  const [deploymentId, setDeploymentId] = useState<number | null>(null);
+  const idemKeyRef = useRef(createIdempotencyKey());
+  const prevFingerprintRef = useRef("");
+
+  const requestFingerprint = JSON.stringify({
+    nodeId,
+    blueprintId,
+    certId,
+    autoSni,
+    realitySni: realitySni.trim(),
+    hy2HopPorts: hy2HopPorts.trim(),
+    hy2Obfs,
+    skipTlsWithoutCert,
+  });
+  useEffect(() => {
+    if (
+      prevFingerprintRef.current &&
+      prevFingerprintRef.current !== requestFingerprint
+    ) {
+      idemKeyRef.current = createIdempotencyKey();
+    }
+    prevFingerprintRef.current = requestFingerprint;
+  }, [requestFingerprint]);
 
   const selected = (blueprints.data ?? []).find((b) => b.id === blueprintId);
+
+  const previewQ = useQuery({
+    queryKey: ["blueprint-preview", nodeId, requestFingerprint],
+    enabled: nodeId > 0 && !deploymentId,
+    queryFn: () =>
+      api<InboundPreviewResponse>(
+        `nodes/${nodeId}/blueprints/preview`,
+        "POST",
+        {
+          blueprint_id: blueprintId,
+          cert_id: certId ? Number(certId) : null,
+          auto_sni: autoSni,
+          reality_sni: autoSni ? undefined : realitySni.trim() || undefined,
+          hy2_hop_ports: hy2HopPorts.trim() || undefined,
+          hy2_obfs: hy2Obfs,
+          skip_tls_without_cert: skipTlsWithoutCert,
+        },
+      ),
+    retry: false,
+  });
+
+  const deploymentQ = useQuery({
+    queryKey: [`nodes/${nodeId}/inbound-deployments/${deploymentId}`],
+    enabled: nodeId > 0 && deploymentId !== null,
+    queryFn: () =>
+      api<InboundDeployment>(
+        `nodes/${nodeId}/inbound-deployments/${deploymentId}`,
+      ),
+    refetchInterval: (q) => {
+      const st = q.state.data?.status;
+      if (
+        st === "deployed" ||
+        st === "failed" ||
+        st === "partial_failed" ||
+        st === "cancelled" ||
+        st === "saved"
+      ) {
+        return false;
+      }
+      return 1500;
+    },
+  });
 
   const apply = useMutation({
     mutationFn: () =>
@@ -84,17 +173,29 @@ export function BlueprintModal({
         created: { name: string; port: number }[];
         reality_sni?: string;
         skipped?: string[];
-      }>(`nodes/${nodeId}/blueprints/apply`, "POST", {
-        blueprint_id: blueprintId,
-        cert_id: certId ? Number(certId) : null,
-        auto_sni: autoSni,
-        reality_sni: autoSni ? undefined : realitySni.trim() || undefined,
-        hy2_hop_ports: hy2HopPorts.trim() || undefined,
-        hy2_obfs: hy2Obfs,
-        skip_tls_without_cert: skipTlsWithoutCert,
-      }),
+        deployment_id?: number;
+        deployment_status?: string;
+      }>(
+        `nodes/${nodeId}/blueprints/apply`,
+        "POST",
+        {
+          blueprint_id: blueprintId,
+          cert_id: certId ? Number(certId) : null,
+          auto_sni: autoSni,
+          reality_sni: autoSni ? undefined : realitySni.trim() || undefined,
+          hy2_hop_ports: hy2HopPorts.trim() || undefined,
+          hy2_obfs: hy2Obfs,
+          skip_tls_without_cert: skipTlsWithoutCert,
+          preview_revision: previewQ.data?.revision || undefined,
+        },
+        { idempotencyKey: idemKeyRef.current },
+      ),
     onSuccess: (res) => {
       invalidateInbounds(nodeId);
+      if (res.deployment_id && res.deployment_id > 0) {
+        setDeploymentId(res.deployment_id);
+        return;
+      }
       if (res.skipped?.length)
         toast.warning(
           t("blueprints.partial", {
@@ -114,7 +215,166 @@ export function BlueprintModal({
     onError: (e) => toast.error(e.message),
   });
 
+  const retryMut = useMutation({
+    mutationFn: () =>
+      api<InboundDeployment>(
+        `nodes/${nodeId}/inbound-deployments/${deploymentId}/retry`,
+        "POST",
+      ),
+    onSuccess: () => {
+      void deploymentQ.refetch();
+      invalidateInbounds(nodeId);
+      toast.success(t("blueprints.retryStarted"));
+    },
+    onError: (e) => toast.error(e.message),
+  });
+
   const hasHy2 = selected?.items.some((i) => i.protocol === "hysteria2");
+  const preview = previewQ.data;
+  const deployableCount =
+    preview?.items?.filter((i) => i.action === "create").length ?? 0;
+  const allSkipped = Boolean(preview?.valid && deployableCount === 0);
+
+  if (deploymentId !== null) {
+    const dep = deploymentQ.data;
+    const canRetry =
+      Boolean(dep) &&
+      ((dep?.failed_count ?? 0) > 0 ||
+        dep?.status === "failed" ||
+        dep?.status === "partial_failed" ||
+        dep?.status === "unverified");
+    return (
+      <Dialog title={t("blueprints.deployProgressTitle")} onClose={onClose}>
+        <div className="stack" style={{ gap: 12 }}>
+          {!dep ? (
+            <div className="row" style={{ gap: 8 }}>
+              <Loader2 size={15} className="uiSpin" aria-hidden="true" />
+              <span>{t("loading")}</span>
+            </div>
+          ) : (
+            <>
+              <div className="row spread" style={{ flexWrap: "wrap", gap: 8 }}>
+                <div className="row" style={{ gap: 6 }}>
+                  {dep.status === "deployed" ? (
+                    <CheckCircle2
+                      size={16}
+                      style={{ color: "var(--success)" }}
+                      aria-hidden="true"
+                    />
+                  ) : dep.status === "failed" ||
+                    dep.status === "partial_failed" ? (
+                    <AlertTriangle
+                      size={16}
+                      style={{ color: "var(--destructive)" }}
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Loader2 size={15} className="uiSpin" aria-hidden="true" />
+                  )}
+                  <strong>
+                    {t(`inboundDeploy.status.${dep.status}`, {
+                      defaultValue: dep.status,
+                    })}
+                  </strong>
+                </div>
+                <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                  <Badge className="success">
+                    {t("blueprints.counts.deployed", {
+                      count: dep.deployed_count ?? 0,
+                    })}
+                  </Badge>
+                  <Badge className="warning">
+                    {t("blueprints.counts.waiting", {
+                      count: dep.waiting_count ?? 0,
+                    })}
+                  </Badge>
+                  <Badge>
+                    {t("blueprints.counts.skipped", {
+                      count: dep.skipped_count ?? 0,
+                    })}
+                  </Badge>
+                  {(dep.failed_count ?? 0) > 0 && (
+                    <Badge className="danger">
+                      {t("blueprints.counts.failed", {
+                        count: dep.failed_count ?? 0,
+                      })}
+                    </Badge>
+                  )}
+                </div>
+              </div>
+              {dep.last_error && (
+                <div
+                  role="alert"
+                  style={{ fontSize: 12, color: "var(--destructive)" }}
+                >
+                  {dep.last_error}
+                </div>
+              )}
+              <div className="stack" style={{ gap: 6 }}>
+                {(dep.items ?? []).map((it) => (
+                  <div
+                    key={it.id}
+                    className="panelMuted row spread"
+                    style={{ padding: "8px 10px", gap: 8, flexWrap: "wrap" }}
+                  >
+                    <div className="stack" style={{ gap: 2 }}>
+                      <div className="row" style={{ gap: 6 }}>
+                        <strong>{it.name}</strong>
+                        <small className="muted">
+                          {it.kernel_type} · {it.protocol}
+                          {it.port ? ` :${it.port}` : ""}
+                        </small>
+                      </div>
+                      {(it.error || it.reason) && (
+                        <small
+                          style={{
+                            color: it.error
+                              ? "var(--destructive)"
+                              : "var(--muted-foreground)",
+                          }}
+                        >
+                          {it.error || it.reason}
+                        </small>
+                      )}
+                    </div>
+                    <Badge
+                      className={
+                        it.status === "deployed"
+                          ? "success"
+                          : it.status === "failed"
+                            ? "danger"
+                            : it.status === "skipped"
+                              ? undefined
+                              : "warning"
+                      }
+                    >
+                      {it.status}
+                    </Badge>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+          <div className="row" style={{ justifyContent: "flex-end", gap: 8 }}>
+            {canRetry && (
+              <Button
+                type="button"
+                className="subtle"
+                disabled={retryMut.isPending}
+                onClick={() => retryMut.mutate()}
+              >
+                <RefreshCw size={14} aria-hidden="true" />
+                {t("blueprints.retryFailed")}
+              </Button>
+            )}
+            <Button type="button" className="primary" onClick={onClose}>
+              {t("close")}
+            </Button>
+          </div>
+        </div>
+      </Dialog>
+    );
+  }
 
   return (
     <Dialog title={t("blueprints.title")} onClose={onClose}>
@@ -139,7 +399,7 @@ export function BlueprintModal({
             >
               {hosts.map((h) => (
                 <option key={h.id} value={String(h.id)}>
-                  {h.name} ({h.host})
+                  {h.name} {h.host ? `(${h.host})` : ""}
                 </option>
               ))}
             </Select>
@@ -185,11 +445,14 @@ export function BlueprintModal({
             <Label>{t("certificates")}</Label>
             <Select value={certId} onChange={(e) => setCertId(e.target.value)}>
               <option value="">{t("blueprints.autoMatchCert")}</option>
-              {(certs.data ?? []).map((c) => (
-                <option key={c.id} value={String(c.id)}>
-                  {c.name} ({c.domain})
-                </option>
-              ))}
+              {(certs.data ?? []).map((c) => {
+                const usable = isCertUsable(c);
+                return (
+                  <option key={c.id} value={String(c.id)} disabled={!usable}>
+                    {c.name} ({c.domain}){!usable ? ` · ${t("expired")}` : ""}
+                  </option>
+                );
+              })}
             </Select>
             <Label className="row spread">
               <span>{t("blueprints.skipTlsWithoutCert")}</span>
@@ -250,6 +513,82 @@ export function BlueprintModal({
           </div>
         )}
 
+        {/* Per-item preflight preview */}
+        {preview && (
+          <div className="panelMuted stack" style={{ padding: 10, gap: 8 }}>
+            <div className="row spread">
+              <strong style={{ fontSize: 12 }}>
+                {t("blueprints.previewTitle")}
+              </strong>
+              <div className="row" style={{ gap: 6 }}>
+                {!preview.node_online && (
+                  <Badge className="warning">
+                    {t("blueprints.offlineQueueHint")}
+                  </Badge>
+                )}
+                {(preview.missing_kernels?.length ?? 0) > 0 && (
+                  <Badge className="info">
+                    {t("blueprints.autoInstallKernels", {
+                      kernels: preview.missing_kernels?.join(", "),
+                    })}
+                  </Badge>
+                )}
+              </div>
+            </div>
+            {(preview.errors?.length ?? 0) > 0 && (
+              <div className="stack" style={{ gap: 4 }}>
+                {preview.errors?.map((err) => (
+                  <div
+                    key={`${err.code}-${err.field ?? ""}`}
+                    role="alert"
+                    style={{ fontSize: 12, color: "var(--destructive)" }}
+                  >
+                    {err.message}
+                  </div>
+                ))}
+              </div>
+            )}
+            {allSkipped && (
+              <small style={{ color: "var(--warning)" }}>
+                {t("blueprints.allSkipped")}
+              </small>
+            )}
+            <div className="stack" style={{ gap: 6 }}>
+              {(preview.items ?? []).map((it) => (
+                <div
+                  key={it.key ?? it.name}
+                  className="row spread"
+                  style={{ gap: 8, flexWrap: "wrap", fontSize: 12 }}
+                >
+                  <div className="stack" style={{ gap: 2 }}>
+                    <div className="row" style={{ gap: 6 }}>
+                      <strong>{it.name}</strong>
+                      <span className="muted">
+                        {it.kernel_type} · {it.protocol} · {it.listen}:{it.port}
+                        {it.networks?.length
+                          ? ` (${it.networks.join("/").toUpperCase()})`
+                          : ""}
+                      </span>
+                    </div>
+                    {it.reason && <small className="muted">{it.reason}</small>}
+                  </div>
+                  <Badge
+                    className={
+                      it.action === "create"
+                        ? "success"
+                        : it.action === "conflict"
+                          ? "danger"
+                          : "warning"
+                    }
+                  >
+                    {it.action}
+                  </Badge>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         <div className="row" style={{ justifyContent: "flex-end", gap: 8 }}>
           <Button
             className="ghost"
@@ -261,7 +600,12 @@ export function BlueprintModal({
           <Button
             type="submit"
             className="primary"
-            disabled={!nodeId || apply.isPending}
+            disabled={
+              !nodeId ||
+              apply.isPending ||
+              previewQ.isPending ||
+              (preview !== undefined && (!preview.valid || allSkipped))
+            }
           >
             {t(apply.isPending ? "loading" : "blueprints.deploy")}
           </Button>

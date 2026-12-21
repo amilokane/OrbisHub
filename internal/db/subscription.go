@@ -8,7 +8,7 @@ import (
 // Subscription exports need node configuration and identity, without kernel
 // telemetry or inbound counts. ExportAll applies the remaining access policy.
 func (s *Store) SubscriptionNodes() ([]model.Node, error) {
-	rows, err := s.Reader().Query(`SELECT ` + nodeColumns + `,0 FROM nodes
+	rows, err := s.Reader().Query(`SELECT ` + nodeSelectColumns + `,0 FROM nodes
 		WHERE json_extract(config,'$.enabled')
 		  AND EXISTS(SELECT 1 FROM inbounds WHERE node_id=nodes.id AND enabled)
 		  AND NOT EXISTS(
@@ -36,7 +36,10 @@ func (s *Store) SubscriptionNodes() ([]model.Node, error) {
 }
 
 func (s *Store) SubscriptionInbounds() ([]model.Inbound, error) {
-	return s.listInbounds("WHERE enabled")
+	return s.listInbounds(`WHERE enabled AND NOT EXISTS (
+		SELECT 1 FROM inbound_publish_states ps
+		WHERE ps.inbound_id = inbounds.id AND ps.publish_status <> 'published'
+	)`)
 }
 
 func (s *Store) SubscriptionRelays() ([]model.Relay, error) {

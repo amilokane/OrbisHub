@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
+	"github.com/orbishub/orbishub/internal/db"
 	"github.com/orbishub/orbishub/internal/model"
 	p "github.com/orbishub/orbishub/internal/protocol"
 	"net/http"
@@ -18,55 +19,63 @@ import (
 )
 
 type peer struct {
-	sessionID             string
-	connectedAt           time.Time
-	helloAt               time.Time
-	lastHeartbeatAt       time.Time
-	heartbeatCount        int64
-	agentVersion          string
-	os                    string
-	arch                  string
-	candidateEnrollmentID int64 // non-zero until promoted on Hello
-	linkIP                string
-	supportsLinkTest      bool
-	legacyHops            bool
-	legacyHostService     bool
-	linkBusy              bool
-	upgradeUntil          time.Time
-	upgradeAccepted       bool
-	tcpAlgorithm          string
-	tcpSampledAt          int64
-	hopMu                 sync.Mutex // serialize edits and reconnect reconciliation
-	hopAttempt            uint64     // guarded by WSManager.mu
-	hopResult             model.SyncResult
-	hopRecheck            time.Time // slow retry on heartbeat after transient failures
-	token                 string    // immutable authenticated identity
-	epoch                 uint64    // restoreEpoch when this session was registered
-	c                     *websocket.Conn
-	write                 sync.Mutex
-	done                  chan struct{}
-	pending               map[string]chan p.Envelope
-	stopRequestID         string          // guarded by WSManager.mu
-	requestedInstalls     map[string]bool // installs this session may have started
-	metrics               p.HeartbeatPayload
-	hello                 bool
-	stopOnly              atomic.Bool                    // transitions under write to keep shutdown the final command
-	reported              map[string]p.KernelRuntimeInfo // guarded by WSManager.mu
-	persistedKernels      map[string]p.KernelRuntimeInfo // last kernel state written to SQLite, guarded by WSManager.mu
-	lastSeenAt            time.Time                      // latest heartbeat time in memory, guarded by WSManager.mu
-	lastSeenSavedAt       time.Time                      // last time last_seen_at was persisted to SQLite, guarded by WSManager.mu
-	configs               map[string]kernelSyncState     // desired state for this session, guarded by WSManager.mu
-	checkingConfigs       bool
-	nextDiscovery         time.Time
-	supportsStop          bool
-	supportsPortHopping   bool // guarded by WSManager.mu
-	supportsTrace         bool // guarded by WSManager.mu
-	supportsUpgrade       bool // guarded by WSManager.mu
-	supportsRealityProbe  bool // guarded by WSManager.mu
-	supportsUnlockProbe   bool // guarded by WSManager.mu
-	supportsIPDetect      bool // guarded by WSManager.mu
-	maxConfigBytes        int  // advertised by Hello, guarded by WSManager.mu
-	stopping              bool
+	sessionID               string
+	connectedAt             time.Time
+	helloAt                 time.Time
+	lastHeartbeatAt         time.Time
+	heartbeatCount          int64
+	agentVersion            string
+	os                      string
+	arch                    string
+	distro                  string
+	cpuCores                int
+	startupID               string
+	supportsIdentityConfirm bool
+	activeEnrollmentID      int64
+	confirmedReady          bool
+	candidateEnrollmentID   int64 // non-zero until promoted on Hello
+	linkIP                  string
+	supportsLinkTest        bool
+	legacyHops              bool
+	legacyHostService       bool
+	linkBusy                bool
+	upgradeUntil            time.Time
+	upgradeAccepted         bool
+	tcpAlgorithm            string
+	tcpSampledAt            int64
+	hopMu                   sync.Mutex // serialize edits and reconnect reconciliation
+	hopAttempt              uint64     // guarded by WSManager.mu
+	hopResult               model.SyncResult
+	hopRecheck              time.Time // slow retry on heartbeat after transient failures
+	token                   string    // immutable authenticated identity
+	epoch                   uint64    // restoreEpoch when this session was registered
+	c                       *websocket.Conn
+	write                   sync.Mutex
+	done                    chan struct{}
+	doneOnce                sync.Once
+	pending                 map[string]chan p.Envelope
+	stopRequestID           string          // guarded by WSManager.mu
+	requestedInstalls       map[string]bool // installs this session may have started
+	metrics                 p.HeartbeatPayload
+	hello                   bool
+	stopOnly                atomic.Bool                    // transitions under write to keep shutdown the final command
+	reported                map[string]p.KernelRuntimeInfo // guarded by WSManager.mu
+	persistedKernels        map[string]p.KernelRuntimeInfo // last kernel state written to SQLite, guarded by WSManager.mu
+	lastSeenAt              time.Time                      // latest heartbeat time in memory, guarded by WSManager.mu
+	lastSeenSavedAt         time.Time                      // last time last_seen_at was persisted to SQLite, guarded by WSManager.mu
+	configs                 map[string]kernelSyncState     // desired state for this session, guarded by WSManager.mu
+	pendingRuntimes         map[string]*pendingKernelRuntime
+	checkingConfigs         bool
+	nextDiscovery           time.Time
+	supportsStop            bool
+	supportsPortHopping     bool // guarded by WSManager.mu
+	supportsTrace           bool // guarded by WSManager.mu
+	supportsUpgrade         bool // guarded by WSManager.mu
+	supportsRealityProbe    bool // guarded by WSManager.mu
+	supportsUnlockProbe     bool // guarded by WSManager.mu
+	supportsIPDetect        bool // guarded by WSManager.mu
+	maxConfigBytes          int  // advertised by Hello, guarded by WSManager.mu
+	stopping                bool
 }
 
 const (
@@ -172,10 +181,16 @@ func (m *WSManager) setLatency(id int64, res model.NodeLatency) {
 	m.latency[id] = res
 }
 
+func (q *peer) closeDone() {
+	if q != nil {
+		q.doneOnce.Do(func() { close(q.done) })
+	}
+}
+
 func (m *WSManager) drop(id int64, q *peer) {
 	if q != nil && m.peers[id] == q {
 		delete(m.peers, id)
-		close(q.done)
+		q.closeDone()
 		if q.c != nil {
 			q.c.Close()
 		}
@@ -184,7 +199,7 @@ func (m *WSManager) drop(id int64, q *peer) {
 func (m *WSManager) dropRetired(q *peer) {
 	if q != nil && m.retired[q.token] == q {
 		delete(m.retired, q.token)
-		close(q.done)
+		q.closeDone()
 		if q.c != nil {
 			q.c.Close()
 		}
@@ -448,6 +463,7 @@ func (s *Server) gateway(w http.ResponseWriter, r *http.Request) {
 	q := &peer{
 		sessionID:             uuid.NewString(),
 		connectedAt:           time.Now().UTC(),
+		activeEnrollmentID:    n.ActiveEnrollmentID,
 		candidateEnrollmentID: candidateEnrollID,
 		linkIP:                s.subscriptionClientIP(r),
 		token:                 token,
@@ -482,6 +498,11 @@ func (s *Server) gateway(w http.ResponseWriter, r *http.Request) {
 		}
 		m.disconnect(n.ID, q)
 		m.dropRetired(q)
+		// Always close unpromoted candidate sessions too so ping goroutines & sockets never leak.
+		q.closeDone()
+		if q.c != nil {
+			q.c.Close()
+		}
 		m.mu.Unlock()
 		if flushLastSeen {
 			s.restoreMu.RLock()
@@ -540,12 +561,13 @@ func (s *Server) receive(id int64, q *peer, env p.Envelope) bool {
 	}
 	m := s.WS
 	var kernels map[string]p.KernelRuntimeInfo
-	var os, arch, version string
+	var os, arch, version, distro, startupID string
+	var cpuCores int
 	var metrics *p.HeartbeatPayload
 	var firstHello bool
 	var maxConfigBytes int
 	var legacyHops, legacyHostService, supportsLinkTest bool
-	var supportsStop, supportsPortHopping, supportsTrace, supportsUpgrade, supportsRealityProbe, supportsUnlockProbe, supportsIPDetect bool
+	var supportsStop, supportsPortHopping, supportsTrace, supportsUpgrade, supportsRealityProbe, supportsUnlockProbe, supportsIPDetect, supportsIdentityConfirm bool
 	switch env.Type {
 	case p.Hello:
 		var h p.HelloPayload
@@ -553,6 +575,8 @@ func (s *Server) receive(id int64, q *peer, env p.Envelope) bool {
 			return false
 		}
 		os, arch, version, kernels = h.OS, h.Arch, h.AgentVersion, h.Kernels
+		distro, cpuCores, startupID = h.Distro, h.CPUCores, h.StartupID
+		supportsIdentityConfirm = h.SupportsIdentityConfirm
 		supportsStop = h.SupportsStop
 		legacyHops = h.LegacyTuning && !h.SupportsPortHopping && h.OS == "linux"
 		legacyHostService = h.LegacyHostService
@@ -587,6 +611,7 @@ func (s *Server) receive(id int64, q *peer, env p.Envelope) bool {
 		}
 		m.mu.Lock()
 		q.candidateEnrollmentID = 0
+		q.activeEnrollmentID = candEnrollID
 		if old := m.peers[id]; old != nil && old != q {
 			m.drop(id, old)
 		}
@@ -597,6 +622,13 @@ func (s *Server) receive(id int64, q *peer, env p.Envelope) bool {
 		m.mu.Unlock()
 		return true
 	}
+	var becomeReady bool
+	var activeEnrollID int64
+	var peerSupportsConfirm bool
+	var peerStartupID string
+	var peerSessionID string
+	var peerAgentVer string
+	var readySnapshots []model.RuntimeAuthSnapshot
 	switch env.Type {
 	case p.Heartbeat:
 		q.metrics = *metrics
@@ -608,9 +640,38 @@ func (s *Server) receive(id int64, q *peer, env p.Envelope) bool {
 		q.heartbeatCount++
 		if kernels != nil {
 			q.reported = kernels
+			// Confirm any ACKed kernel config whose subsequent Heartbeat now reports
+			// the kernel actually running with the exact expected ConfigHash (R7 / Batch J).
+			for kind, rt := range kernels {
+				if !rt.Running || rt.ConfigHash == "" {
+					continue
+				}
+				pr := q.pendingRuntimes[kind]
+				if pr != nil && pr.acked && pr.expectedHash == rt.ConfigHash {
+					readySnapshots = append(readySnapshots, model.RuntimeAuthSnapshot{
+						NodeID:        id,
+						KernelType:    kind,
+						ConfirmedHash: rt.ConfigHash,
+						SessionID:     q.sessionID,
+						ConfirmedAt:   q.lastHeartbeatAt.Unix(),
+						InboundIDs:    slices.Clone(pr.inboundIDs),
+						Grants:        cloneGrantMap(pr.grants),
+					})
+					delete(q.pendingRuntimes, kind)
+				}
+			}
 		}
 		// Older Agents do not flag partial counts when Xray is running.
 		q.metrics.ConnectionsUnavailable = metrics.ConnectionsUnavailable || q.reported["xray"].Running
+		if q.hello && !retired && !q.stopOnly.Load() && !q.confirmedReady {
+			q.confirmedReady = true
+			becomeReady = true
+			activeEnrollID = q.activeEnrollmentID
+			peerSupportsConfirm = q.supportsIdentityConfirm
+			peerStartupID = q.startupID
+			peerSessionID = q.sessionID
+			peerAgentVer = q.agentVersion
+		}
 	case p.Hello:
 		firstHello = !q.hello
 		q.hello = true
@@ -618,6 +679,10 @@ func (s *Server) receive(id int64, q *peer, env p.Envelope) bool {
 		q.agentVersion = version
 		q.os = os
 		q.arch = arch
+		q.distro = distro
+		q.cpuCores = cpuCores
+		q.startupID = startupID
+		q.supportsIdentityConfirm = supportsIdentityConfirm
 		q.reported = kernels
 		q.supportsStop = supportsStop
 		q.supportsPortHopping = supportsPortHopping
@@ -630,6 +695,11 @@ func (s *Server) receive(id int64, q *peer, env p.Envelope) bool {
 		q.supportsUnlockProbe = supportsUnlockProbe
 		q.supportsIPDetect = supportsIPDetect
 		q.maxConfigBytes = maxConfigBytes
+		activeEnrollID = q.activeEnrollmentID
+		peerSupportsConfirm = q.supportsIdentityConfirm
+		peerStartupID = q.startupID
+		peerSessionID = q.sessionID
+		peerAgentVer = q.agentVersion
 		if firstHello && !retired {
 			s.hostHelloLocked(id)
 		}
@@ -736,6 +806,37 @@ func (s *Server) receive(id int64, q *peer, env p.Envelope) bool {
 			s.beginNodeStop(n, q)
 			return true
 		}
+		if peerSupportsConfirm {
+			s.sendIdentityConfirmAsync(q, p.IdentityConfirmPayload{
+				Stage:            "hello_confirmed",
+				NodeID:           id,
+				EnrollmentID:     activeEnrollID,
+				SessionID:        peerSessionID,
+				StartupID:        peerStartupID,
+				AgentVersion:     peerAgentVer,
+				TokenFingerprint: db.HashScopedToken(q.token),
+			})
+		}
+	}
+	for _, snap := range readySnapshots {
+		if err := s.store.ConfirmKernelRuntimeSnapshot(snap); err != nil {
+			continue
+		}
+	}
+	if becomeReady {
+		_ = s.store.RecordEnrollmentHeartbeatReady(id, activeEnrollID, peerSessionID, peerAgentVer)
+		if peerSupportsConfirm {
+			s.sendIdentityConfirmAsync(q, p.IdentityConfirmPayload{
+				Stage:            "agent_ready",
+				NodeID:           id,
+				EnrollmentID:     activeEnrollID,
+				SessionID:        peerSessionID,
+				StartupID:        peerStartupID,
+				AgentVersion:     peerAgentVer,
+				TokenFingerprint: db.HashScopedToken(q.token),
+			})
+		}
+		s.onAgentSessionReady(id, peerSessionID, activeEnrollID, q.epoch)
 	}
 	s.scheduleConfigCheck(id, q)
 	if firstHello {

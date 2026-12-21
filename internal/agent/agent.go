@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 	"github.com/orbishub/orbishub/internal/config"
 	p "github.com/orbishub/orbishub/internal/protocol"
@@ -15,9 +16,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -80,18 +83,46 @@ func (c *Client) Run(ctx context.Context) (runErr error) {
 	if ctx.Err() != nil {
 		return nil
 	}
-	pending := c.Config.EnrollCode != ""
-	register := pending || c.Config.NodeToken == ""
-	if id, ok := loadPersistedIdentity(c.Config.DataDir); pending && ok && id.EnrollCodeHash == hashCode(strings.TrimSpace(c.Config.EnrollCode)) && id.HubURL == c.Config.HubURL {
-		c.Config.NodeToken = id.NodeToken
-		register = false
+	startupID := uuid.NewString()
+	normHub := normalizeHubURL(c.Config.HubURL)
+	codeHash := ""
+	if strings.TrimSpace(c.Config.EnrollCode) != "" {
+		codeHash = hashCode(c.Config.EnrollCode)
+	}
+	pending := codeHash != ""
+	usingCandidate := false
+	register := pending || strings.TrimSpace(c.Config.NodeToken) == ""
+	if pending {
+		if id, ok := loadConfirmedIdentity(c.Config.DataDir, normHub); ok && id.EnrollCodeHash == codeHash {
+			// This enrollment code was already promoted on a previous run.
+			c.Config.NodeToken = id.NodeToken
+			clearCandidateIdentity(c.Config.DataDir)
+			pending = false
+			usingCandidate = false
+			register = false
+		} else if cand, ok := loadCandidateIdentity(c.Config.DataDir, normHub); ok && cand.EnrollCodeHash == codeHash {
+			// Saved candidate from an earlier attempt whose HTTP response may have been lost.
+			c.Config.NodeToken = cand.NodeToken
+			usingCandidate = true
+			register = false
+		}
+	} else if strings.TrimSpace(c.Config.NodeToken) == "" {
+		if id, ok := loadConfirmedIdentity(c.Config.DataDir, normHub); ok {
+			c.Config.NodeToken = id.NodeToken
+			register = false
+		} else if cand, ok := loadCandidateIdentity(c.Config.DataDir, normHub); ok {
+			c.Config.NodeToken = cand.NodeToken
+			usingCandidate = true
+			pending = true
+			register = false
+		}
 	}
 	start := time.Now()
 	delay := time.Second
 	uncertain := pending && !register
 	for ctx.Err() == nil {
 		if register {
-			token, err := c.ResolveEnrollment(ctx, nil)
+			token, cand, err := c.resolveEnrollmentDetail(ctx, nil)
 			if ctx.Err() != nil {
 				return nil
 			}
@@ -99,17 +130,23 @@ func (c *Client) Run(ctx context.Context) (runErr error) {
 				return err
 			}
 			uncertain = err != nil
+			usingCandidate = cand
+			pending = cand
 			c.Config.NodeToken = token
 			register = false
 		}
 		conn, resp, e := websocket.DefaultDialer.DialContext(ctx, u.String(), http.Header{"Authorization": []string{"Bearer " + c.Config.NodeToken}})
 		if e == nil {
-			pending = false
 			log.Printf("agent connected to %s", u.Redacted())
 			connected := time.Now()
 			c.accessReceipts = resp != nil && resp.Header.Get(p.AccessLogReceiptHeader) == "1"
-			c.session(ctx, conn, start, outbox)
-			if time.Since(connected) > time.Minute {
+			confirmed, sawConfirm := c.sessionWithIdentity(ctx, conn, start, startupID, codeHash, usingCandidate, outbox)
+			if confirmed {
+				usingCandidate = false
+				pending = false
+				uncertain = false
+				delay = time.Second
+			} else if sawConfirm || time.Since(connected) > time.Minute {
 				delay = time.Second
 			}
 		} else {
@@ -118,8 +155,11 @@ func (c *Client) Run(ctx context.Context) (runErr error) {
 				status = resp.StatusCode
 				resp.Body.Close()
 			}
-			if pending && (status == http.StatusUnauthorized || status == http.StatusForbidden) {
+			if (pending || usingCandidate) && (status == http.StatusUnauthorized || status == http.StatusForbidden) {
 				if !uncertain {
+					// Candidate was rejected by Hub before promotion; remove only candidate
+					// and preserve any previously confirmed agent-identity.json.
+					clearCandidateIdentity(c.Config.DataDir)
 					return errors.New("enrollment candidate expired, revoked or already used")
 				}
 				register = true
@@ -142,9 +182,24 @@ func (c *Client) Run(ctx context.Context) (runErr error) {
 	return nil
 }
 func (c *Client) session(parent context.Context, conn *websocket.Conn, start time.Time, outbox *trafficOutbox) {
+	_, _ = c.sessionWithIdentity(parent, conn, start, "", "", false, outbox)
+}
+
+func (c *Client) sessionWithIdentity(parent context.Context, conn *websocket.Conn, start time.Time, startupID, codeHash string, usingCandidate bool, outbox *trafficOutbox) (identityConfirmed bool, sawHubMessage bool) {
 	ctx, cancel := context.WithCancel(parent)
 	var wg sync.WaitGroup
-	defer func() { cancel(); conn.Close(); wg.Wait() }()
+	var confirmedAtomic atomic.Bool
+	var sawMsgAtomic atomic.Bool
+	if !usingCandidate {
+		confirmedAtomic.Store(true)
+	}
+	defer func() {
+		cancel()
+		conn.Close()
+		wg.Wait()
+		identityConfirmed = confirmedAtomic.Load()
+		sawHubMessage = sawMsgAtomic.Load()
+	}()
 	const wsReadTimeout = 45 * time.Second
 	conn.SetReadLimit(p.MaxConfigMessageBytes)
 	_ = conn.SetReadDeadline(time.Now().Add(wsReadTimeout))
@@ -173,6 +228,8 @@ func (c *Client) session(parent context.Context, conn *websocket.Conn, start tim
 		SupportsStop: c.Supervisor != nil, SupportsPortHopping: linuxNode,
 		SupportsLinkTest: linuxNode, LegacyHostService: linuxNode && legacyHostService(), SupportsUpgrade: canUpgrade,
 		SupportsRealityProbe: true, SupportsUnlockProbe: true, SupportsIPDetect: true,
+		SupportsIdentityConfirm: true, StartupID: startupID,
+		Distro: detectLinuxDistro(), CPUCores: runtime.NumCPU(),
 		SupportsAccessLog: c.Supervisor != nil, AgentVersion: version.Version,
 		OS: runtime.GOOS, Arch: runtime.GOARCH, Hostname: host, Kernels: status(),
 	})
@@ -190,11 +247,13 @@ func (c *Client) session(parent context.Context, conn *websocket.Conn, start tim
 	committed := make(chan string, 1)
 	accessReplies := make(chan p.Envelope, 1)
 	probes := make(chan p.Envelope, 1)
+	heartbeatNow := make(chan struct{}, 1)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		defer cancel()
-		awaitingHello := managed
+		awaitingLegacyHello := managed
+		var readyWritten bool
 		for {
 			_ = conn.SetReadDeadline(time.Now().Add(wsReadTimeout))
 			var m p.Envelope
@@ -204,9 +263,53 @@ func (c *Client) session(parent context.Context, conn *websocket.Conn, start tim
 				}
 				return
 			}
-			if awaitingHello {
-				if os.WriteFile("/run/orbishub-agent/connected", []byte(strings.TrimPrefix(version.Version, "v")), 0600) == nil {
-					awaitingHello = false
+			sawMsgAtomic.Store(true)
+			if m.Type == p.IdentityConfirm {
+				var ic p.IdentityConfirmPayload
+				if json.Unmarshal(m.Payload, &ic) == nil {
+					// Discard stale confirmations from a previous startup or session.
+					if ic.StartupID != "" && startupID != "" && ic.StartupID != startupID {
+						continue
+					}
+					if ic.TokenFingerprint != "" && ic.TokenFingerprint != hashCode(c.Config.NodeToken) {
+						continue
+					}
+					if ic.Stage == "hello_confirmed" || ic.Stage == "agent_ready" {
+						if usingCandidate || !confirmedAtomic.Load() {
+							if err := promoteCandidateIdentity(c.Config.DataDir, c.Config.HubURL, c.Config.NodeToken, codeHash, ic.NodeID, ic.EnrollmentID); err != nil {
+								log.Printf("agent failed to promote confirmed identity: %v", err)
+							} else {
+								confirmedAtomic.Store(true)
+							}
+						}
+					}
+					if ic.Stage == "hello_confirmed" {
+						select {
+						case heartbeatNow <- struct{}{}:
+						default:
+						}
+					}
+					if ic.Stage == "agent_ready" && !readyWritten {
+						if writeAgentReadyMarkers(c.Config.DataDir, managed, startupID, ic) {
+							readyWritten = true
+							awaitingLegacyHello = false
+						}
+					}
+				}
+				continue
+			}
+			// Legacy Hub compatibility: an older Hub without IdentityConfirm confirms
+			// the session by sending normal control frames after Hello.
+			if awaitingLegacyHello && !readyWritten {
+				if writeLegacyConnectedMarker() {
+					awaitingLegacyHello = false
+				}
+			}
+			if usingCandidate && !confirmedAtomic.Load() {
+				// Fallback promotion only when talking to a legacy Hub that sent a
+				// post-Hello control message without supporting IdentityConfirm.
+				if err := promoteCandidateIdentity(c.Config.DataDir, c.Config.HubURL, c.Config.NodeToken, codeHash, 0, 0); err == nil {
+					confirmedAtomic.Store(true)
 				}
 			}
 			switch m.Type {
@@ -396,6 +499,14 @@ func (c *Client) session(parent context.Context, conn *websocket.Conn, start tim
 				}
 				env.RequestID = m.RequestID
 				sendErr := send(env)
+				if m.Type == p.PushKernelConfig && e == nil && sendErr == nil {
+					// Immediately follow a successful ConfigAck with a live Heartbeat so
+					// Hub can confirm the running kernel hash without waiting HeartbeatInterval.
+					select {
+					case heartbeatNow <- struct{}{}:
+					default:
+					}
+				}
 				if m.Type == p.UpgradeAgent && e == nil && !managed {
 					updater.RequestRestart()
 					if c.OnRestart != nil {
@@ -433,10 +544,28 @@ func (c *Client) session(parent context.Context, conn *websocket.Conn, start tim
 	if sendNext() != nil {
 		return
 	}
+	sendHeartbeat := func() error {
+		h := s.sample(c.Config.DataDir)
+		h.UptimeSec = int64(time.Since(start).Seconds())
+		h.Kernels = status()
+		if c.Supervisor != nil {
+			m := c.Supervisor.trafficMetrics()
+			h.AccessLogs = m.AccessLogs
+			c.accessDelivery.report(h.AccessLogs)
+			h.ConnectionsUnavailable = h.Kernels["xray"].Running
+			h.UpRate, h.DownRate, h.ActiveConnections = m.UpRate, m.DownRate, m.ActiveConnections
+		}
+		env, _ := p.NewEnvelope(p.Heartbeat, "", h)
+		return send(env)
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-heartbeatNow:
+			if sendHeartbeat() != nil {
+				return
+			}
 		case reply := <-accessReplies:
 			c.accessDelivery.accept(reply)
 		case id := <-committed:
@@ -462,18 +591,7 @@ func (c *Client) session(parent context.Context, conn *websocket.Conn, start tim
 				}
 			}
 		case <-tick.C:
-			h := s.sample(c.Config.DataDir)
-			h.UptimeSec = int64(time.Since(start).Seconds())
-			h.Kernels = status()
-			if c.Supervisor != nil {
-				m := c.Supervisor.trafficMetrics()
-				h.AccessLogs = m.AccessLogs
-				c.accessDelivery.report(h.AccessLogs)
-				h.ConnectionsUnavailable = h.Kernels["xray"].Running
-				h.UpRate, h.DownRate, h.ActiveConnections = m.UpRate, m.DownRate, m.ActiveConnections
-			}
-			env, _ := p.NewEnvelope(p.Heartbeat, "", h)
-			if send(env) != nil {
+			if sendHeartbeat() != nil {
 				return
 			}
 		}
@@ -482,7 +600,89 @@ func (c *Client) session(parent context.Context, conn *websocket.Conn, start tim
 
 func managedUpgrade() bool {
 	exe, err := os.Executable()
-	return err == nil && exe == "/usr/local/libexec/orbishub-agent-managed"
+	if err != nil {
+		return false
+	}
+	exe = strings.TrimSuffix(exe, " (deleted)")
+	if exe == "/usr/local/libexec/orbishub-agent-managed" {
+		return true
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		resolved = strings.TrimSuffix(resolved, " (deleted)")
+		return resolved == "/usr/local/libexec/orbishub-agent-managed"
+	}
+	return false
+}
+
+func detectLinuxDistro() string {
+	if runtime.GOOS != "linux" {
+		return ""
+	}
+	b, err := os.ReadFile("/etc/os-release")
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(line, "PRETTY_NAME=") {
+			v := strings.TrimSpace(strings.TrimPrefix(line, "PRETTY_NAME="))
+			return strings.Trim(v, `"'`)
+		}
+	}
+	return ""
+}
+
+func writeLegacyConnectedMarker() bool {
+	ver := strings.TrimPrefix(version.Version, "v")
+	return writeFileAtomic("/run/orbishub-agent/connected", []byte(ver), 0600) == nil
+}
+
+func writeAgentReadyMarkers(dataDir string, managed bool, startupID string, ic p.IdentityConfirmPayload) bool {
+	ver := strings.TrimPrefix(version.Version, "v")
+	meta, _ := json.Marshal(map[string]any{
+		"version":       ver,
+		"startup_id":    startupID,
+		"session_id":    ic.SessionID,
+		"node_id":       ic.NodeID,
+		"enrollment_id": ic.EnrollmentID,
+		"ready_at":      time.Now().Unix(),
+	})
+	ok := false
+	if dataDir != "" {
+		if writeFileAtomic(filepath.Join(dataDir, "agent-ready.json"), meta, 0600) == nil {
+			ok = true
+		}
+	}
+	if managed {
+		if writeFileAtomic("/run/orbishub-agent/connected", []byte(ver), 0600) == nil {
+			ok = true
+		}
+		_ = writeFileAtomic("/run/orbishub-agent/ready.json", meta, 0600)
+	} else if st, err := os.Stat("/run/orbishub-agent"); err == nil && st.IsDir() {
+		if writeFileAtomic("/run/orbishub-agent/connected", []byte(ver), 0600) == nil {
+			ok = true
+		}
+		_ = writeFileAtomic("/run/orbishub-agent/ready.json", meta, 0600)
+	}
+	return ok
+}
+
+func writeFileAtomic(dest string, data []byte, mode os.FileMode) error {
+	dir := filepath.Dir(dest)
+	tmp, err := os.CreateTemp(dir, ".tmp-ready-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	_ = tmp.Chmod(mode)
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(name, dest)
 }
 
 func (c *Client) handleUpgradeAgent(ctx context.Context, m p.Envelope) (p.Envelope, error) {

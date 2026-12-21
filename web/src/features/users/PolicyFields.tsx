@@ -22,6 +22,7 @@ import {
   Switch,
 } from "../../components/ui";
 import type { Inbound } from "../kernels/types";
+
 const protocols = [
   "vless",
   "vmess",
@@ -31,16 +32,31 @@ const protocols = [
   "tuic",
   "anytls",
 ] as const;
+
+const ipPresets = [0, 2, 3, 5] as const;
+
+const structuredFormats: StructuredSubFormat[] = [
+  "mihomo",
+  "singbox",
+  "egern",
+  "surge",
+  "loon",
+];
+
 function Choices<T extends string | number>({
   title,
+  hint,
   options,
   values,
   set,
+  compact = false,
 }: {
   title: string;
+  hint?: string;
   options: [T, string][];
   values: T[];
   set: (values: T[]) => void;
+  compact?: boolean;
 }) {
   const { t } = useTranslation();
   const [search, setSearch] = useState("");
@@ -50,6 +66,61 @@ function Choices<T extends string | number>({
       (!selectedOnly || values.includes(id)) &&
       label.toLowerCase().includes(search.trim().toLowerCase()),
   );
+  if (compact) {
+    return (
+      <div className="omField">
+        <div className="omFieldLabel">
+          <span>{title}</span>
+          {hint && <span className="omFieldMeta">{hint}</span>}
+        </div>
+        {(options.length > 8 || search || selectedOnly) && (
+          <div className="routeSearch">
+            <Input
+              type="search"
+              value={search}
+              aria-label={title}
+              placeholder={t("usersUI.form.findLine")}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+            <Button
+              type="button"
+              className="sm"
+              aria-pressed={selectedOnly}
+              onClick={() => setSelectedOnly(!selectedOnly)}
+            >
+              {t("usersUI.form.chosen", { n: values.length })}
+            </Button>
+          </div>
+        )}
+        <div className="omChipRow">
+          {shown.map(([value, label]) => {
+            const selected = values.includes(value);
+            return (
+              <button
+                key={value}
+                type="button"
+                className="omChip"
+                aria-pressed={selected}
+                onClick={() =>
+                  set(
+                    selected
+                      ? values.filter((v) => v !== value)
+                      : [...values, value],
+                  )
+                }
+              >
+                {selected && <Check size={12} aria-hidden="true" />}
+                {label}
+              </button>
+            );
+          })}
+          {!shown.length && (
+            <span className="omFieldMeta">{t("usersUI.form.noOptions")}</span>
+          )}
+        </div>
+      </div>
+    );
+  }
   return (
     <fieldset className="userFormChoices">
       <legend>{title}</legend>
@@ -127,14 +198,16 @@ export function policyDraft(policy?: AccessPolicy) {
   };
 }
 
-type PolicyDraft = ReturnType<typeof policyDraft>;
+export type PolicyDraft = ReturnType<typeof policyDraft>;
 
 export function AirportExclusions({
   policy,
   set,
+  compact = false,
 }: {
   policy: PolicyDraft;
   set: (policy: PolicyDraft) => void;
+  compact?: boolean;
 }) {
   const { t } = useTranslation();
   const sources = useResource<ExternalSubscription[]>("external-subscriptions");
@@ -142,6 +215,7 @@ export function AirportExclusions({
   if (!sources.data?.length) return null;
   return (
     <Choices
+      compact={compact}
       title={t("usersUI.form.denyAirport")}
       values={policy.deny_external_subs}
       options={sources.data.map((source) => [source.id, source.name])}
@@ -231,6 +305,41 @@ function externalNodeMatches(
   return false;
 }
 
+export function useMatchedRoutePreview(policy: PolicyDraft, ownerId?: number) {
+  const nodes = useResource<Node[]>("nodes");
+  const inbounds = useResource<Inbound[]>("inbounds");
+  const external = useResource<ExternalNode[]>("external-nodes");
+
+  return useMemo(() => {
+    if (!nodes.data || !inbounds.data) return null;
+    const now = Date.now();
+    const byNode = new Map(nodes.data.map((n) => [n.id, n]));
+    let managed = 0;
+    for (const inb of inbounds.data) {
+      const n = byNode.get(inb.node_id);
+      if (
+        n &&
+        n.access_mode !== "managed_relay_only" &&
+        managedInboundMatches(policy, n, inb, now)
+      ) {
+        managed++;
+      }
+    }
+    let ext = 0;
+    for (const e of external.data ?? []) {
+      if (externalNodeMatches(policy, e, ownerId)) ext++;
+    }
+    return { managed, ext, total: managed + ext };
+  }, [nodes.data, inbounds.data, external.data, policy, ownerId]);
+}
+
+function ipGuardActionValue(policy: PolicyDraft): string {
+  if (policy.ip_burst_action !== "temp_suspend") return "alert_only";
+  const mins = policy.ip_burst_minutes || 15;
+  if (mins === 30 || mins === 60 || mins === 180) return `suspend_${mins}`;
+  return "suspend_15";
+}
+
 export function PolicyFields({
   policy,
   set,
@@ -238,11 +347,13 @@ export function PolicyFields({
   account = false,
   groupOnly = false,
   section = "all",
+  layout = "default",
 }: {
   account?: boolean;
   groupOnly?: boolean;
   ownerId?: number;
   section?: "all" | "routes" | "subscription";
+  layout?: "default" | "tabbed";
   policy: PolicyDraft;
   set: (policy: PolicyDraft) => void;
 }) {
@@ -264,6 +375,10 @@ export function PolicyFields({
   ).length;
   const [exclusionsOpen, setExclusionsOpen] = useState(exclusionCount > 0);
   const [templatesOpen, setTemplatesOpen] = useState(templateOverrideCount > 0);
+  const [routeSubTab, setRouteSubTab] = useState<"allow" | "deny" | "ext">(
+    "allow",
+  );
+
   const tags = [
     ...new Set([
       ...(nodes.data ?? []).flatMap((n) => n.tags ?? []),
@@ -296,27 +411,7 @@ export function PolicyFields({
     return [...map];
   }, [externalSubs.data, policy.external_sub_ids]);
 
-  const preview = useMemo(() => {
-    if (!nodes.data || !inbounds.data) return null;
-    const now = Date.now();
-    const byNode = new Map(nodes.data.map((n) => [n.id, n]));
-    let managed = 0;
-    for (const inb of inbounds.data) {
-      const n = byNode.get(inb.node_id);
-      if (
-        n &&
-        n.access_mode !== "managed_relay_only" &&
-        managedInboundMatches(policy, n, inb, now)
-      ) {
-        managed++;
-      }
-    }
-    let ext = 0;
-    for (const e of external.data ?? []) {
-      if (externalNodeMatches(policy, e, ownerId)) ext++;
-    }
-    return { managed, ext, total: managed + ext };
-  }, [nodes.data, inbounds.data, external.data, policy, ownerId]);
+  const preview = useMatchedRoutePreview(policy, ownerId);
 
   const externalEnabled =
     policy.external_mode !== "none" || !!policy.shared_external_ids.length;
@@ -368,6 +463,474 @@ export function PolicyFields({
         .join(" · "),
     ]);
   }
+
+  // Zero-accordion tabbed layout for UserForm modal
+  if (layout === "tabbed") {
+    return (
+      <>
+        {section !== "subscription" && (
+          <>
+            <section className="omSection userModalTightSection">
+              <div className="userSummaryStrip">
+                <div className="userSummaryLeft">
+                  <span
+                    className={`userSummaryDot ${
+                      preview && preview.total === 0 ? "isWarn" : "isOk"
+                    }`}
+                  />
+                  <span>
+                    {!preview
+                      ? t("loading")
+                      : preview.total === 0
+                        ? t("usersUI.form.previewEmpty")
+                        : preview.ext > 0
+                          ? t("usersUI.form.previewWithExternal", {
+                              total: preview.total,
+                              managed: preview.managed,
+                              external: preview.ext,
+                            })
+                          : t("usersUI.form.previewManagedOnly", {
+                              managed: preview.managed,
+                            })}
+                  </span>
+                </div>
+                <div className="userSummaryModeBtns">
+                  {(["all", "filtered"] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      className="omChip userMiniChip"
+                      aria-pressed={policy.mode === mode}
+                      onClick={() => set({ ...policy, mode })}
+                    >
+                      {t(
+                        mode === "all"
+                          ? "usersUI.form.allRoutesShort"
+                          : "usersUI.form.filteredShort",
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="omSeg">
+                <button
+                  type="button"
+                  aria-pressed={routeSubTab === "allow"}
+                  onClick={() => setRouteSubTab("allow")}
+                >
+                  {t("usersUI.form.subAllow")}
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={routeSubTab === "deny"}
+                  onClick={() => setRouteSubTab("deny")}
+                >
+                  {t("usersUI.form.subDeny", { count: exclusionCount })}
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={routeSubTab === "ext"}
+                  onClick={() => setRouteSubTab("ext")}
+                >
+                  {t("usersUI.form.subExternal")}
+                </button>
+              </div>
+            </section>
+
+            {routeSubTab === "allow" && (
+              <section className="omSection userModalTightSection">
+                {policy.mode === "all" ? (
+                  <div className="userAllRoutesCard">
+                    <strong>
+                      {t("usersUI.form.allRoutesActiveTitle", {
+                        count: preview?.managed ?? 0,
+                      })}
+                    </strong>
+                    <p>{t("usersUI.form.allRoutesActiveDesc")}</p>
+                    <button
+                      type="button"
+                      className="omChip"
+                      aria-pressed="true"
+                      onClick={() => set({ ...policy, mode: "filtered" })}
+                    >
+                      {t("usersUI.form.switchToFiltered")}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="userSubStack">
+                    {nodes.error && (
+                      <ErrorState error={nodes.error} retry={nodes.refetch} />
+                    )}
+                    {inbounds.error && (
+                      <ErrorState
+                        error={inbounds.error}
+                        retry={inbounds.refetch}
+                      />
+                    )}
+                    {(nodes.isPending || inbounds.isPending) && <Skeleton />}
+                    <Choices
+                      compact
+                      title={t("hosts")}
+                      values={policy.node_ids}
+                      options={[...hostNames]}
+                      set={(node_ids) =>
+                        set({
+                          ...policy,
+                          node_ids,
+                          require_node_id: undefined,
+                        })
+                      }
+                    />
+                    <Choices
+                      compact
+                      title={t("nodeTags")}
+                      values={policy.tags}
+                      options={tags.map((s) => [s, s])}
+                      set={(nextTags) => set({ ...policy, tags: nextTags })}
+                    />
+                    <Choices
+                      compact
+                      title={t("protocol")}
+                      values={policy.protocols}
+                      options={protocols.map((s) => [s, t(s)])}
+                      set={(nextProtos) =>
+                        set({ ...policy, protocols: nextProtos })
+                      }
+                    />
+                    <Choices
+                      compact
+                      title={t("policyInbounds")}
+                      values={policy.inbound_ids}
+                      options={[...inboundNames]}
+                      set={(inbound_ids) =>
+                        set({
+                          ...policy,
+                          inbound_ids,
+                          require_inbound_id: undefined,
+                        })
+                      }
+                    />
+                    {policy.require_node_id && (
+                      <Button
+                        type="button"
+                        className="sm"
+                        onClick={() =>
+                          set({ ...policy, require_node_id: undefined })
+                        }
+                      >
+                        {t("usersUI.form.clearNodeRestriction")}
+                      </Button>
+                    )}
+                    {policy.require_inbound_id && (
+                      <Button
+                        type="button"
+                        className="sm"
+                        onClick={() =>
+                          set({ ...policy, require_inbound_id: undefined })
+                        }
+                      >
+                        {t("usersUI.form.clearInboundRestriction")}
+                      </Button>
+                    )}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {routeSubTab === "deny" && (
+              <section className="omSection userModalTightSection">
+                <div className="userSubStack">
+                  <Choices
+                    compact
+                    title={t("usersUI.form.denyHostsTitle")}
+                    hint={t("usersUI.form.denyPriorityHint")}
+                    values={policy.deny_nodes}
+                    options={[...hostNames]}
+                    set={(deny_nodes) => set({ ...policy, deny_nodes })}
+                  />
+                  <Choices
+                    compact
+                    title={t("usersUI.form.denyInboundsTitle")}
+                    values={policy.deny_inbounds}
+                    options={[...inboundNames]}
+                    set={(deny_inbounds) => set({ ...policy, deny_inbounds })}
+                  />
+                  {account && (
+                    <AirportExclusions compact policy={policy} set={set} />
+                  )}
+                </div>
+              </section>
+            )}
+
+            {routeSubTab === "ext" && (
+              <section className="omSection userModalTightSection">
+                <div className="userSubStack">
+                  <div className="omSwitchRow userExtSwitchBox">
+                    <div>
+                      <strong>
+                        {t("usersUI.form.externalPrivilegeTitle")}
+                      </strong>
+                      <small>{t("usersUI.form.externalPrivilegeHint")}</small>
+                    </div>
+                    <Switch
+                      role="switch"
+                      aria-label={t("usersUI.form.externalPrivilegeTitle")}
+                      checked={externalEnabled}
+                      onChange={(e) =>
+                        set({
+                          ...policy,
+                          external_mode: e.target.checked ? "nodes" : "none",
+                          shared_external_ids: [],
+                          external_node_ids: [],
+                          external_sub_ids: [],
+                        })
+                      }
+                    />
+                  </div>
+                  {externalEnabled && (
+                    <>
+                      <Choices
+                        compact
+                        title={t("usersUI.form.sharedDirect")}
+                        options={lineOptions(true)}
+                        values={policy.shared_external_ids}
+                        set={(shared_external_ids) =>
+                          set({ ...policy, shared_external_ids })
+                        }
+                      />
+                      {hasLegacy && (
+                        <div className="omSeg">
+                          {(["nodes", "subscriptions", "all"] as const).map(
+                            (mode) => (
+                              <button
+                                key={mode}
+                                type="button"
+                                aria-pressed={policy.external_mode === mode}
+                                onClick={() =>
+                                  set({
+                                    ...policy,
+                                    external_mode: mode,
+                                    external_node_ids:
+                                      mode === "all"
+                                        ? []
+                                        : policy.external_node_ids,
+                                    external_sub_ids:
+                                      mode === "subscriptions"
+                                        ? policy.external_sub_ids
+                                        : [],
+                                  })
+                                }
+                              >
+                                {t(
+                                  mode === "nodes"
+                                    ? "usersUI.form.externalNodes"
+                                    : mode === "all"
+                                      ? "usersUI.form.externalAll"
+                                      : "usersUI.form.externalSubscriptions",
+                                )}
+                              </button>
+                            ),
+                          )}
+                        </div>
+                      )}
+                      {hasLegacy && policy.external_mode !== "all" && (
+                        <Choices
+                          compact
+                          title={t("usersUI.form.legacyNodes")}
+                          options={lineOptions(false)}
+                          values={policy.external_node_ids}
+                          set={(external_node_ids) =>
+                            set({ ...policy, external_node_ids })
+                          }
+                        />
+                      )}
+                      {policy.external_mode === "subscriptions" && (
+                        <Choices
+                          compact
+                          title={t("externalNodes.subsTitle")}
+                          values={policy.external_sub_ids}
+                          options={subOptions}
+                          set={(external_sub_ids) =>
+                            set({ ...policy, external_sub_ids })
+                          }
+                        />
+                      )}
+                    </>
+                  )}
+                  <Choices
+                    compact
+                    title={t("usersUI.form.airportRelay")}
+                    hint={t(
+                      dedicated.length
+                        ? "usersUI.form.relayHint"
+                        : "usersUI.form.noRelay",
+                    )}
+                    options={dedicated}
+                    values={policy.shared_relay_ids}
+                    set={(shared_relay_ids) =>
+                      set({ ...policy, shared_relay_ids })
+                    }
+                  />
+                </div>
+              </section>
+            )}
+          </>
+        )}
+
+        {section !== "routes" && (
+          <>
+            <section className="omSection userModalTightSection">
+              <div className="omSectionHead">
+                <h3>{t("usersUI.ipGuard.title")}</h3>
+                <span className="omSectionDesc">
+                  {(policy.max_online_ips ?? 0) > 0
+                    ? t("usersUI.ipGuard.limitBadge", {
+                        count: policy.max_online_ips,
+                      })
+                    : t("usersUI.form.ipUnlimitedShort")}
+                </span>
+              </div>
+
+              <div className="omGrid2">
+                <div className="omField">
+                  <div className="omFieldLabel">
+                    <span>{t("usersUI.ipGuard.maxOnlineIps")}</span>
+                    <span className="omFieldMeta">0 = {t("unlimited")}</span>
+                  </div>
+                  <Input
+                    type="number"
+                    min={0}
+                    max={1000}
+                    value={policy.max_online_ips ?? 0}
+                    onChange={(e) =>
+                      set({
+                        ...policy,
+                        max_online_ips: Math.max(
+                          0,
+                          Number(e.target.value) || 0,
+                        ),
+                      })
+                    }
+                  />
+                  <div className="userChipRow4">
+                    {ipPresets.map((n) => (
+                      <button
+                        key={n}
+                        type="button"
+                        className="omChip"
+                        aria-pressed={(policy.max_online_ips ?? 0) === n}
+                        onClick={() => set({ ...policy, max_online_ips: n })}
+                      >
+                        {n === 0 ? t("unlimited") : `${n} IP`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="omField">
+                  <div className="omFieldLabel">
+                    <span>{t("usersUI.ipGuard.action")}</span>
+                    <span className="omFieldMeta">
+                      {t("usersUI.form.ipBurstTriggerHint")}
+                    </span>
+                  </div>
+                  <Select
+                    disabled={(policy.max_online_ips ?? 0) <= 0}
+                    value={ipGuardActionValue(policy)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val === "alert_only") {
+                        set({ ...policy, ip_burst_action: "alert_only" });
+                      } else {
+                        const mins = Number(val.replace("suspend_", "")) || 15;
+                        set({
+                          ...policy,
+                          ip_burst_action: "temp_suspend",
+                          ip_burst_minutes: mins,
+                        });
+                      }
+                    }}
+                  >
+                    <option value="alert_only">
+                      {t("usersUI.ipGuard.alertOnly")}
+                    </option>
+                    <option value="suspend_15">
+                      {t("usersUI.ipGuard.tempSuspend")} · 15 min
+                    </option>
+                    <option value="suspend_30">
+                      {t("usersUI.ipGuard.tempSuspend")} · 30 min
+                    </option>
+                    <option value="suspend_60">
+                      {t("usersUI.ipGuard.tempSuspend")} · 60 min
+                    </option>
+                    <option value="suspend_180">
+                      {t("usersUI.ipGuard.tempSuspend")} · 3 h
+                    </option>
+                  </Select>
+                </div>
+              </div>
+            </section>
+
+            {!groupOnly && (
+              <section className="omSection userModalTightSection">
+                <div className="omSectionHead">
+                  <h3>{t("usersUI.form.templateOverrides")}</h3>
+                  <span className="omSectionDesc">
+                    {templateOverrideCount > 0
+                      ? t("usersUI.form.templateOverrideCount", {
+                          count: templateOverrideCount,
+                        })
+                      : t("usersUI.form.templateDefault")}
+                  </span>
+                </div>
+
+                <div className="omGrid2">
+                  {structuredFormats.map((fmt) => {
+                    const choices = (templates.data ?? []).filter(
+                      (tpl) => tpl.format === fmt,
+                    );
+                    const current = policy.template_ids?.[fmt] ?? 0;
+                    return (
+                      <div key={fmt} className="omField">
+                        <div className="omFieldLabel">
+                          <span>{t(fmt)}</span>
+                        </div>
+                        <Select
+                          value={current ? String(current) : ""}
+                          onChange={(e) => {
+                            const next = { ...(policy.template_ids ?? {}) };
+                            const val = Number(e.target.value);
+                            if (val > 0) next[fmt] = val;
+                            else delete next[fmt];
+                            set({ ...policy, template_ids: next });
+                          }}
+                        >
+                          <option value="">
+                            {t("usersUI.form.templateDefault")}
+                          </option>
+                          {choices.map((tpl) => (
+                            <option key={tpl.id} value={String(tpl.id)}>
+                              {tpl.name}
+                              {tpl.is_default
+                                ? ` (${t("defaultTemplate")})`
+                                : ""}
+                            </option>
+                          ))}
+                        </Select>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+          </>
+        )}
+      </>
+    );
+  }
+
+  // Default layout preserved for GroupMembersModal / PolicyGroupsTab / UserBatchBar
   return (
     <>
       {section !== "subscription" && (
@@ -467,13 +1030,13 @@ export function PolicyFields({
                 title={t("nodeTags")}
                 values={policy.tags}
                 options={tags.map((s) => [s, s])}
-                set={(tags) => set({ ...policy, tags })}
+                set={(nextTags) => set({ ...policy, tags: nextTags })}
               />
               <Choices
                 title={t("protocol")}
                 values={policy.protocols}
                 options={protocols.map((s) => [s, t(s)])}
-                set={(protocols) => set({ ...policy, protocols })}
+                set={(nextProtos) => set({ ...policy, protocols: nextProtos })}
               />
             </>
           )}
@@ -729,15 +1292,7 @@ export function PolicyFields({
                 <Badge>{templateOverrideCount}</Badge>
               </summary>
               <div className="formGrid">
-                {(
-                  [
-                    "mihomo",
-                    "singbox",
-                    "egern",
-                    "surge",
-                    "loon",
-                  ] as StructuredSubFormat[]
-                ).map((fmt) => {
+                {structuredFormats.map((fmt) => {
                   const choices = (templates.data ?? []).filter(
                     (tpl) => tpl.format === fmt,
                   );

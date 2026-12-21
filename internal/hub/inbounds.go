@@ -9,6 +9,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/orbishub/orbishub/internal/crypto"
+	"github.com/orbishub/orbishub/internal/db"
 	"github.com/orbishub/orbishub/internal/kernel"
 	"github.com/orbishub/orbishub/internal/kernel/spec"
 	"github.com/orbishub/orbishub/internal/model"
@@ -53,6 +54,9 @@ func (s *Server) kernelRoutes(a chi.Router) {
 	a.Get("/api/inbounds/{id}/uri", s.inboundURI)
 	a.Get("/api/nodes/{id}/inbounds", s.inbounds)
 	a.Post("/api/nodes/{id}/inbounds", s.inbounds)
+	a.Post("/api/nodes/{id}/inbounds/preview", s.previewSingleInbound)
+	a.Get("/api/nodes/{id}/inbound-deployments/{deployment_id}", s.getInboundDeployment)
+	a.Post("/api/nodes/{id}/inbound-deployments/{deployment_id}/retry", s.retryInboundDeployment)
 	a.Put("/api/inbounds/{id}", s.inbounds)
 	a.Patch("/api/inbounds/{id}", s.inbounds)
 	a.Delete("/api/inbounds/{id}", s.inbounds)
@@ -81,11 +85,35 @@ func (s *Server) inboundURI(w http.ResponseWriter, r *http.Request) {
 		result(w, nil, err)
 		return
 	}
-	// An administrator can prepare a URI before enabling the inbound.
+	// Batch J / R7 publish gate: never expose sharing URI for pending, syncing,
+	// failed, isolated, or unverified inbounds.
+	if st, serr := s.store.GetInboundPublishState(id); serr == nil && st != nil {
+		if st.PublishStatus != model.PublishStatusPublished || st.Isolated {
+			failCode(w, http.StatusConflict, "inbound_not_published",
+				fmt.Sprintf("inbound is not yet confirmed running (status: %s)", st.PublishStatus))
+			return
+		}
+	}
+	// Validate final client-connectable host before generating a single share URI (R1/R11).
+	finalHost := in.ShareHost
+	if finalHost == "" {
+		finalHost = node.Host
+	}
+	if _, ok := model.IsConnectableHost(finalHost); !ok {
+		failCode(w, http.StatusBadRequest, "invalid_connect_host",
+			"missing or invalid client connect host; configure host address or inbound share_host first")
+		return
+	}
+	// An administrator can prepare a URI before enabling a legacy unpublished-state inbound.
 	in.Enabled = true
-	ep, available, err := s.shareEndpoint(node, in)
+	ep, available, notConfirmed, err := s.shareEndpointChecked(node, in)
 	if err != nil {
 		result(w, nil, err)
+		return
+	}
+	if notConfirmed {
+		failCode(w, http.StatusConflict, "credentials_not_confirmed",
+			"authorized credentials have not been confirmed in the running kernel yet")
 		return
 	}
 	if !available {
@@ -96,9 +124,14 @@ func (s *Server) inboundURI(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) shareEndpoint(node model.Node, in model.Inbound) (sub.Endpoint, bool, error) {
+	ep, avail, _, err := s.shareEndpointChecked(node, in)
+	return ep, avail, err
+}
+
+func (s *Server) shareEndpointChecked(node model.Node, in model.Inbound) (sub.Endpoint, bool, bool, error) {
 	adapter, found := kernel.Default.Get(in.KernelType)
 	if !found {
-		return sub.Endpoint{}, false, errors.New("unknown kernel")
+		return sub.Endpoint{}, false, false, errors.New("unknown kernel")
 	}
 	// Match spec.Credentials runtime priority: when active authorized users
 	// exist for this inbound, the kernel serves those users; otherwise it falls
@@ -106,23 +139,50 @@ func (s *Server) shareEndpoint(node model.Node, in model.Inbound) (sub.Endpoint,
 	ctx := kernel.ExportContext{Node: node, Inbounds: []model.Inbound{in}}
 	users, err := s.store.AuthorizedUsers(node, ctx.Inbounds)
 	if err != nil {
-		return sub.Endpoint{}, false, err
+		return sub.Endpoint{}, false, false, err
 	}
 	if (in.Protocol == "shadowsocks" || in.RestrictedRelayID != 0) && len(users[in.ID]) == 0 {
-		return sub.Endpoint{}, false, nil
+		return sub.Endpoint{}, false, false, nil
 	}
-	if len(users[in.ID]) > 0 {
-		users[in.ID] = users[in.ID][:1]
-		ctx.Users = users
+	snap, err := s.store.GetRuntimeAuthSnapshot(node.ID, in.KernelType)
+	if err != nil {
+		return sub.Endpoint{}, false, true, err
+	}
+	if snap == nil {
+		if in.PublishStatus != "" {
+			return sub.Endpoint{}, false, true, nil
+		}
+		if len(users[in.ID]) > 0 {
+			users[in.ID] = users[in.ID][:1]
+			ctx.Users = users
+		}
+	} else {
+		if !slices.Contains(snap.InboundIDs, in.ID) {
+			return sub.Endpoint{}, false, true, nil
+		}
+		if len(users[in.ID]) > 0 {
+			var confirmed []model.User
+			grants := snap.Grants[in.ID]
+			for _, u := range users[in.ID] {
+				if grants[u.ID] == credentialFingerprint(in, u) {
+					confirmed = append(confirmed, u)
+					break
+				}
+			}
+			if len(confirmed) == 0 {
+				return sub.Endpoint{}, false, true, nil
+			}
+			ctx.Users = map[int64][]model.User{in.ID: confirmed}
+		}
 	}
 	endpoints, err := adapter.ExportEndpoints(ctx)
 	if err != nil {
-		return sub.Endpoint{}, false, err
+		return sub.Endpoint{}, false, false, err
 	}
 	if len(endpoints) == 0 || !hasShareCredentials(endpoints[0]) {
-		return sub.Endpoint{}, false, nil
+		return sub.Endpoint{}, false, false, nil
 	}
-	return sub.Endpoint{ProxyEndpoint: endpoints[0], Node: node, KernelType: in.KernelType, Source: "managed"}, true, nil
+	return sub.Endpoint{ProxyEndpoint: endpoints[0], Node: node, KernelType: in.KernelType, Source: "managed"}, true, false, nil
 }
 
 func hasShareCredentials(ep kernel.ProxyEndpoint) bool {
@@ -188,7 +248,7 @@ func (s *Server) portForwardPortsByNode(nodeID int64) (map[int]bool, error) {
 func (s *Server) inbounds(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	var patchEnabled *bool
-	var rawInbound model.Inbound
+	var rawInbound inboundSaveRequest
 	if r.Method == http.MethodPatch {
 		var patch struct {
 			Enabled *bool `json:"enabled"`
@@ -202,11 +262,17 @@ func (s *Server) inbounds(w http.ResponseWriter, r *http.Request) {
 		}
 		patchEnabled = patch.Enabled
 	} else if r.Method == http.MethodPost || r.Method == http.MethodPut {
-		rawInbound = model.Inbound{Enabled: true, Listen: "0.0.0.0", ConfigJSON: "{}"}
+		rawInbound = inboundSaveRequest{Inbound: model.Inbound{Enabled: true, Listen: "0.0.0.0", ConfigJSON: "{}"}}
 		if !body(w, r, &rawInbound) {
 			return
 		}
 	}
+	idemKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if len(idemKey) > 128 {
+		fail(w, 400, "invalid Idempotency-Key")
+		return
+	}
+	actor, _ := r.Context().Value(adminKey{}).(model.Admin)
 	s.inboundMu.Lock()
 	defer s.inboundMu.Unlock()
 	if r.Method != http.MethodGet && !s.requestEpochCurrent(w, r) {
@@ -214,16 +280,41 @@ func (s *Server) inbounds(w http.ResponseWriter, r *http.Request) {
 	}
 	n := id
 	var old model.Inbound
+	var targetNode model.Node
 	var e error
 	if r.Method == "PUT" || r.Method == "PATCH" || r.Method == "DELETE" {
 		old, e = s.store.GetInbound(id)
 		n = old.NodeID
+		if e == nil {
+			targetNode, e = s.store.GetNode(n)
+		}
 	} else {
-		_, e = s.store.GetNode(n)
+		targetNode, e = s.store.GetNode(n)
 	}
 	if e != nil {
 		result(w, nil, e)
 		return
+	}
+	var reqHash string
+	if r.Method == http.MethodPost && idemKey != "" {
+		hb, _ := json.Marshal(rawInbound)
+		sum := sha256.Sum256(hb)
+		reqHash = fmt.Sprintf("%x", sum)
+		cached, _, hit, ierr := s.store.LookupInboundIdempotency(actor.ID, "single_inbound", n, idemKey, reqHash)
+		if errors.Is(ierr, db.ErrInboundIdempotencyConflict) {
+			failCode(w, http.StatusConflict, "idempotency_conflict", ierr.Error())
+			return
+		}
+		if ierr != nil {
+			result(w, nil, ierr)
+			return
+		}
+		if hit {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write(cached)
+			return
+		}
 	}
 	var entries []model.Inbound
 	if old.ID != 0 {
@@ -262,7 +353,11 @@ func (s *Server) inbounds(w http.ResponseWriter, r *http.Request) {
 		result(w, rows, e)
 		return
 	}
-	v := rawInbound
+	v := rawInbound.Inbound
+	deployMode := strings.TrimSpace(rawInbound.DeployMode)
+	if r.Method == http.MethodPost && deployMode == "save_only" {
+		v.Enabled = false
+	}
 	if r.Method == http.MethodPatch {
 		v = old
 		v.Enabled = *patchEnabled
@@ -296,10 +391,36 @@ func (s *Server) inbounds(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, e.Error())
 		return
 	}
-	if v.CertID != nil {
-		if _, e = s.store.GetCertificate(*v.CertID); e != nil {
-			result(w, nil, e)
+	// Check installed kernel version capability matrix (R9).
+	if parsedCfg, perr := (spec.Base{Kind: v.KernelType}).Parse(v); perr == nil {
+		kVer := installedKernelVersion(targetNode, v.KernelType)
+		if cerr := spec.SupportedCombination(v.KernelType, v.Protocol, parsedCfg.Transport, parsedCfg.Security, kVer); cerr != nil {
+			fail(w, 400, cerr.Error())
 			return
+		}
+		var certFP string
+		if v.CertID != nil {
+			certObj, cerr := s.store.GetCertificate(*v.CertID)
+			if cerr != nil {
+				result(w, nil, cerr)
+				return
+			}
+			// R10: validate certificate PEM, keypair match, validity window, and SNI coverage.
+			if v.Enabled {
+				targetSNI := effectiveTLSServerName(parsedCfg, v, targetNode)
+				if verr := ValidateCertificateMaterial(certObj, targetSNI, time.Now()); verr != nil {
+					failCode(w, http.StatusBadRequest, "invalid_certificate", verr.Error())
+					return
+				}
+			}
+			certFP = CertificateFingerprint(certObj)
+		}
+		_ = certFP
+	}
+	var certFP string
+	if v.CertID != nil {
+		if certObj, cerr := s.store.GetCertificate(*v.CertID); cerr == nil {
+			certFP = CertificateFingerprint(certObj)
 		}
 	}
 	var pendingPorts []int
@@ -360,11 +481,15 @@ func (s *Server) inbounds(w http.ResponseWriter, r *http.Request) {
 	}
 	status := 201
 	if r.Method == "POST" {
-		v, e = s.store.CreateInbound(v)
+		v, e = s.store.CreateInboundWithPendingPublishState(v)
 	} else {
 		status = 200
 		v.UpdatedAt = old.UpdatedAt
-		e = s.store.UpdateInbound(v)
+		if v.Enabled {
+			e = s.store.UpdateInboundWithPendingPublishState(v, certFP)
+		} else {
+			e = s.store.UpdateInbound(v)
+		}
 		if e == nil {
 			v, e = s.store.GetInbound(id)
 		}
@@ -373,9 +498,75 @@ func (s *Server) inbounds(w http.ResponseWriter, r *http.Request) {
 		result(w, nil, e)
 		return
 	}
-	s.syncEntries(append(entries, v))
+	// Batch H / J publish gate & deployment tracking:
+	// Every newly created or modified enabled inbound must pass ConfigAck + running Heartbeat
+	// before becoming published in subscriptions or share URIs.
+	var depID int64
+	if v.Enabled {
+		depStatus := "syncing"
+		itemStatus := "syncing"
+		nodeOnline := s.WS.online(v.NodeID)
+		kernelInstalled := isKernelInstalled(targetNode, v.KernelType)
+		if !nodeOnline {
+			depStatus = "waiting_host"
+			itemStatus = "waiting"
+		} else if !kernelInstalled {
+			if deployMode == "install_and_deploy" {
+				depStatus = "installing_kernel"
+				itemStatus = "waiting"
+			} else {
+				depStatus = "waiting_host"
+				itemStatus = "waiting"
+			}
+		}
+		if r.Method == http.MethodPost {
+			dep, derr := s.store.CreateInboundDeployment(model.InboundDeployment{
+				NodeID: v.NodeID,
+				Kind:   "single",
+				Status: depStatus,
+				Items: []model.InboundDeploymentItem{
+					{
+						NodeID:          v.NodeID,
+						InboundID:       v.ID,
+						Name:            v.Name,
+						KernelType:      v.KernelType,
+						Protocol:        v.Protocol,
+						Port:            v.Port,
+						Status:          itemStatus,
+						PublishStatus:   model.PublishStatusPending,
+						CertFingerprint: certFP,
+					},
+				},
+			})
+			if derr == nil {
+				depID = dep.ID
+				v.DeploymentID = dep.ID
+				v.PublishStatus = model.PublishStatusPending
+			}
+		} else {
+			v.PublishStatus = model.PublishStatusPending
+			v.Isolated = false
+		}
+		if r.Method == http.MethodPost && deployMode == "install_and_deploy" && nodeOnline && !kernelInstalled {
+			nodeID := v.NodeID
+			kType := v.KernelType
+			dID := depID
+			s.goBackground(func() { s.installKernelAndDeploy(nodeID, kType, dID) })
+		} else {
+			s.syncEntries(append(entries, v))
+		}
+	} else {
+		if r.Method == http.MethodPost {
+			v.PublishStatus = model.PublishStatusPending
+		} else {
+			s.syncEntries(append(entries, v))
+		}
+	}
 	if v.Protocol == "hysteria2" || old.Protocol == "hysteria2" {
 		s.syncNodePortHoppingAsync(v.NodeID)
+	}
+	if r.Method == http.MethodPost && idemKey != "" {
+		_ = s.store.SaveInboundIdempotency(actor.ID, "single_inbound", n, idemKey, reqHash, depID, v)
 	}
 	reply(w, status, v)
 }
@@ -387,53 +578,77 @@ type nodeRenderInputs struct {
 }
 
 func (s *Server) desired(id int64, t string) (p.PushKernelConfigPayload, error) {
-	return s.renderDesired(id, t, &nodeRenderInputs{})
+	v, _, err := s.renderDesiredWithPlan(id, t, &nodeRenderInputs{})
+	return v, err
 }
 
-func (s *Server) renderDesired(id int64, t string, inputs *nodeRenderInputs) (v p.PushKernelConfigPayload, e error) {
+func (s *Server) renderDesired(id int64, t string, inputs *nodeRenderInputs) (p.PushKernelConfigPayload, error) {
+	v, _, err := s.renderDesiredWithPlan(id, t, inputs)
+	return v, err
+}
+
+func (s *Server) renderDesiredWithPlan(id int64, t string, inputs *nodeRenderInputs) (v p.PushKernelConfigPayload, plan renderedRuntimePlan, e error) {
 	a, ok := kernel.Default.Get(t)
 	if !ok {
-		return v, errors.New("unknown kernel")
+		return v, plan, errors.New("unknown kernel")
 	}
 	if inputs.node.ID == 0 {
 		n, err := s.store.GetNode(id)
 		if err != nil {
-			return v, err
+			return v, plan, err
 		}
 		ins, err := s.store.ListInboundsByNode(id)
 		if err != nil {
-			return v, err
+			return v, plan, err
 		}
 		if !nodeAvailable(n, time.Now()) {
 			ins = nil
 		}
 		authorized, err := s.store.AuthorizedUsers(n, ins)
 		if err != nil {
-			return v, err
+			return v, plan, err
 		}
 		*inputs = nodeRenderInputs{node: n, inbounds: ins, users: authorized}
 	}
 	n, ins := inputs.node, slices.Clone(inputs.inbounds)
-	// Never fall back to a standalone credential on a dedicated airport entry.
-	ins = slices.DeleteFunc(ins, func(in model.Inbound) bool { return in.RestrictedRelayID != 0 && len(inputs.users[in.ID]) == 0 })
+	// Exclude failed/isolated inbounds so they cannot poison healthy lines or user grants (R7).
+	ins = slices.DeleteFunc(ins, func(in model.Inbound) bool {
+		if in.Isolated {
+			return true
+		}
+		return in.RestrictedRelayID != 0 && len(inputs.users[in.ID]) == 0
+	})
 	// A relay identity belongs only to this kernel's rendering, never the shared snapshot.
 	us := make(map[int64][]model.User)
+	plan.grants = make(map[int64]map[int64]string)
 	for _, in := range ins {
 		if in.KernelType == t {
 			us[in.ID] = slices.Clip(inputs.users[in.ID])
+			if in.Enabled {
+				plan.inboundIDs = append(plan.inboundIDs, in.ID)
+				if len(us[in.ID]) > 0 {
+					gm := make(map[int64]string, len(us[in.ID]))
+					for _, u := range us[in.ID] {
+						if u.ID > 0 {
+							gm[u.ID] = credentialFingerprint(in, u)
+						}
+					}
+					plan.grants[in.ID] = gm
+				}
+			}
 		}
 	}
 	render := kernel.RenderContext{Node: n, Inbounds: ins, Users: us}
 	if n.Routing != nil && (n.Routing.BlockCNInbound || n.Routing.RelayWhitelistOnly) {
 		render.AllowedSourceCIDRs, e = s.allowedSourceCIDRs(n)
 		if e != nil {
-			return v, e
+			return v, plan, e
 		}
 	}
 	if len(ins) > 0 {
 		incoming, err := s.store.DetoursUsingNodeExits(id, t)
 		if err != nil {
-			return v, err
+			return v, plan, err
 		}
 		inboundByID := make(map[int64]model.Inbound, len(ins))
 		for _, in := range ins {
@@ -463,7 +678,7 @@ func (s *Server) renderDesired(id int64, t string, inputs *nodeRenderInputs) (v 
 					if in.Protocol != "shadowsocks" {
 						var cfg spec.InboundConfig
 						if err := json.Unmarshal([]byte(in.ConfigJSON), &cfg); err != nil {
-							return v, err
+							return v, plan, err
 						}
 						us[exit] = spec.Credentials(render, in, cfg)
 					}
@@ -473,16 +688,16 @@ func (s *Server) renderDesired(id int64, t string, inputs *nodeRenderInputs) (v 
 		}
 		render.Relays, e = s.relayOutbounds(id, t, us)
 		if e != nil {
-			return v, e
+			return v, plan, e
 		}
 		render.PortForwards, e = s.relayPortForwards(id, t)
 		if e != nil {
-			return v, e
+			return v, plan, e
 		}
 	}
 	cfg, e := a.RenderServerConfig(render)
 	if e != nil {
-		return v, e
+		return v, plan, e
 	}
 	var ids []int64
 	for _, i := range ins {
@@ -507,26 +722,26 @@ func (s *Server) renderDesired(id int64, t string, inputs *nodeRenderInputs) (v 
 	}
 	cs, e := s.store.ListCertificatesByIDs(ids)
 	if e != nil {
-		return v, e
+		return v, plan, e
 	}
 	h := sha256.New()
 	h.Write(cfg)
 	if len(v.StatsUserIDs) > 0 {
 		if e = json.NewEncoder(h).Encode(v.StatsUserIDs); e != nil {
-			return v, e
+			return v, plan, e
 		}
 	}
 	for _, c := range cs {
 		f := p.CertificateFiles{ID: c.ID, CertPEM: c.CertPEM, KeyPEM: c.KeyPEM}
 		v.Certificates = append(v.Certificates, f)
 		if e = json.NewEncoder(h).Encode(f); e != nil {
-			return v, e
+			return v, plan, e
 		}
 	}
 	v.ConfigHash = fmt.Sprintf("%x", h.Sum(nil))
 	v.Config = cfg
 	v.KernelType = t
-	return v, nil
+	return v, plan, nil
 }
 func (s *Server) SyncNodeKernelConfig(ctx context.Context, id int64, t string) (string, error) {
 	return s.syncPeerKernel(ctx, id, t, s.WS.currentPeer(id))
@@ -591,7 +806,7 @@ func (s *Server) syncKernelLocked(ctx context.Context, id int64, t string, sessi
 		session.configs[t] = state
 		m.mu.Unlock()
 	}()
-	v, e := s.renderDesired(id, t, inputs)
+	v, plan, e := s.renderDesiredWithPlan(id, t, inputs)
 	if e != nil {
 		return "", e
 	}
@@ -599,10 +814,27 @@ func (s *Server) syncKernelLocked(ctx context.Context, id int64, t string, sessi
 		m.mu.Lock()
 		runtime, reported := session.reported[t]
 		m.mu.Unlock()
-		if runtime.Running && runtime.ConfigHash == v.ConfigHash || !reported && state.hash == v.ConfigHash {
+		if runtime.Running && runtime.ConfigHash == v.ConfigHash {
+			// Already running with matching hash on this active session: confirm publish snapshot!
+			_ = s.store.ConfirmKernelRuntimeSnapshot(model.RuntimeAuthSnapshot{
+				NodeID:        id,
+				KernelType:    t,
+				ConfirmedHash: v.ConfigHash,
+				SessionID:     session.sessionID,
+				ConfirmedAt:   time.Now().Unix(),
+				InboundIDs:    plan.inboundIDs,
+				Grants:        plan.grants,
+			})
+			return v.ConfigHash, nil
+		}
+		if !reported && state.hash == v.ConfigHash {
 			return v.ConfigHash, nil
 		}
 	}
+	s.markPlanInboundsSyncing(id, t, plan.inboundIDs, v.ConfigHash)
+	m.mu.Lock()
+	hbBefore := session.heartbeatCount
+	m.mu.Unlock()
 	failure = "delivery"
 	env, e := s.WS.sendToPeer(ctx, session, p.PushKernelConfig, v)
 	if e != nil {
@@ -614,12 +846,13 @@ func (s *Server) syncKernelLocked(ctx context.Context, id int64, t string, sessi
 		return "", errors.New("invalid config ACK")
 	}
 	s.gate.Lock()
-	defer s.gate.Unlock()
 	if s.restoreEpoch.Load() != epoch || m.currentPeer(id) != session {
+		s.gate.Unlock()
 		return "", errors.New("node session changed during kernel sync")
 	}
 	ks, e := s.store.ListKernels(id)
 	if e != nil {
+		s.gate.Unlock()
 		return "", e
 	}
 	k := model.NodeKernel{KernelType: t}
@@ -645,7 +878,58 @@ func (s *Server) syncKernelLocked(ctx context.Context, id int64, t string, sessi
 		k.LastError = e.Error()
 	}
 	if err := s.store.UpsertKernel(id, k); err != nil {
+		s.gate.Unlock()
 		return "", errors.Join(e, err)
+	}
+	var isolatedIDs []int64
+	var alreadyConfirmed bool
+	if e == nil {
+		// Record pending runtime confirmation: actual publish happens once a subsequent
+		// Heartbeat on this session confirms Running && ConfigHash == v.ConfigHash (R7).
+		// If the post-apply Heartbeat arrived concurrently right after ConfigAck before
+		// this goroutine acquired m.mu, confirm immediately without waiting 30s.
+		m.mu.Lock()
+		rt := session.reported[t]
+		if session.heartbeatCount > hbBefore && rt.Running && rt.ConfigHash == v.ConfigHash {
+			alreadyConfirmed = true
+			delete(session.pendingRuntimes, t)
+		} else {
+			if session.pendingRuntimes == nil {
+				session.pendingRuntimes = make(map[string]*pendingKernelRuntime)
+			}
+			session.pendingRuntimes[t] = &pendingKernelRuntime{
+				expectedHash: v.ConfigHash,
+				inboundIDs:   slices.Clone(plan.inboundIDs),
+				grants:       cloneGrantMap(plan.grants),
+				acked:        true,
+			}
+		}
+		m.mu.Unlock()
+		if alreadyConfirmed {
+			_ = s.store.ConfirmKernelRuntimeSnapshot(model.RuntimeAuthSnapshot{
+				NodeID:        id,
+				KernelType:    t,
+				ConfirmedHash: v.ConfigHash,
+				SessionID:     session.sessionID,
+				ConfirmedAt:   time.Now().Unix(),
+				InboundIDs:    slices.Clone(plan.inboundIDs),
+				Grants:        cloneGrantMap(plan.grants),
+			})
+		} else {
+			s.markPlanInboundsVerifying(id, t, plan.inboundIDs, v.ConfigHash)
+		}
+	} else if failure == "rejected" {
+		// Isolate newly created/pending inbounds that caused the kernel to reject the
+		// config, preserving healthy inbounds and triggering an immediate recovery sync (R7).
+		isolatedIDs, _ = s.store.IsolateFailingPendingInbounds(id, t, ack.Error)
+	}
+	s.gate.Unlock()
+	if len(isolatedIDs) > 0 {
+		s.goBackground(func() {
+			rctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			_, _ = s.syncPeerKernel(rctx, id, t, session)
+		})
 	}
 	if e != nil {
 		return "", e

@@ -92,7 +92,8 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	in.Type = strings.TrimSpace(in.Type)
 	switch in.Type {
 	case model.TaskTypeAgentUpgrade, model.TaskTypeKernelInstall, model.TaskTypeKernelUpgrade,
-		model.TaskTypeKernelSync, model.TaskTypeKernelRestart, model.TaskTypeConfigRestore:
+		model.TaskTypeKernelSync, model.TaskTypeKernelRestart, model.TaskTypeConfigRestore,
+		model.TaskTypeBlueprint:
 	default:
 		fail(w, 400, "unsupported task type")
 		return
@@ -397,13 +398,18 @@ func (s *Server) executeSingleTaskItem(task model.BackgroundTask, req createTask
 		}
 		cmdCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 		defer cancel()
-		env, err := s.WS.sendToPeer(cmdCtx, session, p.InstallKernel, p.InstallKernelPayload{
+		installPayload := p.InstallKernelPayload{
 			KernelType:  task.KernelType,
 			Version:     strings.TrimSpace(task.TargetVersion),
 			SHA256:      strings.TrimSpace(req.SHA256),
 			ReleaseRepo: a.Capabilities().ReleaseRepo,
 			GitHubProxy: settings.GitHubProxy,
-		})
+		}
+		if nodeObj, nerr := s.store.GetNode(it.NodeID); nerr == nil {
+			s.WS.merge(&nodeObj)
+			s.attachHubCachedKernelAsset(nodeObj, settings, &installPayload)
+		}
+		env, err := s.WS.sendToPeer(cmdCtx, session, p.InstallKernel, installPayload)
 		if err != nil {
 			it.Status = model.TaskItemFailed
 			it.Error = err.Error()
@@ -501,6 +507,34 @@ func (s *Server) executeSingleTaskItem(task model.BackgroundTask, req createTask
 		}
 		it.Status = model.TaskItemVerified
 		it.Detail = "kernel restarted"
+		s.commitTaskItem(it, epoch)
+
+	case model.TaskTypeBlueprint:
+		rawPayload, _ := json.Marshal(req.Payload)
+		var bpReq applyBlueprintRequest
+		_ = json.Unmarshal(rawPayload, &bpReq)
+		if bpReq.BlueprintID == "" {
+			it.Status = model.TaskItemFailed
+			it.Error = "blueprint_id is required in task payload"
+			s.commitTaskItem(it, epoch)
+			return
+		}
+		bp, ok := findBlueprint(bpReq.BlueprintID)
+		if !ok {
+			it.Status = model.TaskItemFailed
+			it.Error = "unknown blueprint_id: " + bpReq.BlueprintID
+			s.commitTaskItem(it, epoch)
+			return
+		}
+		res, err := s.deployBlueprintToNode(ctx, epoch, it.NodeID, bp, bpReq)
+		if err != nil {
+			it.Status = model.TaskItemFailed
+			it.Error = err.Error()
+			s.commitTaskItem(it, epoch)
+			return
+		}
+		it.Status = model.TaskItemVerified
+		it.Detail = fmt.Sprintf("created %d inbound(s), deployment #%d (%s)", len(res.Created), res.DeploymentID, res.DeploymentStatus)
 		s.commitTaskItem(it, epoch)
 
 	default:

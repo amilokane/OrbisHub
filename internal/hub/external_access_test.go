@@ -59,6 +59,7 @@ func TestPrivateImportAndExplicitAirportGrants(t *testing.T) {
 	f.request("PUT", fmt.Sprintf("/api/external-nodes/%d", ext.ID), `{"scope":"shared"}`, 200, nil)
 	var relay model.Relay
 	f.request("POST", "/api/relays", detour, 201, &relay)
+	f.confirmInbounds(n.ID, "singbox")
 	f.request("DELETE", fmt.Sprintf("/api/external-nodes/%d", ext.ID), "", 409, nil)
 	f.request("POST", "/api/external-nodes/batch-delete", `{"all":true}`, 409, nil)
 	check(friend, false, false)
@@ -71,6 +72,7 @@ func TestPrivateImportAndExplicitAirportGrants(t *testing.T) {
 	}
 	check(friend, false, false)
 	f.request("PUT", userPath, grant, 200, nil)
+	f.confirmInbounds(n.ID, "singbox")
 	check(friend, false, true)
 	authorized := func(expected int) {
 		t.Helper()
@@ -112,6 +114,7 @@ func TestPrivateImportAndExplicitAirportGrants(t *testing.T) {
 		t.Fatal("stale airport grants after deleting owner")
 	}
 	f.request("POST", "/api/users", `{"username":"owner"}`, 201, &owner)
+	f.confirmInbounds(n.ID, "singbox")
 	check(friend, false, false)
 	check(owner, false, true)
 }
@@ -219,6 +222,7 @@ func TestSubscriptionPreviewCommitAndRestore(t *testing.T) {
 	f.request("GET", "/api/relays", "", 200, &relays)
 	f.request("POST", "/api/policy-groups", fmt.Sprintf(`{"name":"explicit","policy":{"mode":"filtered","shared_external_ids":[%d],"shared_relay_ids":[%d]}}`, originalID, relays[0].ID), 201, &explicit)
 	f.request("POST", fmt.Sprintf("/api/policy-groups/%d/members", explicit.ID), fmt.Sprintf(`{"user_id":%d}`, friend.ID), 201, nil)
+	f.confirmInbounds(in.NodeID, "singbox")
 	check(true)
 	path := fmt.Sprintf("/api/users/%d", friend.ID)
 	f.request("PUT", path, `{"policy":{"mode":"all"}}`, 409, nil)

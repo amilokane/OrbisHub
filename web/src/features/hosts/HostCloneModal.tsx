@@ -1,9 +1,15 @@
 import { useMutation } from "@tanstack/react-query";
-import { Copy } from "lucide-react";
+import { Copy, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { type Node, api, client, useResource } from "../../api";
+import {
+  type HostTemplate,
+  type Node,
+  api,
+  client,
+  useResource,
+} from "../../api";
 import {
   Badge,
   Button,
@@ -39,6 +45,7 @@ export function HostCloneModal({
 }) {
   const { t } = useTranslation();
   const nodesQ = useResource<Node[]>("nodes");
+  const templatesQ = useResource<HostTemplate[]>("host-templates");
   const targets = (nodesQ.data ?? []).filter((n) => n.id !== node.id);
 
   const [targetId, setTargetId] = useState<string>("");
@@ -95,7 +102,17 @@ export function HostCloneModal({
       }),
     onSuccess: () => {
       setTemplateName("");
+      void client.invalidateQueries({ queryKey: ["host-templates"] });
       toast.success(t("clone.templateSaved"));
+    },
+    onError: (e) => toast.error(e.message),
+  });
+
+  const deleteTplMut = useMutation({
+    mutationFn: (id: number) => api(`host-templates/${id}`, "DELETE"),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ["host-templates"] });
+      toast.success(t("clone.templateDeleted"));
     },
     onError: (e) => toast.error(e.message),
   });
@@ -238,6 +255,41 @@ export function HostCloneModal({
             {t("clone.saveTemplate")}
           </Button>
         </div>
+        {(templatesQ.data?.length ?? 0) > 0 && (
+          <div className="stack" style={{ gap: 6 }}>
+            <small>{t("clone.savedTemplates")}</small>
+            {(templatesQ.data ?? []).map((tpl) => (
+              <div
+                key={tpl.id}
+                className="row spread panelMuted"
+                style={{ padding: "6px 10px" }}
+              >
+                <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                  <strong>{tpl.name}</strong>
+                  {tpl.summary && (
+                    <small>
+                      {t("hostViews.inbounds", {
+                        count: tpl.summary.inbound_count,
+                      })}
+                      {tpl.summary.required_kernels.length > 0
+                        ? ` · ${tpl.summary.required_kernels.join(", ")}`
+                        : ""}
+                    </small>
+                  )}
+                </div>
+                <Button
+                  type="button"
+                  className="ghost sm"
+                  aria-label={t("remove")}
+                  disabled={deleteTplMut.isPending}
+                  onClick={() => deleteTplMut.mutate(tpl.id)}
+                >
+                  <Trash2 size={13} aria-hidden="true" />
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </Dialog>
   );

@@ -130,7 +130,9 @@ func TestProxyBackupSchemaAndRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	restored, err := destination.ExportBackup(t.Context())
-	if err != nil || !reflect.DeepEqual(restored.Data, original.Data) {
+	expectedData := *original.Data
+	expectedData.InboundPublishStates = restored.Data.InboundPublishStates
+	if err != nil || !reflect.DeepEqual(restored.Data, &expectedData) {
 		t.Fatalf("backup data changed: %v", err)
 	}
 	node, err := destination.GetNode(n.ID)

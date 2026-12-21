@@ -123,11 +123,15 @@ func TestBackupValidationRejectsSSRFAndUnknownSettings(t *testing.T) {
 
 func TestMatchCertHostAndAutoMatchWildcard(t *testing.T) {
 	s := certTestServer(t)
+	certPEM, keyPEM, notAfter := generateTestCertWithSANs(t, "*.example.com", []string{"*.example.com", "*.alt.example.net"}, time.Now().Add(-time.Hour), time.Now().Add(24*time.Hour))
 	if _, err := s.store.CreateCertificate(model.Certificate{
 		Name:       "wildcard",
 		Domain:     "*.example.com",
 		SANDomains: []string{"*.alt.example.net"},
 		Provider:   "manual",
+		CertPEM:    certPEM,
+		KeyPEM:     keyPEM,
+		NotAfter:   notAfter.Unix(),
 	}); err != nil {
 		t.Fatal(err)
 	}

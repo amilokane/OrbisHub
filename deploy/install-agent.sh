@@ -2,8 +2,9 @@
 set -euo pipefail
 umask 077
 
+start_ts=$(date +%s)
 die() { echo "$*" >&2; exit 1; }
-usage() { echo 'install-agent.sh [--bin FILE | --version VER] [--host-only] [--github-proxy URL] [--hub-url URL (--enroll-code CODE | --node-token TOKEN) [--data-dir DIR]] | --uninstall'; }
+usage() { echo 'install-agent.sh [--bin FILE | --version VER] [--host-only] [--github-proxy URL] [--hub-url URL (--enroll-code CODE | --node-token TOKEN) [--data-dir DIR] [--event-token TOK] [--asset-token TOK]] | --uninstall'; }
 repo="amilokane/OrbisHub"
 unit=/etc/systemd/system/orbishub-agent.service
 conf=/etc/orbishub-agent.env
@@ -36,22 +37,49 @@ write_updater() {
 NODE_UPDATER
   fi
 }
-bin= version=latest gh_proxy= url= token= enroll_code= data= uninstall=false
+bin= version=latest gh_proxy= url= token= enroll_code= data= event_token= asset_token= uninstall=false
 while (($#)); do
   case "$1" in
     --help|-h) usage; exit 0 ;;
     --uninstall) uninstall=true; shift ;;
     --host-only) host_only=true; shift ;;
-    --bin|--version|--github-proxy|--hub-url|--node-token|--enroll-code|--data-dir)
+    --bin|--version|--github-proxy|--hub-url|--node-token|--enroll-code|--data-dir|--event-token|--asset-token)
       [[ $# -ge 2 && -n $2 && $2 != --* ]] || die "Missing value for $1"
       case "$1" in
         --bin) bin=$2 ;; --version) version=$2 ;; --github-proxy) gh_proxy=$2 ;;
-        --hub-url) url=$2 ;; --node-token) token=$2 ;; --enroll-code) enroll_code=$2 ;; --data-dir) data=$2 ;;
+        --hub-url) url=$2 ;; --node-token) token=$2 ;; --enroll-code) enroll_code=$2 ;;
+        --data-dir) data=$2 ;; --event-token) event_token=$2 ;; --asset-token) asset_token=$2 ;;
       esac
       shift 2 ;;
     *) usage >&2; exit 2 ;;
   esac
 done
+
+event_seq=0
+report_event() {
+  local stage=$1 res=$2 err_code=${3:-} detail=${4:-}
+  [[ -n $url && -n $event_token ]] || return 0
+  command -v curl >/dev/null 2>&1 || return 0
+  event_seq=$((event_seq + 1))
+  local now_s dur_ms escaped_detail
+  now_s=$(date +%s)
+  dur_ms=$(( (now_s - start_ts) * 1000 ))
+  escaped_detail=${detail//\\/\\\\}
+  escaped_detail=${escaped_detail//\"/\\\"}
+  escaped_detail=${escaped_detail//$'\n'/ }
+  curl -fsS --connect-timeout 3 --max-time 5 \
+    -H "Authorization: Bearer ${event_token}" \
+    -H "Content-Type: application/json" \
+    -d "{\"seq\":${event_seq},\"stage\":\"${stage}\",\"result\":\"${res}\",\"error_code\":\"${err_code}\",\"duration_ms\":${dur_ms},\"detail\":\"${escaped_detail}\"}" \
+    "${url%/}/api/agent/install-events" >/dev/null 2>&1 || true
+}
+
+fail_stage() {
+  local stage=$1 code=$2 msg=$3
+  report_event "$stage" "failed" "$code" "$msg"
+  die "$msg"
+}
+
 [[ $(uname -s) == Linux && $EUID == 0 ]] || die 'Run as root on Linux with systemd'
 exec 7>/run/orbishub-agent-install.lock
 flock -n 7 || die 'Agent installation already in progress'
@@ -73,28 +101,53 @@ if $uninstall; then
   systemctl daemon-reload
   echo 'Agent removed. Service account and data directory retained.'; exit 0
 fi
-case "$(uname -m)" in x86_64) arch=amd64 ;; aarch64|arm64) arch=arm64 ;; *) die 'Unsupported architecture' ;; esac
+
+report_event "preflight" "started"
+case "$(uname -m)" in x86_64) arch=amd64 ;; aarch64|arm64) arch=arm64 ;; *) fail_stage "preflight" "unsupported_arch" 'Unsupported architecture' ;; esac
+if ! $host_only && [[ ! -d /run/systemd/system ]]; then
+  fail_stage "preflight" "no_systemd" 'systemd is required for install-agent.sh; use plain Docker or standalone binary instead.'
+fi
 if ! $host_only && [[ -n $url || -n $token || -n $enroll_code || -n $data || ! -f $conf ]]; then
   data=${data:-/var/lib/orbishub-agent}
   url_pattern='^(https?|wss?)://[][a-zA-Z0-9.:-]+(/[-a-zA-Z0-9_.~%/]*)?$'
-  [[ $url =~ $url_pattern ]] || die 'Expected Hub base URL without credentials or query'
+  [[ $url =~ $url_pattern ]] || fail_stage "preflight" "invalid_hub_url" 'Expected Hub base URL without credentials or query'
   if [[ -n $enroll_code ]]; then
-    [[ $enroll_code =~ ^[a-zA-Z0-9_.-]+$ ]] || die 'Invalid enrollment code'
+    [[ $enroll_code =~ ^[a-zA-Z0-9_.-]+$ ]] || fail_stage "preflight" "invalid_enroll_code" 'Invalid enrollment code'
   else
-    [[ $token =~ ^[a-zA-Z0-9_.-]+$ ]] || die 'Invalid or missing node token'
+    [[ $token =~ ^[a-zA-Z0-9_.-]+$ ]] || fail_stage "preflight" "invalid_node_token" 'Invalid or missing node token'
   fi
-  [[ $data =~ ^/[a-zA-Z0-9_./-]+$ && $(realpath -m -- "$data") == "$data" ]] || die 'Expected canonical absolute data directory'
+  [[ $data =~ ^/[a-zA-Z0-9_./-]+$ && $(realpath -m -- "$data") == "$data" ]] || fail_stage "preflight" "invalid_data_dir" 'Expected canonical absolute data directory'
+elif ! $host_only && [[ -f $conf ]]; then
+  # Reuse existing data directory during binary-only reinstall.
+  existing_data=$(awk -F= '$1=="ORBISHUB_DATA_DIR"{print $2; exit}' "$conf" || true)
+  data=${data:-${existing_data:-/var/lib/orbishub-agent}}
 fi
 if [[ -n $gh_proxy ]]; then
   gh_proxy_pattern='^https://[][a-zA-Z0-9.:-]+(/[a-zA-Z0-9._~%/-]*)?$'
-  [[ $gh_proxy =~ $gh_proxy_pattern ]] || die 'Invalid --github-proxy URL (must be https:// without credentials or query)'
+  [[ $gh_proxy =~ $gh_proxy_pattern ]] || fail_stage "preflight" "invalid_github_proxy" 'Invalid --github-proxy URL (must be https:// without credentials or query)'
   gh_proxy="${gh_proxy%/}/"
 fi
+for check_fs in /var/lib /tmp; do
+  if [[ -d $check_fs ]]; then
+    avail_kb=$(df -Pk "$check_fs" | awk 'END {print $4}')
+    (( avail_kb >= 65536 )) || fail_stage "preflight" "insufficient_disk" "Insufficient free disk space on $check_fs (need at least 64 MiB)"
+  fi
+done
+if ! $host_only && [[ -n $url ]] && command -v curl >/dev/null 2>&1; then
+  health_url="${url%/}/healthz"
+  health_url="${health_url/#wss:/https:}"
+  health_url="${health_url/#ws:/http:}"
+  curl -fsSLg --connect-timeout 6 --max-time 12 "$health_url" >/dev/null || \
+    fail_stage "preflight" "hub_unreachable" "Hub health check failed at $health_url; verify network/firewall/TLS."
+fi
+report_event "preflight" "done"
+
 dl_dir=
 stage=
 envtmp=
 backup=
 restore_agent=false
+identity_backup=
 agent_files=("$unit" "$conf" "$managed" "$symlink" /etc/systemd/system/orbishub-update.{path,service} /usr/local/libexec/orbishub-update
   "$state/managed-agent" "$state/preexisting-helper" "$state/download-proxy")
 restore_agent_files() {
@@ -119,10 +172,24 @@ restore_agent_files() {
       rm -f -- "$file"
     fi
   done
+  # Identity-aware rollback: remove unpromoted candidate; keep promoted identity if Hub committed it.
+  if [[ -n $data ]]; then
+    rm -f -- "$data/agent-identity.candidate.json"
+    if [[ -n $identity_backup && -f $identity_backup ]]; then
+      if [[ ! -f $data/agent-identity.json ]]; then
+        cp -a "$identity_backup" "$data/agent-identity.json"
+      elif ! cmp -s "$identity_backup" "$data/agent-identity.json"; then
+        # Hub already promoted a new confirmed identity; strip stale enroll code from restored env.
+        if [[ -f $conf ]]; then
+          sed -i '/^ORBISHUB_ENROLL_CODE=/d' "$conf" || true
+        fi
+      fi
+    fi
+  fi
   systemctl daemon-reload
   if [[ -f /etc/systemd/system/orbishub-update.path ]]; then systemctl enable --now orbishub-update.path; fi
   systemctl restart orbishub-agent.service
-  echo "Agent installation failed. Check the previous service and backup in $backup before retrying." >&2
+  echo "Agent installation failed. Restored previous service; backup kept in $backup." >&2
 }
 cleanup() {
   local rc=$?
@@ -135,6 +202,7 @@ cleanup() {
   exit "$rc"
 }
 trap cleanup EXIT
+
 if [[ -z $bin ]]; then
   local_bin=""
   if [[ -n $script_dir && $version == latest ]]; then
@@ -144,10 +212,10 @@ if [[ -z $bin ]]; then
     bin=$local_bin
   else
     for tool in curl sha256sum; do
-      command -v "$tool" >/dev/null || die "Install $tool or supply a local Linux $arch binary via --bin"
+      command -v "$tool" >/dev/null || fail_stage "download" "missing_tool" "Install $tool or supply a local Linux $arch binary via --bin"
     done
     if [[ $version != latest && ! $version =~ ^v[0-9A-Za-z._-]+$ ]]; then
-      die 'Version must be "latest" or a release tag like v1.0.8'
+      fail_stage "download" "invalid_version" 'Version must be "latest" or a release tag like v1.7.0'
     fi
     asset="orbishub-linux-$arch"
     if [[ $version == latest ]]; then
@@ -156,27 +224,52 @@ if [[ -z $bin ]]; then
       base="https://github.com/$repo/releases/download/$version"
     fi
     dl_dir=$(mktemp -d /tmp/orbishub-agent-dl.XXXXXX)
+    report_event "download" "started" "" "downloading $asset ($version)"
     echo "Downloading $asset ($version)..."
-    # Only the official manifest can authorize a privileged helper.
-    if ! curl -fsSLg --connect-timeout 6 --max-time 15 --retry 2 "${base}/SHA256SUMS.txt" -o "$dl_dir/SHA256SUMS.txt"; then
-      die 'Failed to verify the official release manifest.'
+    expected=""
+    used_hub_cache=false
+    if curl -fsSLg --connect-timeout 6 --max-time 15 --retry 2 "${base}/SHA256SUMS.txt" -o "$dl_dir/SHA256SUMS.txt"; then
+      expected=$(awk -v f="$asset" '$2 == f || $2 == ("*" f) { print $1; exit }' "$dl_dir/SHA256SUMS.txt")
     fi
-    if [[ -n $gh_proxy ]]; then
-      curl -fsSLg --retry 3 "${gh_proxy}${base}/${asset}" -o "$dl_dir/$asset" ||
-        curl -fsSLg --retry 2 "${base}/${asset}" -o "$dl_dir/$asset" ||
-        die "Failed to download $asset from ${gh_proxy}${base} or ${base}. Publish a GitHub Release or pass --bin."
-    else
-      curl -fsSLg --retry 3 "${base}/${asset}" -o "$dl_dir/$asset" ||
-        die "Failed to download $asset from ${base}. Publish a GitHub Release or pass --bin."
+    if [[ -n $expected ]]; then
+      if [[ -n $gh_proxy ]]; then
+        curl -fsSLg --retry 3 "${gh_proxy}${base}/${asset}" -o "$dl_dir/$asset" ||
+          curl -fsSLg --retry 2 "${base}/${asset}" -o "$dl_dir/$asset" || true
+      else
+        curl -fsSLg --retry 3 "${base}/${asset}" -o "$dl_dir/$asset" || true
+      fi
     fi
-    expected=$(awk -v f="$asset" '$2 == f || $2 == ("*" f) { print $1; exit }' "$dl_dir/SHA256SUMS.txt")
-    [[ $expected =~ ^[0-9a-fA-F]{64}$ ]] || die "No valid SHA256 entry found for $asset in SHA256SUMS.txt"
+    # Fallback to Hub verified asset cache when direct GitHub download fails and an asset token is provided.
+    if [[ ! -s $dl_dir/$asset && -n $url && -n $asset_token ]]; then
+      hub_http="${url%/}"
+      hub_http="${hub_http/#wss:/https:}"
+      hub_http="${hub_http/#ws:/http:}"
+      hub_asset_url="${hub_http}/install/assets/orbishub/${version}/linux/${arch}"
+      echo "Falling back to Hub verified asset cache (${version}/linux/${arch})..."
+      if curl -fsSLg --connect-timeout 8 --max-time 120 --retry 2 \
+        -H "Authorization: Bearer ${asset_token}" \
+        -D "$dl_dir/hub.headers" \
+        "$hub_asset_url" -o "$dl_dir/$asset"; then
+        used_hub_cache=true
+        if [[ -z $expected ]]; then
+          expected=$(awk -F': ' 'tolower($1)=="x-asset-sha256"{gsub("\r","",$2); print $2; exit}' "$dl_dir/hub.headers")
+        fi
+      fi
+    fi
+    [[ -s $dl_dir/$asset ]] || fail_stage "download" "download_failed" "Failed to download $asset ($version). Publish a GitHub Release, warm Hub asset cache, or pass --bin."
+    report_event "download" "done"
+    report_event "verify" "started"
+    [[ $expected =~ ^[0-9a-fA-F]{64}$ ]] || fail_stage "verify" "missing_sha256" "No valid SHA256 digest available for $asset"
     actual=$(sha256sum "$dl_dir/$asset" | awk '{print $1}')
-    [[ ${actual,,} == "${expected,,}" ]] || die "SHA256 mismatch for $asset"
+    [[ ${actual,,} == "${expected,,}" ]] || fail_stage "verify" "sha256_mismatch" "SHA256 mismatch for $asset"
+    if $used_hub_cache; then
+      echo "Verified $asset via Hub asset cache (sha256: ${actual:0:12}...)."
+    fi
+    report_event "verify" "done"
     bin="$dl_dir/$asset"
   fi
 fi
-[[ -f $bin ]] || die "Supply a trusted Linux $arch binary via --bin"
+[[ -f $bin ]] || fail_stage "verify" "missing_binary" "Supply a trusted Linux $arch binary via --bin"
 if ! id orbishub-agent >/dev/null 2>&1; then
   useradd --system --user-group --no-create-home --shell /usr/sbin/nologin orbishub-agent
 fi
@@ -186,7 +279,7 @@ if $host_only; then
 fi
 if [[ -n $data ]]; then
   if [[ -e $data ]]; then
-    [[ -d $data && $(stat -c %U "$data") == orbishub-agent ]] || die 'Existing directory must belong to orbishub-agent'
+    [[ -d $data && $(stat -c %U "$data") == orbishub-agent ]] || fail_stage "preflight" "invalid_data_owner" 'Existing directory must belong to orbishub-agent'
   else
     install -d -m 0700 -o orbishub-agent -g orbishub-agent "$data"
   fi
@@ -198,7 +291,7 @@ install -d /usr/local/bin
 runtime=
 service_target=$target
 if [[ -d /run/systemd/system ]]; then
-  if [[ -n $script_dir && ! -r $script_dir/update-node.sh ]]; then die 'Missing deploy/update-node.sh'; fi
+  if [[ -n $script_dir && ! -r $script_dir/update-node.sh ]]; then fail_stage "preflight" "missing_updater" 'Missing deploy/update-node.sh'; fi
   standalone=false
   if [[ ! -f $state/managed-agent && ! -f /var/lib/orbishub-tuning/managed-agent && ! -f /var/lib/nodahub-tuning/managed-agent ]] &&
      [[ -f /etc/systemd/system/orbishub-host.service || -f /etc/systemd/system/orbishub-tuning.service || -f /etc/systemd/system/nodahub-tuning.service ]]; then
@@ -210,6 +303,10 @@ if [[ -d /run/systemd/system ]]; then
     for file in "${agent_files[@]}"; do
       if [[ -e $file || -L $file ]]; then cp -a "$file" "$backup/"; fi
     done
+    if [[ -n $data && -f $data/agent-identity.json ]]; then
+      cp -a "$data/agent-identity.json" "$backup/agent-identity.json"
+      identity_backup="$backup/agent-identity.json"
+    fi
   fi
   if install_host --managed --bin "$bin"; then
     if [[ -n $backup ]]; then restore_agent=true; fi
@@ -244,7 +341,7 @@ UPDATE_UNIT
     service_target=$managed
     runtime=RuntimeDirectory=orbishub-agent
   else
-    die 'Host service installation failed. Check the service and retry.'
+    fail_stage "start" "host_helper_failed" 'Host service installation failed. Check the service and retry.'
   fi
 fi
 if [[ $service_target == "$target" ]]; then
@@ -259,7 +356,7 @@ else
 fi
 mv -f -- "$stage" "$service_target"
 ln -sfn "$service_target" "$symlink"
-if [[ -n $data ]]; then
+if [[ -n $data && ( -n $url || -n $enroll_code || -n $token ) ]]; then
   if [[ -n $enroll_code ]]; then
     printf 'ORBISHUB_HUB_URL=%s\nORBISHUB_ENROLL_CODE=%s\nORBISHUB_DATA_DIR=%s\n' "$url" "$enroll_code" "$data" > "$envtmp"
   else
@@ -278,6 +375,7 @@ User=orbishub-agent
 Group=orbishub-agent
 AmbientCapabilities=CAP_NET_RAW CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_RAW CAP_NET_BIND_SERVICE
+LimitNOFILE=65536
 EnvironmentFile=/etc/orbishub-agent.env
 $runtime
 ExecStart=$service_target agent
@@ -293,21 +391,30 @@ UNIT
 chmod 0644 "$unit"
 systemctl daemon-reload
 systemctl enable orbishub-agent.service
+report_event "start" "started"
 ready=/run/orbishub-agent/connected
-rm -f "$ready"
+ready_meta=/run/orbishub-agent/ready.json
+rm -f "$ready" "$ready_meta"
 systemctl restart orbishub-agent.service
-if $restore_agent; then
-  expected=$("$service_target" version | awk '{print $1}')
-  for attempt in {1..60}; do
-    if [[ -f $ready && $(cat "$ready") == "${expected#v}" && -S /run/orbishub-host/control.sock ]] &&
-       systemctl is-active --quiet orbishub-agent.service && systemctl is-active --quiet orbishub-host.service &&
-       systemctl is-active --quiet orbishub-update.path; then
-      break
-    fi
-    if ((attempt == 60)); then die 'New Agent did not reconnect to Hub within 60 seconds'; fi
-    sleep 1
-  done
-fi
+
+expected=$("$service_target" version | awk '{print $1}')
+for attempt in {1..60}; do
+  if [[ -f $ready && $(cat "$ready") == "${expected#v}" ]] &&
+     systemctl is-active --quiet orbishub-agent.service &&
+     [[ -S /run/orbishub-host/control.sock ]] &&
+     systemctl is-active --quiet orbishub-host.service &&
+     systemctl is-active --quiet orbishub-update.path; then
+    break
+  fi
+  if ((attempt == 60)); then
+    echo "Diagnostic commands:" >&2
+    echo "  systemctl status orbishub-agent --no-pager" >&2
+    echo "  journalctl -u orbishub-agent -n 80 --no-pager" >&2
+    fail_stage "start" "agent_ready_timeout" "Agent (${expected}) did not confirm readiness with Hub within 60 seconds"
+  fi
+  sleep 1
+done
+
 restore_agent=false
 if [[ -f $state/migrating && -f $state/legacy-backup ]]; then
   read -r legacy < "$state/migrating"
@@ -318,4 +425,8 @@ if [[ -f $state/migrating && -f $state/legacy-backup ]]; then
 elif [[ -n $backup ]]; then
   rm -rf -- "$backup"
 fi
+report_event "start" "done" "" "version=${expected}"
+elapsed=$(( $(date +%s) - start_ts ))
+echo "OrbisHub Agent ${expected} installed and connected in ${elapsed}s."
+echo "Next: return to the Hub console to verify host status or install proxy kernels."
 systemctl --no-pager status orbishub-agent.service

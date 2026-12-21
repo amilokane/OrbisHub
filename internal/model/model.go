@@ -302,6 +302,8 @@ type Node struct {
 	SyncResults            map[string]SyncResult     `json:"sync_results,omitempty"`
 	NodeRole               string                    `json:"node_role,omitempty"`
 	AccessMode             string                    `json:"access_mode,omitempty"`
+	MonitorOnly            bool                      `json:"monitor_only,omitempty"`
+	ActiveEnrollmentID     int64                     `json:"-"`
 	PendingAction          string                    `json:"pending_action,omitempty"`
 	StopConfirmed          bool                      `json:"stop_confirmed,omitempty"`
 	Routing                *NodeRouting              `json:"routing,omitempty"`
@@ -347,6 +349,9 @@ type Node struct {
 	Kernels                []NodeKernel              `json:"kernels"`
 	Maintenance            *MaintenanceWindow        `json:"maintenance,omitempty"`
 	ActiveTask             *NodeTaskSummary          `json:"active_task,omitempty"`
+	Lifecycle              *HostLifecycleSummary     `json:"lifecycle,omitempty"`
+	DeploymentSummary      *NodeDeploymentSummary    `json:"deployment_summary,omitempty"`
+	Initialization         *NodeInitialization       `json:"initialization,omitempty"`
 }
 type NodeKernel struct {
 	KernelType string `json:"kernel_type"`
@@ -375,6 +380,10 @@ type Inbound struct {
 	ConfigJSON            string    `json:"config_json"`
 	Enabled               bool      `json:"enabled"`
 	SortOrder             int       `json:"sort_order"`
+	PublishStatus         string    `json:"publish_status,omitempty"`
+	Isolated              bool      `json:"isolated,omitempty"`
+	DeploymentID          int64     `json:"deployment_id,omitempty"`
+	DeployError           string    `json:"deploy_error,omitempty"`
 	CreatedAt             time.Time `json:"created_at"`
 	UpdatedAt             time.Time `json:"updated_at"`
 }
@@ -391,7 +400,9 @@ type Certificate struct {
 	DNSConfigJSON string    `json:"-"`
 	CertPEM       string    `json:"-"`
 	KeyPEM        string    `json:"-"`
+	NotBefore     int64     `json:"not_before,omitempty"`
 	NotAfter      int64     `json:"not_after"`
+	Status        string    `json:"status,omitempty"`
 	AutoRenew     bool      `json:"auto_renew"`
 	LastError     string    `json:"last_error"`
 	CreatedAt     time.Time `json:"created_at"`
@@ -572,6 +583,9 @@ type DashboardPullLog struct {
 }
 type InstallInfo struct {
 	DockerManagedCmd string `json:"docker_managed_cmd,omitempty"`
+	PlainDockerCmd   string `json:"plain_docker_cmd,omitempty"`
+	TargetVersion    string `json:"target_version,omitempty"`
+	AssetSource      string `json:"asset_source,omitempty"`
 	HubURL           string `json:"hub_url"`
 	NodeToken        string `json:"node_token"`
 	BinaryCmd        string `json:"binary_cmd"`

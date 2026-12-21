@@ -141,21 +141,29 @@ func newSafeDownloadClient() *http.Client {
 	}
 }
 
-func download(ctx context.Context, client *http.Client, address string) (io.ReadCloser, error) {
+func downloadWithAuth(ctx context.Context, client *http.Client, address, bearerToken string) (io.ReadCloser, string, error) {
 	req, e := http.NewRequestWithContext(ctx, "GET", address, nil)
 	if e != nil {
-		return nil, e
+		return nil, "", e
 	}
 	req.Header.Set("User-Agent", "OrbisHub-Agent")
+	if strings.TrimSpace(bearerToken) != "" {
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(bearerToken))
+	}
 	resp, e := client.Do(req)
 	if e != nil {
-		return nil, e
+		return nil, "", e
 	}
 	if resp.StatusCode != 200 {
 		resp.Body.Close()
-		return nil, fmt.Errorf("release download: %s", resp.Status)
+		return nil, "", fmt.Errorf("release download: %s", resp.Status)
 	}
-	return resp.Body, nil
+	return resp.Body, strings.TrimSpace(resp.Header.Get("X-Asset-SHA256")), nil
+}
+
+func download(ctx context.Context, client *http.Client, address string) (io.ReadCloser, error) {
+	body, _, err := downloadWithAuth(ctx, client, address, "")
+	return body, err
 }
 
 type githubRelease struct {
@@ -199,6 +207,20 @@ func (s *MultiKernelSupervisor) installKernel(parent context.Context, v p.Instal
 	digest := v.SHA256
 	if digest != "" && !model.ValidSHA256(digest) {
 		return errors.New("SHA256 must contain 64 hexadecimal digits")
+	}
+
+	// Optional Hub verified asset cache path (Batch G): try Hub cache first when
+	// strategy is "hub" or "auto" and HubAssetURL + trusted SHA256 are provided.
+	if strings.TrimSpace(v.HubAssetURL) != "" && v.DownloadStrategy != "official" {
+		hubClient := client
+		if hubClient == safeDownloadClient {
+			hubClient = &http.Client{Timeout: 110 * time.Second}
+		}
+		if err := s.installFromHubCache(ctx, k, v, digest, hubClient); err == nil {
+			return nil
+		} else if v.DownloadStrategy == "hub" {
+			return fmt.Errorf("hub asset cache download failed: %w", err)
+		}
 	}
 	releaseURL := "https://api.github.com/repos/" + repo + "/releases/"
 	var release githubRelease
@@ -284,6 +306,55 @@ func (s *MultiKernelSupervisor) installKernel(parent context.Context, v p.Instal
 	e = errors.Join(e, f.Close())
 	if e != nil {
 		return e
+	}
+	return k.installBinary(ctx, bin, s.Observe)
+}
+
+func (s *MultiKernelSupervisor) installFromHubCache(ctx context.Context, k *managed, v p.InstallKernelPayload, expectedDigest string, client *http.Client) error {
+	if !model.ValidSHA256(expectedDigest) {
+		return errors.New("hub asset cache install requires trusted SHA256")
+	}
+	r, headerDigest, err := downloadWithAuth(ctx, client, strings.TrimSpace(v.HubAssetURL), v.AssetAuthToken)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	if headerDigest != "" && !strings.EqualFold(headerDigest, expectedDigest) {
+		return errors.New("hub asset sha256 header mismatch")
+	}
+	dir := filepath.Dir(k.bin)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	stage, err := os.MkdirTemp(dir, "install-hub-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stage)
+	archive := filepath.Join(stage, "archive")
+	f, err := os.Create(archive)
+	if err != nil {
+		return err
+	}
+	h := sha256.New()
+	err = copyBinary(io.MultiWriter(f, h), r)
+	err = errors.Join(err, f.Close())
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(fmt.Sprintf("%x", h.Sum(nil)), expectedDigest) {
+		return errors.New("hub asset sha256 mismatch")
+	}
+	bin := filepath.Join(stage, k.driver.BinaryName())
+	f, err = os.OpenFile(bin, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0700)
+	if err != nil {
+		return err
+	}
+	zipped := v.KernelType == "xray" || strings.HasSuffix(strings.ToLower(v.HubAssetURL), ".zip")
+	err = extractBinary(archive, zipped, k.driver.BinaryName(), f)
+	err = errors.Join(err, f.Close())
+	if err != nil {
+		return err
 	}
 	return k.installBinary(ctx, bin, s.Observe)
 }

@@ -1,24 +1,561 @@
-.hostForm .formGrid {
-  align-items: start;
-  gap: 12px 16px;
+/* Unified 620px Fixed-Height Tabbed Modal System (shared rhythm with UserForm & InboundForm) */
+dialog.hostModalDialog {
+  width: min(620px, 95vw);
+  max-height: min(90dvh, 720px);
 }
-.hostForm section + section {
+dialog.hostModalDialog > .uiDialogHead {
+  height: 50px;
+  padding: 0 22px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+dialog.hostModalDialog > .uiDialogBody {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+dialog.hostModalDialog > .uiDialogFoot {
+  height: 58px;
+  padding: 0 22px;
+}
+
+/* Box-internal Underline Tabs (ZERO Windows scrollbar) */
+.omModalTabs {
+  height: 42px;
+  display: flex;
+  align-items: stretch;
+  gap: 22px;
+  padding: 0 22px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in oklch, var(--muted) 42%, var(--card));
+  overflow: hidden;
+  flex: none;
+}
+.omModalTabs button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 140ms ease;
+}
+.omModalTabs button:hover,
+.omModalTabs button[aria-selected="true"] {
+  color: var(--foreground);
+}
+.omModalTabs button[aria-selected="true"] {
+  font-weight: 620;
+}
+.omModalTabs button[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--primary);
+}
+.omTabPill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1.4;
+  font-weight: 500;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  border: 1px solid var(--border);
+}
+.omModalTabs button[aria-selected="true"] .omTabPill {
+  color: color-mix(in oklch, var(--info) 75%, var(--foreground));
+  border-color: color-mix(in oklch, var(--info) 42%, var(--border));
+  background: color-mix(in oklch, var(--info) 12%, var(--card));
+}
+
+/* Unified 432px Body: fits all primary tabs on 1 screen with ZERO scrollbar */
+.omModalBody {
+  height: 432px;
+  max-height: min(432px, calc(88dvh - 156px));
+  padding: 0 22px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.omTabPane[hidden] {
+  display: none;
+}
+
+.omSection {
+  padding: 13px 0;
+  display: grid;
+  gap: 9px;
+}
+.omSection + .omSection {
   border-top: 1px solid var(--border);
-  padding-top: 16px;
 }
-.hostFormHeading,
-.hostFormWide {
-  grid-column: 1 / -1;
+.omSectionHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 26px;
 }
-.hostForm :is(section, label, input) {
+.omSectionHead h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.omSectionDesc {
+  font-size: 12px;
+  color: var(--muted-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Strict 50% Center-Axis Grids (12px gap aligns 2-col and 4-col center seams!) */
+.omGrid2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+.omGrid4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  column-gap: 12px;
+  row-gap: 8px;
+}
+
+/* Strictly single-line 18px label row */
+.omField {
   min-width: 0;
+  display: grid;
+  align-content: start;
+  gap: 4px;
+}
+.omFieldLabel {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 18px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.omFieldLabel > label,
+.omFieldLabel > span:first-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 500;
+  margin: 0;
+}
+.omFieldMeta {
+  font-size: 11.5px;
+  font-weight: 450;
+  color: var(--muted-foreground);
+  opacity: 0.85;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.omFieldMeta.isOk {
+  color: var(--success);
+  opacity: 1;
+}
+.omFieldMeta.isWarn {
+  color: var(--warning);
+  opacity: 1;
+}
+.omFieldMeta.isInfo {
+  color: var(--info);
+  opacity: 1;
+}
+.omFieldMeta.isDanger {
+  color: var(--destructive);
+  opacity: 1;
+}
+.omFieldMetaBtn {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--info);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.omFieldMetaBtn:hover {
+  text-decoration: underline;
+}
+
+/* Uniform 36px inputs & selects inside redesigned modals */
+.hostModalDialog .omField input:not([type="checkbox"]):not(.switch),
+.hostModalDialog .omField select {
+  width: 100%;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 10px;
+  font-size: 13px;
+  border-radius: 8px;
+}
+
+/* Compact 26px inline header select */
+.omInlineSelect {
+  height: 26px !important;
+  min-height: 26px !important;
+  width: auto !important;
+  max-width: 240px;
+  padding: 0 8px !important;
+  border-radius: 6px !important;
+  font-size: 12px !important;
+  background: var(--muted) !important;
+}
+
+/* Composite 36px Input Group */
+.omInputGroup {
+  display: flex;
+  align-items: center;
+  height: 36px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  overflow: hidden;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+.omInputGroup:focus-within {
+  border-color: var(--ring);
+  box-shadow: 0 0 0 2px color-mix(in oklch, var(--ring) 22%, transparent);
+}
+.omInputGroup > input {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 100% !important;
+  min-height: 0 !important;
+  padding: 0 10px !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  outline: none !important;
+  font-size: 13px;
+}
+.omInputAddonBtn {
+  flex: none;
+  height: 26px;
+  min-height: 26px;
+  margin-inline-end: 4px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 140ms ease, border-color 140ms ease;
+}
+.omInputAddonBtn:hover {
+  color: var(--foreground);
+  border-color: var(--ring);
+}
+.omInputAddonTag {
+  flex: none;
+  margin-inline-end: 6px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 550;
+}
+
+/* Uniform 36px Segmented Control */
+.omSeg {
+  display: inline-flex;
+  align-items: center;
+  width: 100%;
+  height: 36px;
+  padding: 2px;
+  gap: 2px;
+  border-radius: 8px;
+  background: var(--muted);
+  border: 1px solid var(--border);
+}
+.omSeg button {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: all 140ms ease;
+}
+.omSeg button:hover {
+  color: var(--foreground);
+}
+.omSeg button[aria-pressed="true"] {
+  background: var(--card);
+  color: var(--foreground);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+
+.omMonitorNotice {
+  height: 36px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 36px Inline Tag Box + Quick Chips */
+.omTagBox {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 5px;
+  height: 36px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.omTagBox::-webkit-scrollbar {
+  display: none;
+}
+.omTagBox:focus-within {
+  border-color: var(--ring);
+  box-shadow: 0 0 0 2px color-mix(in oklch, var(--ring) 22%, transparent);
+}
+.omTagBox input {
+  border: 0 !important;
+  outline: none !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  flex: 1 1 90px;
+  min-width: 80px;
+  height: 28px !important;
+  min-height: 28px !important;
+  padding: 0 4px !important;
+  font-size: 13px;
+}
+.omTagChip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  background: color-mix(in oklch, var(--info) 12%, var(--card));
+  color: color-mix(in oklch, var(--info) 75%, var(--foreground));
+}
+.omTagChip button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  opacity: 0.75;
+  padding: 0;
+  cursor: pointer;
+  line-height: 1;
+}
+.omTagChip button:hover {
+  opacity: 1;
+}
+
+/* Rounded Preset Chips (identical to UserForm) */
+.omChipRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 3px;
+}
+.omChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: all 140ms ease;
+}
+.omChip:hover {
+  background: var(--muted);
+  color: var(--foreground);
+}
+.omChip[aria-pressed="true"] {
+  background: color-mix(in oklch, var(--info) 11%, var(--card));
+  border-color: color-mix(in oklch, var(--info) 44%, var(--border));
+  color: color-mix(in oklch, var(--info) 75%, var(--foreground));
+  font-weight: 550;
+}
+
+/* 4-col Flat Initialization Tiles */
+.omInitTile {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  height: 48px;
+  padding: 5px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  text-align: start;
+  cursor: pointer;
+  min-width: 0;
+  transition: all 140ms ease;
+}
+.omInitTile:hover:not(:disabled) {
+  background: var(--muted);
+}
+.omInitTile:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.omInitTile[aria-pressed="true"] {
+  border-color: var(--info);
+  background: color-mix(in oklch, var(--info) 9%, var(--card));
+  box-shadow: inset 0 0 0 1px var(--info);
+}
+.omInitTile strong {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.omInitTile small {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.omInitTile[aria-pressed="true"] small {
+  color: color-mix(in oklch, var(--info) 75%, var(--foreground));
+}
+
+/* Quiet Switch Row in Tab 2 */
+.omSwitchRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.omSwitchRow strong {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 550;
+}
+.omSwitchRow small {
+  display: block;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+
+/* Clean Footer */
+.hostCreateFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+}
+.hostContinueCheck {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  user-select: none;
+  margin: 0;
+}
+.hostContinueCheck input {
+  width: 14px;
+  height: 14px;
+  min-height: 0;
+  margin: 0;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+.hostCreateFooterActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Legacy & shared helpers kept for HostDetailHeader, HostRoleBadges, Deployment, Edit impact */
+.hostForm {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+  margin: 0;
 }
 .hostFormSummary,
 .hostImpact {
   background: var(--muted);
   font-size: 12px;
   border-radius: 8px;
-  padding: 12px;
+  padding: 10px 12px;
   overflow-wrap: anywhere;
 }
 .hostFormSummary {
@@ -31,34 +568,20 @@
 .hostFormSummary strong {
   color: var(--foreground);
 }
-@media (max-width: 560px) {
-  .hostForm .formGrid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-.nodeAccessField {
-  min-width: 0;
-  grid-column: 1 / -1;
-}
-.nodeAccessField legend {
-  margin-bottom: 6px;
-  font-size: 13px;
-  font-weight: 540;
-}
-.nodeAccessField .segmented {
+.hostHintBanner {
   display: flex;
-  width: fit-content;
-  max-width: 100%;
   flex-wrap: wrap;
-}
-.nodeAccessField .segmented button {
-  white-space: normal;
-}
-.nodeAccessField small {
-  display: block;
-  margin-top: 6px;
-  color: var(--muted-foreground);
+  align-items: center;
+  gap: 6px 8px;
   font-size: 12px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+}
+.hostHintBanner.isWarn {
+  background: color-mix(in oklch, var(--warning, #d97706) 12%, var(--card));
+  color: var(--foreground);
 }
 .badge.hostAccessBadge {
   flex: none;
@@ -86,4 +609,24 @@
   ) {
   background: color-mix(in oklch, var(--host-access-tone) 11%, var(--card));
   color: color-mix(in oklch, var(--host-access-tone) 72%, var(--foreground));
+}
+.omFieldError {
+  font-size: 11.5px;
+  color: var(--destructive);
+}
+
+@media (max-width: 560px) {
+  .omGrid2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .omGrid4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .hostCreateFooter {
+    flex-wrap: wrap;
+  }
+  dialog.hostModalDialog > .uiDialogFoot {
+    height: auto;
+    padding: 10px 16px;
+  }
 }

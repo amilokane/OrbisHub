@@ -26,30 +26,124 @@ func (b Base) Capabilities() Capabilities {
 		c.Name = "Xray-core"
 		c.ReleaseRepo = "XTLS/Xray-core"
 	}
-	add := func(p, n, t, s string) {
-		v := ProtocolCap{Protocol: p, MultiUser: true, Networks: strings.Fields(n)}
+	add := func(p, n string, transports []TransportCap) {
+		v := ProtocolCap{Protocol: p, MultiUser: true, Networks: strings.Fields(n), Transports: transports}
 		if p == "shadowsocks" {
 			v.MultiUserMethods = []string{"2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm"}
 		}
-		for _, tr := range strings.Fields(t) {
-			v.Transports = append(v.Transports, TransportCap{tr, strings.Fields(s)})
-		}
 		c.Protocols = append(c.Protocols, v)
 	}
-	v := "tcp ws grpc"
-	if xr {
-		v += " xhttp"
+	// Per-transport security matrix (R9): Reality is NOT supported over WebSocket
+	// (Xray rejects "REALITY only supports RAW, XHTTP and gRPC for now"; sing-box
+	// also requires direct TCP/gRPC transport for Reality).
+	vlessTransports := []TransportCap{
+		{Type: "tcp", Securities: []string{"none", "tls", "reality"}},
+		{Type: "ws", Securities: []string{"none", "tls"}},
+		{Type: "grpc", Securities: []string{"none", "tls", "reality"}},
 	}
-	add("vless", "tcp", v, "none tls reality")
-	add("vmess", "tcp", "tcp ws grpc", "none tls")
-	add("trojan", "tcp", "tcp ws grpc", "tls")
-	add("shadowsocks", "tcp udp", "tcp udp", "none")
+	if xr {
+		vlessTransports = append(vlessTransports, TransportCap{Type: "xhttp", Securities: []string{"none", "tls", "reality"}})
+	}
+	add("vless", "tcp", vlessTransports)
+	add("vmess", "tcp", []TransportCap{
+		{Type: "tcp", Securities: []string{"none", "tls"}},
+		{Type: "ws", Securities: []string{"none", "tls"}},
+		{Type: "grpc", Securities: []string{"none", "tls"}},
+	})
+	add("trojan", "tcp", []TransportCap{
+		{Type: "tcp", Securities: []string{"tls"}},
+		{Type: "ws", Securities: []string{"tls"}},
+		{Type: "grpc", Securities: []string{"tls"}},
+	})
+	add("shadowsocks", "tcp udp", []TransportCap{
+		{Type: "tcp", Securities: []string{"none"}},
+		{Type: "udp", Securities: []string{"none"}},
+	})
 	if !xr {
-		add("hysteria2", "udp", "udp", "tls")
-		add("tuic", "udp", "udp", "tls")
-		add("anytls", "tcp", "tcp", "tls")
+		add("hysteria2", "udp", []TransportCap{{Type: "udp", Securities: []string{"tls"}}})
+		add("tuic", "udp", []TransportCap{{Type: "udp", Securities: []string{"tls"}}})
+		add("anytls", "tcp", []TransportCap{{Type: "tcp", Securities: []string{"tls"}}})
 	}
 	return c
+}
+
+// SupportedCombination validates a (kernelType, protocol, transport, security)
+// tuple against the shared capability matrix and optional installed kernel version.
+func SupportedCombination(kernelType, protocol, transport, security, kernelVersion string) error {
+	b := Base{Kind: kernelType}
+	caps := b.Capabilities()
+	var matchedProto *ProtocolCap
+	for i := range caps.Protocols {
+		if caps.Protocols[i].Protocol == protocol {
+			matchedProto = &caps.Protocols[i]
+			break
+		}
+	}
+	if matchedProto == nil {
+		return fmt.Errorf("%s does not support protocol %q", caps.Name, protocol)
+	}
+	if transport == "" && len(matchedProto.Transports) > 0 {
+		transport = matchedProto.Transports[0].Type
+	}
+	var matchedTrans *TransportCap
+	for i := range matchedProto.Transports {
+		if matchedProto.Transports[i].Type == transport {
+			matchedTrans = &matchedProto.Transports[i]
+			break
+		}
+	}
+	if matchedTrans == nil {
+		return fmt.Errorf("%s %s does not support transport %q", caps.Name, protocol, transport)
+	}
+	if security == "" && len(matchedTrans.Securities) > 0 {
+		security = matchedTrans.Securities[0]
+	}
+	if !slices.Contains(matchedTrans.Securities, security) {
+		return fmt.Errorf("%s %s over %s does not support security %q (supported: %s)",
+			caps.Name, protocol, transport, security, strings.Join(matchedTrans.Securities, ", "))
+	}
+	if ver := strings.TrimSpace(kernelVersion); ver != "" {
+		if kernelType == TypeSingbox && protocol == "anytls" && !versionAtLeast(ver, 1, 12, 0) {
+			return fmt.Errorf("anytls requires sing-box >= 1.12.0 (installed: %s)", ver)
+		}
+		if kernelType == TypeXray && transport == "xhttp" && !versionAtLeast(ver, 24, 11, 30) {
+			return fmt.Errorf("xhttp transport requires Xray >= 24.11.30 (installed: %s)", ver)
+		}
+	}
+	return nil
+}
+
+func versionAtLeast(raw string, minMaj, minMin, minPatch int) bool {
+	// Extract first semver/calver triple from strings like "sing-box version 1.14.10" or "Xray 26.11.9 (...)".
+	for _, field := range strings.Fields(raw) {
+		s := strings.TrimPrefix(strings.Trim(field, "(),;"), "v")
+		parts := strings.Split(s, ".")
+		if len(parts) < 2 {
+			continue
+		}
+		maj, e1 := strconv.Atoi(parts[0])
+		minor, e2 := strconv.Atoi(parts[1])
+		if e1 != nil || e2 != nil {
+			continue
+		}
+		patch := 0
+		if len(parts) >= 3 {
+			pStr := parts[2]
+			if idx := strings.IndexAny(pStr, "-+"); idx >= 0 {
+				pStr = pStr[:idx]
+			}
+			patch, _ = strconv.Atoi(pStr)
+		}
+		if maj != minMaj {
+			return maj > minMaj
+		}
+		if minor != minMin {
+			return minor > minMin
+		}
+		return patch >= minPatch
+	}
+	// If version string cannot be parsed (e.g., custom/dev build), don't block.
+	return true
 }
 func (b Base) PortNetworks(i model.Inbound) []string {
 	if i.Protocol == "shadowsocks" {
@@ -74,6 +168,11 @@ func (b Base) Parse(i model.Inbound) (InboundConfig, error) {
 	}
 	if i.SharePort < 0 || i.SharePort > 65535 {
 		return c, errors.New("invalid share port")
+	}
+	if strings.TrimSpace(i.ShareHost) != "" {
+		if _, err := model.NormalizeConnectHost(i.ShareHost); err != nil {
+			return c, fmt.Errorf("invalid share_host: %w", err)
+		}
 	}
 	if c.DefaultUUID != "" {
 		if _, err := uuid.Parse(c.DefaultUUID); err != nil {
@@ -149,6 +248,14 @@ func (b Base) Parse(i model.Inbound) (InboundConfig, error) {
 				if err != nil || pe != nil || host == "" || pn <= 0 || pn > 65535 || c.RealityPrivateKey == "" || len(c.RealityServerNames) == 0 {
 					return c, errors.New("incomplete reality settings")
 				}
+				if _, derr := model.NormalizeConnectHost(host); derr != nil {
+					return c, fmt.Errorf("invalid reality_dest host: %w", derr)
+				}
+				normSNIs, serr := model.NormalizeRealitySNIList(c.RealityServerNames)
+				if serr != nil {
+					return c, fmt.Errorf("invalid reality_server_names: %w", serr)
+				}
+				c.RealityServerNames = normSNIs
 				for _, sid := range c.RealityShortIDs {
 					if len(sid) > 16 || len(sid)%2 != 0 {
 						return c, errors.New("invalid reality_short_ids entry")
@@ -221,8 +328,17 @@ func (c *InboundConfig) normalizeRealityKeys() error {
 	return nil
 }
 
-// Preserve extension fields when filling in the key pair on save or restore.
+// Preserve extension fields when filling in normalized host, SNIs, and key pair on save or restore.
 func (b Base) NormalizeInbound(i *model.Inbound) error {
+	if strings.TrimSpace(i.ShareHost) != "" {
+		normHost, err := model.NormalizeConnectHost(i.ShareHost)
+		if err != nil {
+			return fmt.Errorf("invalid share_host: %w", err)
+		}
+		i.ShareHost = normHost
+	} else {
+		i.ShareHost = ""
+	}
 	c, err := b.Parse(*i)
 	if err != nil || c.Security != "reality" {
 		return err
@@ -233,10 +349,14 @@ func (b Base) NormalizeInbound(i *model.Inbound) error {
 	}
 	priv, _ := json.Marshal(c.RealityPrivateKey)
 	pub, _ := json.Marshal(c.RealityPublicKey)
-	if bytes.Equal(config["reality_private_key"], priv) && bytes.Equal(config["reality_public_key"], pub) {
+	snis, _ := json.Marshal(c.RealityServerNames)
+	if bytes.Equal(config["reality_private_key"], priv) &&
+		bytes.Equal(config["reality_public_key"], pub) &&
+		bytes.Equal(config["reality_server_names"], snis) {
 		return nil
 	}
 	config["reality_private_key"], config["reality_public_key"] = priv, pub
+	config["reality_server_names"] = snis
 	updated, err := json.Marshal(config)
 	if err == nil {
 		i.ConfigJSON = string(updated)
@@ -282,6 +402,9 @@ func (b Base) ExportEndpoints(ctx ExportContext) ([]ProxyEndpoint, error) {
 		host, port := i.ShareHost, i.SharePort
 		if host == "" {
 			host = ctx.Node.Host
+		}
+		if norm, ok := model.IsConnectableHost(host); ok {
+			host = norm
 		}
 		if port == 0 {
 			port = i.Port

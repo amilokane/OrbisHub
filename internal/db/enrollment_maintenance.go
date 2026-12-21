@@ -74,16 +74,39 @@ func hashEnrollCode(code string) string {
 }
 
 func scanEnrollment(r scanner) (e model.AgentEnrollment, err error) {
-	err = r.Scan(&e.ID, &e.NodeID, &e.DeployMethod, &e.Status, &e.ExpiresAt, &e.CopiedAt, &e.ConsumedAt, &e.VerifiedAt, &e.SessionID, &e.AgentVersion, &e.LastError, &e.CreatedAt)
+	err = r.Scan(&e.ID, &e.NodeID, &e.DeployMethod, &e.Status, &e.ExpiresAt, &e.CopiedAt, &e.ConsumedAt, &e.VerifiedAt, &e.HeartbeatAt, &e.ReadyAt, &e.SessionID, &e.SessionBefore, &e.AgentVersion, &e.TargetVersion, &e.ErrorCode, &e.LastError, &e.CreatedAt)
 	return
 }
 
-const enrollmentSelectCols = `id,node_id,deploy_method,status,expires_at,copied_at,consumed_at,verified_at,session_id,agent_version,last_error,created_at`
+const enrollmentSelectCols = `id,node_id,deploy_method,status,expires_at,copied_at,consumed_at,verified_at,heartbeat_at,ready_at,session_id,session_before,agent_version,target_version,error_code,last_error,created_at`
+
+func applyEnrollmentExpiry(e *model.AgentEnrollment) {
+	now := time.Now().Unix()
+	if e.Status == "consumed" && e.ConsumedAt+900 <= now {
+		e.Status = "expired"
+	}
+	if (e.Status == "issued" || e.Status == "copied") && e.ExpiresAt <= now {
+		e.Status = "expired"
+	}
+}
+
+type IssueEnrollmentOptions struct {
+	DeployMethod  string
+	TTL           time.Duration
+	TargetVersion string
+	SessionBefore string
+}
 
 func (s *Store) IssueAgentEnrollment(nodeID int64, deployMethod string, ttl time.Duration) (model.AgentEnrollment, error) {
+	return s.IssueAgentEnrollmentEx(nodeID, IssueEnrollmentOptions{DeployMethod: deployMethod, TTL: ttl})
+}
+
+func (s *Store) IssueAgentEnrollmentEx(nodeID int64, opts IssueEnrollmentOptions) (model.AgentEnrollment, error) {
+	ttl := opts.TTL
 	if ttl <= 0 {
 		ttl = 10 * time.Minute
 	}
+	deployMethod := opts.DeployMethod
 	if deployMethod == "" {
 		deployMethod = "systemd"
 	}
@@ -101,16 +124,19 @@ func (s *Store) IssueAgentEnrollment(nodeID int64, deployMethod string, ttl time
 		return model.AgentEnrollment{}, ErrNodeNotEnrollable
 	}
 	// Revoke any prior unused enrollment codes for this node.
-	if _, err := tx.Exec(`UPDATE agent_enrollments SET status='revoked', candidate_token='' WHERE node_id=? AND status IN ('issued','copied','consumed')`, nodeID); err != nil {
+	if _, err := tx.Exec(`UPDATE agent_enrollments SET status='revoked', candidate_token='', event_token_hash='', download_token_hash='' WHERE node_id=? AND status IN ('issued','copied','consumed')`, nodeID); err != nil {
 		return model.AgentEnrollment{}, err
 	}
 	rawCode := "enroll_" + crypto.RandomHex(24)
+	eventToken := "ev_" + crypto.RandomHex(24)
+	downloadToken := "dl_" + crypto.RandomHex(24)
 	now := time.Now().UTC()
 	exp := now.Add(ttl).Unix()
 	res, err := tx.Exec(`
-		INSERT INTO agent_enrollments(node_id,code_hash,deploy_method,status,expires_at,created_at)
-		VALUES(?,?,?,?,?,?)`,
-		nodeID, hashEnrollCode(rawCode), deployMethod, "issued", exp, now)
+		INSERT INTO agent_enrollments(node_id,code_hash,deploy_method,status,expires_at,target_version,event_token_hash,download_token_hash,session_before,created_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?)`,
+		nodeID, hashEnrollCode(rawCode), deployMethod, "issued", exp, strings.TrimSpace(opts.TargetVersion),
+		HashScopedToken(eventToken), HashScopedToken(downloadToken), strings.TrimSpace(opts.SessionBefore), now)
 	if err != nil {
 		return model.AgentEnrollment{}, err
 	}
@@ -126,6 +152,8 @@ func (s *Store) IssueAgentEnrollment(nodeID int64, deployMethod string, ttl time
 		return model.AgentEnrollment{}, err
 	}
 	e.EnrollCode = rawCode
+	e.EventToken = eventToken
+	e.DownloadToken = downloadToken
 	return e, nil
 }
 
@@ -143,7 +171,7 @@ func (s *Store) MarkEnrollmentCopied(nodeID, enrollmentID int64) (model.AgentEnr
 }
 
 func (s *Store) RevokeNodeEnrollments(nodeID int64) error {
-	_, err := s.DB.Exec(`UPDATE agent_enrollments SET status='revoked', candidate_token='' WHERE node_id=? AND status IN ('issued','copied','consumed')`, nodeID)
+	_, err := s.DB.Exec(`UPDATE agent_enrollments SET status='revoked', candidate_token='', event_token_hash='', download_token_hash='' WHERE node_id=? AND status IN ('issued','copied','consumed')`, nodeID)
 	return err
 }
 
@@ -155,13 +183,7 @@ func (s *Store) LatestAgentEnrollment(nodeID int64) (*model.AgentEnrollment, err
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now().Unix()
-	if e.Status == "consumed" && e.ConsumedAt+900 <= now {
-		e.Status = "expired"
-	}
-	if (e.Status == "issued" || e.Status == "copied") && e.ExpiresAt <= now {
-		e.Status = "expired"
-	}
+	applyEnrollmentExpiry(&e)
 	return &e, nil
 }
 
@@ -275,7 +297,7 @@ func (s *Store) PromoteCandidateToken(nodeID, enrollmentID int64, token, session
 	if token == "" || sessionID == "" || currentStatus != "consumed" || storedCandidate != token {
 		return ErrEnrollmentInvalid
 	}
-	if _, err := tx.Exec(`UPDATE nodes SET token=?, updated_at=? WHERE id=?`, token, now, nodeID); err != nil {
+	if _, err := tx.Exec(`UPDATE nodes SET token=?, active_enrollment_id=?, updated_at=? WHERE id=?`, token, enrollmentID, now, nodeID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`

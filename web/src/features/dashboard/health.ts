@@ -88,20 +88,43 @@ export function kernelShareSummary(summary?: TrafficSummary) {
 }
 
 export function hasConnected(node: Node) {
+  if (node.lifecycle) return node.lifecycle.has_connected;
   return Boolean(node.online || node.last_seen_at || node.agent_version);
+}
+
+export function hostLifecycleState(node: Node): string {
+  if (node.lifecycle?.state) return node.lifecycle.state;
+  if (node.pending_action === "delete") return "deleting";
+  if (node.pending_action === "disable") return "disabling";
+  if (!node.enabled) return "disabled";
+  if (!hasConnected(node)) return "pending_deploy";
+  if (!node.online) return "offline";
+  if (node.monitor_only) return "running";
+  if (kernelIssues(node).length > 0) return "error";
+  if ((node.kernels ?? []).some((k) => k.running)) return "running";
+  return "connected";
+}
+
+export function isPendingDeploy(node: Node): boolean {
+  const st = hostLifecycleState(node);
+  return st === "pending_deploy" || st === "deploying";
 }
 
 export function hostIssues(node: Node, now = Date.now()) {
   const issues: (
     | "offline"
+    | "pending_deploy"
     | "kernel"
     | "disable"
     | "delete"
     | "due"
     | "expired"
   )[] = [];
-  if (node.enabled && !node.online) issues.push("offline");
-  if (kernelIssues(node).length) issues.push("kernel");
+  if (node.enabled && !node.online && !node.pending_action) {
+    if (hasConnected(node)) issues.push("offline");
+    else issues.push("pending_deploy");
+  }
+  if (!node.monitor_only && kernelIssues(node).length) issues.push("kernel");
   if (node.pending_action) issues.push(node.pending_action);
   const days = dueDays(Date.parse(node.expire_at ?? ""), now);
   if (node.enabled && days !== null) issues.push(days <= 0 ? "expired" : "due");
@@ -128,7 +151,8 @@ export function dashboardTodos(
   for (const node of nodes) {
     const issues = hostIssues(node, now);
     if (!issues.length) continue;
-    const deploy = node.enabled && !node.pending_action && !hasConnected(node);
+    const deploy =
+      node.enabled && !node.pending_action && isPendingDeploy(node);
     const tab = deploy
       ? "?tab=overview&action=deploy"
       : issues.includes("kernel")

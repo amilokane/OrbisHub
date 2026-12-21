@@ -54,6 +54,7 @@ type Server struct {
 	unlockProbes          nodeProbeLock
 	ddnsSyncOps           nodeProbeLock
 	subSyncOps            nodeProbeLock
+	initLocks             nodeProbeLock
 	externalPreviews      map[string]*externalPreview // guarded by gate
 	classifier            *routeClassifier
 	linkMu                sync.Mutex
@@ -67,6 +68,8 @@ type Server struct {
 	warpClient            *http.Client
 	ddnsClient            *http.Client
 	ddnsEndpointOverride  *ddnsEndpoints
+	assetCache            *assetCacheManager
+	assetHTTPClient       *http.Client
 	notificationsInFlight sync.Map
 	offlineGrace          time.Duration
 	offline               map[int64]*offlineAlert // protected by WS.mu
@@ -188,6 +191,9 @@ func reply(w http.ResponseWriter, status int, v any) {
 func fail(w http.ResponseWriter, status int, msg string) {
 	reply(w, status, map[string]string{"error": msg})
 }
+func failCode(w http.ResponseWriter, status int, code, msg string) {
+	reply(w, status, map[string]string{"error": msg, "code": code})
+}
 func result(w http.ResponseWriter, v any, e error) {
 	if errors.Is(e, sql.ErrNoRows) {
 		fail(w, 404, "not found")
@@ -280,7 +286,8 @@ func NewServer(cfg config.HubConfig, store *db.Store, webFS fs.FS) *Server {
 		loginLimiter: newLoginGuard(),
 		subLimiter:   newIPLimiter(2, 30),
 		wsLimiter:    newIPLimiter(2, 30),
-		ipGuard:      newIPGuardTracker()}
+		ipGuard:      newIPGuardTracker(),
+		assetCache:   newAssetCacheManager()}
 	s.setSubPath("sub")
 	if settings, err := store.GetAll(); err != nil {
 		log.Printf("load public URL: %v", err)
@@ -291,6 +298,9 @@ func NewServer(cfg config.HubConfig, store *db.Store, webFS fs.FS) *Server {
 	}
 	if err := store.ReconcileTasksOnStartup(); err != nil {
 		log.Printf("reconcile tasks on startup: %v", err)
+	}
+	if err := store.ReconcileInitializationsOnStartup(); err != nil {
+		log.Printf("reconcile initializations on startup: %v", err)
 	}
 	s.offlineGrace = 30 * time.Second
 	s.offline = make(map[int64]*offlineAlert)
@@ -370,11 +380,13 @@ func NewServer(cfg config.HubConfig, store *db.Store, webFS fs.FS) *Server {
 	r.Get("/install/agent.sh", serveScript(deploy.AgentInstallScript))
 	r.Get("/install/host.sh", serveScript(deploy.HostInstallScript))
 	r.Get("/install/agent-docker.sh", serveScript(deploy.DockerInstallScript))
+	r.Get("/install/assets/{component}/{version}/{os}/{arch}", s.serveCachedAsset)
 	issuer := acme.NewLegoIssuer(cfg.DataDir)
 	s.issuer = issuer
 	r.Get("/.well-known/acme-challenge/{token}", issuer.ServeHTTP)
 	r.Get("/ws/agent", s.gateway)
 	r.Post("/api/agent/enroll", s.agentEnroll)
+	r.Post("/api/agent/install-events", s.postAgentInstallEvent)
 	r.Post("/api/auth/login", s.login)
 	r.Post("/api/auth/login/2fa", s.login2FA)
 	a := r.With(s.auth, s.auditMiddleware)
@@ -425,10 +437,12 @@ func NewServer(cfg config.HubConfig, store *db.Store, webFS fs.FS) *Server {
 	a.Get("/api/dashboard", s.dashboard)
 	a.Get("/api/nodes", s.nodes)
 	a.Post("/api/nodes", s.nodes)
+	a.Post("/api/nodes/preview", s.previewCreateNode)
 	for _, method := range []string{"GET", "PUT", "DELETE"} {
 		a.MethodFunc(method, "/api/nodes/{id}", s.node)
 	}
 	a.Post("/api/nodes/{id}/impact", s.nodeImpact)
+	a.Post("/api/nodes/{id}/detect-addresses", s.detectNodeAddresses)
 	a.Post("/api/nodes/{id}/reset-token", s.reset)
 	a.Post("/api/nodes/{id}/probe", s.probeNow)
 	a.Post("/api/nodes/{id}/reality-sni/probe", s.probeRealitySNI)
@@ -440,6 +454,8 @@ func NewServer(cfg config.HubConfig, store *db.Store, webFS fs.FS) *Server {
 	a.Put("/api/nodes/{id}/latency-targets", s.nodeLatencyTargets)
 	a.Get("/api/nodes/{id}/latency/history", s.latencyHistory)
 	a.Get("/api/nodes/{id}/install", s.install)
+	a.Get("/api/nodes/{id}/initialization", s.getNodeInitialization)
+	a.Post("/api/nodes/{id}/initialization/{action}", s.actionNodeInitialization)
 	s.enrollmentMaintenanceRoutes(a)
 	s.taskRoutes(a)
 	s.metricsPoolsRoutes(a)
@@ -451,6 +467,9 @@ func NewServer(cfg config.HubConfig, store *db.Store, webFS fs.FS) *Server {
 	a.Put("/api/settings", s.settings)
 	a.Get("/api/system/update", s.systemUpdateStatus)
 	a.Post("/api/system/update", s.triggerSystemUpdate)
+	a.Get("/api/assets/cache", s.listAssetCacheHandler)
+	a.Post("/api/assets/cache/prefetch", s.prefetchAssetCacheHandler)
+	a.Delete("/api/assets/cache", s.clearAssetCacheHandler)
 	a.Post("/api/nodes/{id}/upgrade", s.upgradeNodeAgent)
 	a.Post("/api/notifications/test", s.testNotification)
 	a.Post("/api/notifications/test-channel", s.testChannelNotification)

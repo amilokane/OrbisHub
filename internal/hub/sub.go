@@ -107,6 +107,10 @@ func (s *Server) publicSubscription(w http.ResponseWriter, r *http.Request) {
 	s.subscription(w, r, chi.URLParam(r, "token"), settings, true)
 }
 func (s *Server) endpoints(u model.User, now time.Time) ([]sub.Endpoint, error) {
+	return s.endpointsWithMode(u, now, true)
+}
+
+func (s *Server) endpointsWithMode(u model.User, now time.Time, requireRuntimeUserGrant bool) ([]sub.Endpoint, error) {
 	if model.UserEffectiveStatus(u, u.Memberships, now.Unix()) != model.MembershipStatusActive {
 		return []sub.Endpoint{}, nil
 	}
@@ -114,9 +118,29 @@ func (s *Server) endpoints(u model.User, now time.Time) ([]sub.Endpoint, error) 
 	if e != nil {
 		return nil, e
 	}
-	ins, e := s.store.SubscriptionInbounds()
-	if e != nil {
-		return nil, e
+	var ins []model.Inbound
+	if requireRuntimeUserGrant {
+		ins, e = s.store.SubscriptionInbounds()
+		if e != nil {
+			return nil, e
+		}
+		ins, e = s.filterInboundsByRuntimeAuth(u, ins)
+		if e != nil {
+			return nil, e
+		}
+	} else {
+		// Dry-run policy preview simulates what the user will receive after saving
+		// and syncing enabled non-failed inbounds (including dedicated relay entries
+		// that currently have zero users).
+		allIns, err := s.store.ListAllInbounds()
+		if err != nil {
+			return nil, err
+		}
+		for _, in := range allIns {
+			if in.Enabled && !in.Isolated && in.PublishStatus != model.PublishStatusFailed {
+				ins = append(ins, in)
+			}
+		}
 	}
 	exts, e := s.store.SubscriptionExternalNodesForUser(u, now.Unix())
 	if e != nil {
@@ -443,8 +467,8 @@ func (s *Server) previewSubscription(w http.ResponseWriter, r *http.Request) {
 		result(w, nil, err)
 		return
 	}
-	names := func(user model.User) ([]string, error) {
-		eps, err := s.endpoints(user, now)
+	names := func(user model.User, proposed bool) ([]string, error) {
+		eps, err := s.endpointsWithMode(user, now, !proposed)
 		if err != nil {
 			return nil, err
 		}
@@ -464,7 +488,7 @@ func (s *Server) previewSubscription(w http.ResponseWriter, r *http.Request) {
 		}
 		return sub.ClientNames(req.Format, eps), nil
 	}
-	before, err := names(u)
+	before, err := names(u, false)
 	if err != nil {
 		fail(w, 400, "unable to render current subscription")
 		return
@@ -501,7 +525,7 @@ func (s *Server) previewSubscription(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	after, err := names(u)
+	after, err := names(u, true)
 	if err != nil {
 		fail(w, 400, "unable to render subscription draft")
 		return

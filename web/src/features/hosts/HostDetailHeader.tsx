@@ -15,7 +15,12 @@ import {
   hostNetworkSummary,
 } from "./HostDetailTelemetry";
 import { HostRoleBadges } from "./HostRoleBadges";
-import { AgentInfo, HostPendingAction, useTCPAlgorithm } from "./HostSummary";
+import {
+  AgentInfo,
+  HostLifecycleBadge,
+  HostPendingAction,
+  useTCPAlgorithm,
+} from "./HostSummary";
 
 function uptime(seconds: number, language: string) {
   const [unit, divisor] =
@@ -176,6 +181,7 @@ export function HostDetailHeader({
             </Badge>
           )}
           <HostRoleBadges node={node} />
+          <HostLifecycleBadge node={node} />
           <HostPendingAction node={node} />
           {node.legacy_host_service && (
             <Badge className="warning" title={t("hostDetail.migrationHint")}>

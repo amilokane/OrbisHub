@@ -384,7 +384,7 @@ func (s *Server) scheduleOfflineLocked(id int64) {
 		if s.offline[id] != alert {
 			return
 		}
-		if err != nil || !node.Enabled || s.WS.peers[id] != nil || (maint != nil && maint.PauseAlerts) {
+		if err != nil || !node.Enabled || s.WS.peers[id] != nil || (maint != nil && maint.PauseAlerts) || (node.LastSeenAt == nil && strings.TrimSpace(node.AgentVersion) == "") {
 			delete(s.offline, id)
 			return
 		}

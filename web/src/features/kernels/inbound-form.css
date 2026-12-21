@@ -1,280 +1,246 @@
+/* Unified 620px × 582px Inbound Creation/Edit Dialog (matching Host & User Modals) */
 dialog.uiDialog:has(.inboundWizard) {
-  width: min(700px, 94vw);
+  width: min(620px, 95vw);
+  max-height: min(90dvh, 720px);
 }
-dialog.uiDialog:has(.inboundWizard) .uiDialogBody {
-  --wizard-gutter: clamp(12px, 3vw, 20px);
-  padding: 16px var(--wizard-gutter) 0;
-  overflow-y: auto;
-  scroll-padding-block: 12px 76px;
-  scrollbar-width: thin;
+dialog.uiDialog:has(.inboundWizard) > .uiDialogHead {
+  height: 50px;
+  padding: 0 22px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
 }
+dialog.uiDialog:has(.inboundWizard) > .uiDialogBody {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
 .inboundWizard {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  margin-top: 0;
-  gap: 10px;
+  min-height: 0;
+  flex: 1;
+  margin: 0;
 }
 .inboundWizard .inboundFields {
-  height: auto;
-  max-height: none;
-  overflow: visible;
+  border: 0;
   padding: 0;
   margin: 0;
-  border: 0;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 14px;
-}
-.inboundWizard .formActions {
-  position: sticky;
-  bottom: 0;
-  z-index: 2;
-  align-items: center;
-  margin-inline: calc(-1 * var(--wizard-gutter));
-  padding: 12px var(--wizard-gutter);
-  border-top: 1px solid var(--border);
-  background: color-mix(in oklch, var(--muted) 32%, var(--card));
-}
-.wizardSummary {
   min-width: 0;
-  margin-inline-end: auto;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-size: 12px;
-  color: var(--muted-foreground);
-}
-.wizardSummary span {
-  font-family: var(--font-mono);
-  color: var(--foreground);
-}
-.inboundWizard label,
-.wizardInputField {
-  min-width: 0;
-  display: grid;
-  align-content: start;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 5px;
-}
-.inboundWizard .formGrid {
-  gap: 10px 12px;
-}
-.inboundWizard .wizardNameRow {
-  grid-template-columns: minmax(0, 1.8fr) minmax(0, 0.9fr);
-}
-.inboundWizard .wizardRealityRow {
-  grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr);
-}
-.inboundWizard h3 {
-  font-size: 13px;
-}
-.wizardNotice {
+  min-height: 0;
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 7px;
-  background: color-mix(in oklch, var(--warning) 8%, var(--card));
-  border: 1px solid color-mix(in oklch, var(--warning) 25%, var(--border));
-  border-radius: 7px;
-  padding: 8px 10px;
-  font-size: 12px;
+  flex-direction: column;
+  flex: 1;
 }
-.wizardNotice > svg {
-  color: var(--warning);
-}
-.wizardNotice a {
-  margin-inline-start: auto;
-  font-weight: 600;
-}
-.presetSection,
-.credentialSection,
-.wizardAdvancedBody:not([hidden]) {
+
+/* Tighter section rhythm on Inbound Tab 1 so Host/Kernel + 4x2 Presets + 2 Rows + Summary = ~420px <= 432px */
+.wizardSection {
+  padding: 11px 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
   gap: 9px;
 }
-.presetGrid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 7px;
-}
-.presetTile.btn {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  align-content: start;
-  gap: 4px;
-  text-align: start;
-  padding: 9px;
-  line-height: 1.35;
-  overflow-wrap: anywhere;
-}
-.presetTile[aria-pressed="true"] {
-  border-color: var(--info);
-  background: color-mix(in oklch, var(--info) 7%, var(--card));
-}
-.presetTitle {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px;
-  font-weight: 650;
-  font-size: 12px;
-}
-.presetTitle > svg {
-  flex: none;
-  color: var(--info);
-}
-.presetTitle:has(small) {
-  flex-wrap: wrap;
-}
-.presetTitle > small {
-  font-size: 10px;
-  font-weight: 550;
-  overflow-wrap: normal;
-}
-.presetTile > small,
-.wizardInputField small {
-  font-size: 11px;
-  font-weight: 400;
-}
-.wizardTextButton.btn {
-  min-height: 26px;
-  border: 0;
-  background: transparent;
-  color: var(--muted-foreground);
-  font-size: 12px;
-  padding: 2px 3px;
-  gap: 5px;
-}
-.wizardTextButton.btn:hover {
-  color: var(--foreground);
-  background: var(--muted);
-}
-.wizardInputGroup {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  padding-inline-end: 2px;
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  background: var(--card);
-}
-.wizardInputGroup:focus-within {
-  border-color: var(--ring);
-  outline: 2px solid color-mix(in oklch, var(--ring) 28%, transparent);
-  outline-offset: 1px;
-}
-.wizardInputGroup input {
-  flex: 1 1 0;
-  min-height: 33px;
-  padding-inline: 10px 0;
-  border: 0;
-  background: transparent;
-  outline: none;
-  font-size: 13px;
-}
-.wizardInputGroup .iconBtn {
-  color: var(--muted-foreground);
-}
-.wizardInputGroup .iconBtn:hover {
-  color: var(--foreground);
-}
-.sniStatus:not(:empty),
-.sniStatus > span {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-}
-.sniStatus:not(:empty) {
-  flex: none;
-  padding: 2px 6px;
-  border-radius: 99px;
-  color: var(--muted-foreground);
-  background: var(--muted);
-  font-size: 11px;
-  font-weight: 550;
-  white-space: nowrap;
-}
-.sniStatus[data-tone="pass"] {
-  --sni-tone: var(--success);
-}
-.wizardInputField [data-tone="warn"] {
-  --sni-tone: var(--warning);
-}
-.wizardInputField [data-tone="fail"] {
-  --sni-tone: var(--destructive);
-}
-.wizardInputField .sniStatus:not(:empty):not([data-tone="busy"]) {
-  color: color-mix(in oklch, var(--sni-tone) 76%, var(--foreground));
-  background: color-mix(in oklch, var(--sni-tone) 12%, var(--card));
-}
-.wizardInputField .sniIssue {
-  color: color-mix(in oklch, var(--sni-tone) 75%, var(--foreground));
-  overflow-wrap: anywhere;
-}
-.credentialSection input,
-.inboundWizard textarea {
-  font: 12px / 1.5 var(--font-mono);
-}
-.credentialSection input[name="reality_public_key"] {
-  color: var(--muted-foreground);
-  background: color-mix(in oklch, var(--muted) 60%, var(--card));
-}
-.credentialSection > .row {
-  flex-wrap: wrap;
-  gap: 4px 10px;
-}
-.credentialSection > .row output {
-  font-size: 12px;
-  color: var(--muted-foreground);
-}
-.inboundWizard .wizardKeyGrid {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 0.86fr);
-}
-.wizardAdvanced {
+.wizardSection + .wizardSection {
   border-top: 1px solid var(--border);
 }
-.wizardDisclosure.btn {
-  width: 100%;
-  min-height: 36px;
+.wizardPresetSection {
+  gap: 8px;
+}
+.wizardSectionHead {
+  display: flex;
+  align-items: center;
   justify-content: space-between;
-  border: 0;
-  padding-inline: 3px;
-  border-radius: 3px;
+  gap: 10px;
+  min-height: 20px;
 }
-.wizardRotated {
-  transform: rotate(180deg);
+.wizardSectionHead h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
 }
-.wizardAdvancedBody {
-  padding-block: 6px;
+.wizardStackTag {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-@media (width < 580px) {
-  .presetGrid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .inboundWizard .wizardRealityRow,
-  .inboundWizard .wizardKeyGrid {
-    grid-template-columns: minmax(0, 1fr);
-  }
+
+/* Uniform 36px inputs & selects inside InboundForm */
+.inboundWizard .omField input:not([type="checkbox"]):not(.switch),
+.inboundWizard .omField select {
+  width: 100%;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 10px;
+  font-size: 13px;
+  border-radius: 8px;
+}
+.inboundWizard textarea {
+  width: 100%;
+  min-height: 76px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font: 12px / 1.5 var(--font-mono);
+}
+
+/* 4×2 All-Visible Compact Preset Cards (46px height, 12px column-gap aligns dead-center with 1fr:1fr!) */
+.wizardPresetTile {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  height: 46px;
+  padding: 4px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  text-align: start;
+  cursor: pointer;
+  min-width: 0;
+  transition: all 140ms ease;
+}
+.wizardPresetTile:hover:not(:disabled) {
+  background: var(--muted);
+}
+.wizardPresetTile:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.wizardPresetTile[aria-pressed="true"] {
+  border-color: var(--info);
+  background: color-mix(in oklch, var(--info) 9%, var(--card));
+  box-shadow: inset 0 0 0 1px var(--info);
+}
+.wizardPresetTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
+}
+.wizardPresetTop strong {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wizardPresetStar {
+  flex: none;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--info);
+}
+.wizardPresetTile small {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Compact 32px Connection Summary Bar */
+.wizardSummaryBar {
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  min-width: 0;
+}
+.wizardSummaryLeft {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--muted-foreground);
+}
+.wizardSummaryLeft code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+.wizardSummaryScope {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Inline switch box matching 36px input height in Tab 2 */
+.wizardSwitchBox {
+  height: 36px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.wizardSwitchItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--foreground);
+  cursor: pointer;
+  margin: 0;
+  white-space: nowrap;
+}
+
+/* Compact validation alert bar */
+.wizardAlertStrip {
+  margin: 0 22px 8px;
+  padding: 7px 11px;
+  border-radius: 8px;
+  font-size: 12px;
+  background: color-mix(in oklch, var(--destructive) 10%, var(--card));
+  border: 1px solid color-mix(in oklch, var(--destructive) 30%, var(--border));
+  color: var(--destructive);
+}
+
+/* Unified 58px Footer matching Host & User Modals */
+.inboundWizard .formActions {
+  flex: none;
+  height: 58px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 22px;
+  border-top: 1px solid var(--border);
+  background: color-mix(in oklch, var(--muted) 38%, var(--card));
+}
+.wizardFooterBtns {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+
+/* Deployment Progress Panel padding inside 0-padding dialog body */
+.wizardDeployPanel {
+  padding: 18px 22px;
+}
+
+@media (max-width: 560px) {
   .inboundWizard .formActions {
+    height: auto;
     flex-wrap: wrap;
-    padding-block: 9px;
-  }
-  .wizardSummary {
-    flex-basis: 100%;
-  }
-  dialog.uiDialog:has(.inboundWizard) .uiDialogBody {
-    scroll-padding-bottom: 98px;
-  }
-}
-@media (width < 400px) {
-  .presetGrid,
-  .inboundWizard .formGrid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .presetTile.btn {
-    gap: 1px;
-    padding: 6px 9px;
+    padding: 10px 16px;
   }
 }

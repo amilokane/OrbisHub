@@ -56,6 +56,7 @@ func TestExternalImportAndPortal(t *testing.T) {
 	f.request("POST", "/api/relays", fmt.Sprintf(`{"name":"chain","mode":"client_chain","entry_inbound_id":%d,"exit_type":"external","exit_external_id":%d}`, in.ID, ext.ID), 201, nil)
 	var u model.User
 	f.request("POST", "/api/users", `{"username":"subscriber"}`, 201, &u)
+	f.confirmInbounds(n.ID, "singbox")
 	var portal struct {
 		Endpoints []struct {
 			Name, Source, URI string

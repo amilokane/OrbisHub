@@ -5,7 +5,7 @@
 <p><strong>轻量、单二进制、控制面与数据面分离的自托管代理节点与订阅管理平台</strong></p>
 
 <p>
-  <a href="internal/version/version.go"><img src="https://img.shields.io/badge/version-1.6.9-2563eb?style=flat-square" alt="Version" /></a>
+  <a href="internal/version/version.go"><img src="https://img.shields.io/badge/version-1.7.2-2563eb?style=flat-square" alt="Version" /></a>
   <a href="go.mod"><img src="https://img.shields.io/badge/Go-1.27+-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go" /></a>
   <a href="web/package.json"><img src="https://img.shields.io/badge/React_19-TypeScript-3178C6?style=flat-square&logo=react&logoColor=white" alt="Frontend" /></a>
   <a href="internal/db"><img src="https://img.shields.io/badge/SQLite-WAL-003B57?style=flat-square&logo=sqlite&logoColor=white" alt="SQLite" /></a>
@@ -98,45 +98,71 @@ docker compose -f deploy/docker-compose.hub.yml up -d --build
 
 </details>
 
-### 2. 安装节点 Agent
+### 2. 新建主机与安装节点 Agent
 
-在控制台的 **主机** 页面新建并启用主机，部署弹窗会自动打开。选择 Linux 裸机或 Docker 容器，复制含 Token 的命令到目标服务器执行。Agent 上线后，点击 **安装内核** 继续配置。
+在控制台的 **主机** 页面新建主机：
+
+- **快速创建**：仅填写主机名称即可保存并进入部署（节点地址可留空，待上线后通过「公网地址检测」逐项采用 IPv4/IPv6 或手动补全）。支持标准节点、中转节点、家宽落地、**仅监控**用途，提交携带 `Idempotency-Key` 防止双击/重试重复建机。
+- **从模板或已有主机创建**：预览模板快照（源主机删除后仍可用）与目标差异，校验 `source_revision` 并在目标主机重新生成独立节点身份与入站凭据。
+- **首次上线自动初始化**：支持仅安装 Agent、自动安装 `sing-box`/`Xray`/双内核、自动应用入站套装或主机模板；计划持久化在 Hub 端，刷新页面、断线重连或 Hub 重启后可继续核验与重试。
+
+启用主机后在部署弹窗按需签发**一次性安装码**（默认有效期 10 分钟，消费后握手窗 15 分钟；兼容长期 Token 置于高级/手动模式）：
 
 ```bash
-# 方式 A：Linux systemd 一键安装（零 Docker，推荐）
-curl -fsSL https://hub.example.com/install/agent.sh \
-  | sudo bash -s -- --hub-url https://hub.example.com --node-token '<NODE_TOKEN>'
+# 方式 A：Linux systemd 一键安装（零 Docker，推荐；含环境检查、阶段上报、60s 就绪核验与失败回退）
+curl -fsSLg 'https://hub.example.com/install/agent.sh' \
+  | sudo bash -s -- --hub-url 'https://hub.example.com' --enroll-code '<ENROLL_CODE>' --event-token '<EVENT_TOKEN>' --asset-token '<DOWNLOAD_TOKEN>'
 ```
 
 ```bash
-# 方式 B · Docker + Hysteria2 端口跳跃（需要 systemd 和 Docker Compose v2）
-curl -fsSL https://hub.example.com/install/agent-docker.sh \
-  | sudo bash -s -- https://hub.example.com '<NODE_TOKEN>'
+# 方式 B · 普通 Docker 一键安装（无需 systemd 与 Compose，保留并复用数据卷）
+curl -fsSLg 'https://hub.example.com/install/agent-docker.sh' \
+  | sudo bash -s -- --plain --hub-url 'https://hub.example.com' --node-id '<NODE_ID>' --enroll-code '<ENROLL_CODE>' --event-token '<EVENT_TOKEN>'
 ```
 
 ```bash
-# 方式 C · 单独启动 Docker Agent
-docker run -d --name orbishub-agent --restart unless-stopped \
+# 方式 C · Docker + Hysteria2 端口跳跃（需要 systemd 和 Docker Compose v2）
+curl -fsSLg 'https://hub.example.com/install/agent-docker.sh' \
+  | sudo bash -s -- --managed --hub-url 'https://hub.example.com' --node-id '<NODE_ID>' --enroll-code '<ENROLL_CODE>' --event-token '<EVENT_TOKEN>' --asset-token '<DOWNLOAD_TOKEN>'
+```
+
+```bash
+# 方式 D · 原始 docker run（高级/兼容模式；也可将 ORBISHUB_ENROLL_CODE 替换为长期 ORBISHUB_NODE_TOKEN）
+docker run -d --name orbishub-agent-node-<NODE_ID> --restart unless-stopped \
   --network host --cap-add NET_RAW --cap-add NET_BIND_SERVICE \
   -e ORBISHUB_HOST_NETWORK=1 \
   -e ORBISHUB_HUB_URL=https://hub.example.com \
-  -e ORBISHUB_NODE_TOKEN='<NODE_TOKEN>' \
-  -v orbishub-agent-data:/agent-data \
+  -e ORBISHUB_ENROLL_CODE='<ENROLL_CODE>' \
+  -e ORBISHUB_NODE_ID='<NODE_ID>' \
+  -v orbishub-agent-node-<NODE_ID>-data:/agent-data \
   ghcr.io/amilokane/orbishub-agent:latest
 ```
 
-### 3. 主机管理与旧节点迁移
+> [!NOTE]
+> - **受限网络 Hub 资产缓存**：可在 **设置 → 系统更新 → Hub 资产校验缓存** 预取并按官方 SHA-256 校验 `orbishub`、`singbox`、`xray`（`linux/amd64`、`linux/arm64`）。无法直连 GitHub 的 VPS 安装 Agent 或部署内核时将自动优先命中 Hub 已校验缓存；Docker 镜像仍从容器镜像仓库拉取。
+> - **同机重装与身份保护**：Agent 注册阶段写入独立候选文件 `agent-identity.candidate.json`，仅在收到 Hub 匹配本次启动标识的 `hello_confirmed` 回执后原子晋升为 `agent-identity.json`，并在首次心跳后写入就绪信号。晋升前失败或过期安装码不会覆盖已确认身份，重装失败自动回退服务与配置；排障可查看 `journalctl -u orbishub-agent -n 80 --no-pager`（systemd）或 `docker logs --tail 80 <container>` / `docker compose logs --tail 80 agent`。
+
+### 3. 托管节点部署、发布门禁与升级回退
+
+- **新建节点与入站套装**：在 **节点管理 → 托管节点** 或 **主机详情 → 入站** 新建单条节点或部署入站套装。系统统一执行协议/传输/安全/内核版本兼容矩阵校验、端口（区分 TCP/UDP 共存、转发保留端口与跳跃范围）预检、证书有效期/私钥/SNI 核验以及连接地址（域名/IPv4/裸 IPv6）规范化。主机缺少目标内核时支持自动补装，离线主机支持显式排队待上线后执行；单条与套装提交均支持 `Idempotency-Key` 幂等重放与逐项失败重试。
+- **运行态发布门禁与故障隔离**：所有新建或变更的启用入站默认处于「待发布」，必须经目标内核实际启动、配置哈希 ACK 匹配且后续心跳确认运行后才进入公开订阅、门户与分享 URI。当新入站导致整份内核配置被拒绝时，Hub 自动隔离失败项并立即重推其余健康线路与授权，保障既有用户连接与流量不受影响；用户撤权即时生效。
+
+**从 v1.6.9 升级到 v1.7.2**：
+
+1. 在控制台导出 JSON 备份，并确认数据目录已自动生成升级前快照（`*.before-upgrade-*.sqlite`）。
+2. **先升级 Hub**（数据库自动由 Schema 20 迁移至 Schema 22，存量入站会重新核验运行配置后恢复公开）。
+3. **再分批升级 Agent**（控制台系统更新 / 机群任务或重新执行安装器；支持旧版 Agent 兼容接入）。
+4. **回退步骤**：停止新 Hub，恢复升级前的二进制与 `*.before-upgrade-*.sqlite` 快照后再启动旧 Hub；对升级期间已轮换过身份的节点重新签发安装码或执行重连即可恢复。
+
+<details>
+<summary>v1.6.8 及更早节点迁移与常规主机管理说明</summary>
 
 从 v1.6.9 起，主机详情包含 **概览、入站、内核、网络**。Linux Agent 通过心跳上报默认 TCP 拥塞算法。主机列表和详情顶部显示只读标签，离线或缺少采样时隐藏。管理员在 VPS 上维护拥塞算法、队列和缓冲区。使用宿主机网络的 Docker 容器需设置 `ORBISHUB_HOST_NETWORK=1` 才会上报算法。
 
 - **概览 → 延迟质量 → ⋯ → 节点间测速**　选择接收节点和载荷上限，点击「开始测速」才会发送真实流量。两台 Linux 节点需有不同的同协议族公网地址，接收端的临时 TCP 高端口须可达。可重新打开弹窗查看进度或取消任务。协议开销和重传另计。
 - **入站 → Hysteria2**　填写跳跃端口范围和间隔。主机规则同步状态适用于同一主机的全部跳跃规则，失败原因和重试时间见概览。端口跳跃需要宿主机服务和 `nftables` 或 `iptables`。systemd 安装器会同时安装非特权 Agent 和宿主机服务，后者还负责托管升级。
 
-**从 v1.6.8 升级时，先升级 Hub，再在节点上运行新版安装器。** Hub 将数据库升级到 Schema 20 并移除调优操作记录。若需回退 Hub，请配套还原数据库旁的 `*.before-upgrade-*.sqlite` 快照。
-
-保留原服务和日志，等在途升级完成。安装器停止旧服务时，旧服务会尝试恢复未确认的改动。若存在恢复冲突或日志损坏，请查看旧服务日志，处理后重试。已确认的参数保留当前运行值，迁移后由系统配置和管理员脚本决定启动值。**重启前请将希望长期生效的参数写入自己的持久化配置。**
-
-已有 `/etc/orbishub-agent.env` 的 systemd 节点运行以下命令，复用 Hub 地址、节点身份和数据目录。通过旧面板的托管升级路径替换二进制后，仍需执行一次该命令，完成服务名、Socket 和升级触发器交接。迁移备份位于 `/var/lib/orbishub-host/install.*`。
+**从 v1.6.8 升级时，先升级 Hub，再在节点上运行新版安装器。** 已有 `/etc/orbishub-agent.env` 的 systemd 节点运行以下命令，复用 Hub 地址、节点身份和数据目录。通过旧面板的托管升级路径替换二进制后，仍需执行一次该命令，完成服务名、Socket 和升级触发器交接。迁移备份位于 `/var/lib/orbishub-host/install.*`。
 
 ```bash
 curl -fsSL https://hub.example.com/install/agent.sh | sudo bash
@@ -150,6 +176,8 @@ stat -c %g /run/orbishub-host/control.sock
 ```
 
 将原容器的旧挂载替换为 `/run/orbishub-host:/run/orbishub-host:ro`，用上方输出的数字设置 `ORBISHUB_HOST_GID`，移除旧的 `ORBISHUB_TUNING_GID`，沿用原 Compose 项目和数据卷重建容器。独立服务使用自定义访问组时，可通过 `/install/host.sh` 的 `--bin` 和 `--group` 指定新版 Linux 可执行文件和原访问组。
+
+</details>
 
 ## 协议支持
 

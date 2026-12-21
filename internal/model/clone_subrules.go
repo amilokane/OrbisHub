@@ -29,15 +29,19 @@ type HostClonePreview struct {
 }
 
 type HostTemplate struct {
-	ID                 int64     `json:"id"`
-	Name               string    `json:"name"`
-	Description        string    `json:"description"`
-	SourceNodeID       int64     `json:"source_node_id,omitempty"`
-	RoutingJSON        string    `json:"routing_json,omitempty"`
-	InboundsJSON       string    `json:"inbounds_json,omitempty"`
-	LatencyTargetsJSON string    `json:"latency_targets_json,omitempty"`
-	CreatedAt          time.Time `json:"created_at"`
-	UpdatedAt          time.Time `json:"updated_at"`
+	ID                 int64                `json:"id"`
+	Name               string               `json:"name"`
+	Description        string               `json:"description"`
+	SourceNodeID       int64                `json:"source_node_id,omitempty"`
+	SchemaVersion      int                  `json:"schema_version,omitempty"`
+	Revision           string               `json:"revision,omitempty"`
+	ProfileJSON        string               `json:"profile_json,omitempty"`
+	RoutingJSON        string               `json:"routing_json,omitempty"`
+	InboundsJSON       string               `json:"inbounds_json,omitempty"`
+	LatencyTargetsJSON string               `json:"latency_targets_json,omitempty"`
+	Summary            *HostTemplateSummary `json:"summary,omitempty"`
+	CreatedAt          time.Time            `json:"created_at"`
+	UpdatedAt          time.Time            `json:"updated_at"`
 }
 
 type VisualProxyGroupRule struct {

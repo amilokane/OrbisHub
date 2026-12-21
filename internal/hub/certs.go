@@ -16,10 +16,20 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func (s *Server) certRoutes(a chi.Router) {
-	a.Get("/api/certificates", func(w http.ResponseWriter, r *http.Request) { v, e := s.store.ListCertificates(); result(w, v, e) })
+	a.Get("/api/certificates", func(w http.ResponseWriter, r *http.Request) {
+		v, e := s.store.ListCertificates()
+		if e == nil {
+			now := time.Now()
+			for i := range v {
+				EnrichCertificateStatus(&v[i], now)
+			}
+		}
+		result(w, v, e)
+	})
 	a.Post("/api/certificates", s.certificate)
 	a.Put("/api/certificates/{id}", s.certificate)
 	a.Delete("/api/certificates/{id}", s.certificate)

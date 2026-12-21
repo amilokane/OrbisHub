@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/orbishub/orbishub/internal/model"
 )
@@ -39,7 +40,7 @@ func migrateSchemaV15(tx *sql.Tx) error {
 }
 
 func (s *Store) ListHostTemplates() ([]model.HostTemplate, error) {
-	rows, err := s.Reader().Query(`SELECT id,name,description,source_node_id,routing_json,inbounds_json,latency_targets_json,created_at,updated_at
+	rows, err := s.Reader().Query(`SELECT id,name,description,source_node_id,schema_version,revision,profile_json,routing_json,inbounds_json,latency_targets_json,created_at,updated_at
 		FROM host_templates ORDER BY id DESC`)
 	if err != nil {
 		return nil, err
@@ -48,7 +49,7 @@ func (s *Store) ListHostTemplates() ([]model.HostTemplate, error) {
 	out := []model.HostTemplate{}
 	for rows.Next() {
 		var ht model.HostTemplate
-		if err := rows.Scan(&ht.ID, &ht.Name, &ht.Description, &ht.SourceNodeID, &ht.RoutingJSON, &ht.InboundsJSON, &ht.LatencyTargetsJSON, &ht.CreatedAt, &ht.UpdatedAt); err != nil {
+		if err := rows.Scan(&ht.ID, &ht.Name, &ht.Description, &ht.SourceNodeID, &ht.SchemaVersion, &ht.Revision, &ht.ProfileJSON, &ht.RoutingJSON, &ht.InboundsJSON, &ht.LatencyTargetsJSON, &ht.CreatedAt, &ht.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, ht)
@@ -60,8 +61,14 @@ func (s *Store) CreateHostTemplate(ht model.HostTemplate) (model.HostTemplate, e
 	if ht.InboundsJSON == "" {
 		ht.InboundsJSON = "[]"
 	}
-	res, err := s.DB.Exec(`INSERT INTO host_templates(name,description,source_node_id,routing_json,inbounds_json,latency_targets_json)
-		VALUES(?,?,?,?,?,?)`, ht.Name, ht.Description, ht.SourceNodeID, ht.RoutingJSON, ht.InboundsJSON, ht.LatencyTargetsJSON)
+	if ht.ProfileJSON == "" {
+		ht.ProfileJSON = "{}"
+	}
+	if ht.SchemaVersion <= 0 {
+		ht.SchemaVersion = 2
+	}
+	res, err := s.DB.Exec(`INSERT INTO host_templates(name,description,source_node_id,schema_version,revision,profile_json,routing_json,inbounds_json,latency_targets_json)
+		VALUES(?,?,?,?,?,?,?,?,?)`, ht.Name, ht.Description, ht.SourceNodeID, ht.SchemaVersion, ht.Revision, ht.ProfileJSON, ht.RoutingJSON, ht.InboundsJSON, ht.LatencyTargetsJSON)
 	if err != nil {
 		return ht, err
 	}
@@ -71,8 +78,8 @@ func (s *Store) CreateHostTemplate(ht model.HostTemplate) (model.HostTemplate, e
 
 func (s *Store) GetHostTemplate(id int64) (model.HostTemplate, error) {
 	var ht model.HostTemplate
-	err := s.Reader().QueryRow(`SELECT id,name,description,source_node_id,routing_json,inbounds_json,latency_targets_json,created_at,updated_at
-		FROM host_templates WHERE id = ?`, id).Scan(&ht.ID, &ht.Name, &ht.Description, &ht.SourceNodeID, &ht.RoutingJSON, &ht.InboundsJSON, &ht.LatencyTargetsJSON, &ht.CreatedAt, &ht.UpdatedAt)
+	err := s.Reader().QueryRow(`SELECT id,name,description,source_node_id,schema_version,revision,profile_json,routing_json,inbounds_json,latency_targets_json,created_at,updated_at
+		FROM host_templates WHERE id = ?`, id).Scan(&ht.ID, &ht.Name, &ht.Description, &ht.SourceNodeID, &ht.SchemaVersion, &ht.Revision, &ht.ProfileJSON, &ht.RoutingJSON, &ht.InboundsJSON, &ht.LatencyTargetsJSON, &ht.CreatedAt, &ht.UpdatedAt)
 	return ht, err
 }
 
@@ -195,8 +202,19 @@ func (s *Store) CloneNode(sourceID int64, req model.HostCloneRequest, key string
 		raw, _ := json.Marshal(map[string]any{"error": "clone preflight detected conflicts", "preview": prev})
 		return raw, false, ErrCloneConflict
 	}
-	if _, err = createInboundsTx(tx, planned); err != nil {
+	createdInbounds, err := createInboundsTx(tx, planned)
+	if err != nil {
 		return nil, false, err
+	}
+	nowUnix := time.Now().Unix()
+	for _, ci := range createdInbounds {
+		if !ci.Enabled {
+			continue
+		}
+		if _, err := tx.Exec(`INSERT OR REPLACE INTO inbound_publish_states(inbound_id,node_id,kernel_type,publish_status,isolated,updated_at) VALUES(?,?,?,'pending',0,?)`,
+			ci.ID, ci.NodeID, ci.KernelType, nowUnix); err != nil {
+			return nil, false, err
+		}
 	}
 	if req.IncludeRouting && src.Routing != nil {
 		if err = setNodeRouting(tx, dst.ID, src.Routing); err != nil {

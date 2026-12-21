@@ -8,7 +8,7 @@ export function HostRoleBadges({
   node,
   compact = false,
 }: {
-  node: Pick<Node, "node_role" | "access_mode" | "routing">;
+  node: Pick<Node, "node_role" | "access_mode" | "routing" | "monitor_only">;
   compact?: boolean;
 }) {
   const { t } = useTranslation();
@@ -18,6 +18,11 @@ export function HostRoleBadges({
   const restricted = strict || node.routing?.block_cn_inbound;
   return (
     <>
+      {node.monitor_only && (
+        <Badge className="hostAccessBadge">
+          {t("hostAccess.monitorOnlyBadge")}
+        </Badge>
+      )}
       {(role === "relay" || role === "residential") && (
         <Badge className={`hostAccessBadge hostRole-${role}`}>
           {t(

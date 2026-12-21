@@ -28,7 +28,7 @@ var schema string
 //go:embed schema_v5.sql
 var schemaV5 string
 
-const SchemaVersion = 20
+const SchemaVersion = 22
 
 type Store struct {
 	DB          *sql.DB
@@ -318,8 +318,24 @@ func (s *Store) migrate() error {
 			return e
 		}
 	}
+	if v < 21 {
+		if e = migrateSchemaV21(tx); e != nil {
+			return e
+		}
+		if _, e = tx.Exec(`INSERT INTO schema_migrations VALUES(21)`); e != nil {
+			return e
+		}
+	}
 	if e = migrateLatencyEndpoints(tx); e != nil {
 		return e
+	}
+	if v < 22 {
+		if e = migrateSchemaV22(tx); e != nil {
+			return e
+		}
+		if _, e = tx.Exec(`INSERT INTO schema_migrations VALUES(22)`); e != nil {
+			return e
+		}
 	}
 	if e = migrateSharedPasswords(tx); e != nil {
 		return e
@@ -456,12 +472,13 @@ func (s *Store) UpdatePassword(id int64, oldHash, hash string) error {
 }
 
 const nodeColumns = `id,token,config,os,arch,agent_version,last_seen_at,created_at,updated_at`
-const columns = nodeColumns + `,(SELECT COUNT(*) FROM inbounds WHERE node_id=nodes.id)`
+const nodeSelectColumns = nodeColumns + `,COALESCE(active_enrollment_id,0)`
+const columns = nodeSelectColumns + `,(SELECT COUNT(*) FROM inbounds WHERE node_id=nodes.id)`
 
 func scanNode(r interface{ Scan(...any) error }) (n model.Node, e error) {
 	var b string
 	var cfg model.Node
-	e = r.Scan(&n.ID, &n.Token, &b, &n.OS, &n.Arch, &n.AgentVersion, &n.LastSeenAt, &n.CreatedAt, &n.UpdatedAt, &n.InboundCount)
+	e = r.Scan(&n.ID, &n.Token, &b, &n.OS, &n.Arch, &n.AgentVersion, &n.LastSeenAt, &n.CreatedAt, &n.UpdatedAt, &n.ActiveEnrollmentID, &n.InboundCount)
 	if e != nil {
 		return
 	}
@@ -469,7 +486,9 @@ func scanNode(r interface{ Scan(...any) error }) (n model.Node, e error) {
 		return
 	}
 	cfg.ID, cfg.Token, cfg.OS, cfg.Arch, cfg.AgentVersion, cfg.LastSeenAt, cfg.CreatedAt, cfg.UpdatedAt = n.ID, n.Token, n.OS, n.Arch, n.AgentVersion, n.LastSeenAt, n.CreatedAt, n.UpdatedAt
+	cfg.ActiveEnrollmentID = n.ActiveEnrollmentID
 	cfg.InboundCount = n.InboundCount
+	cfg.TrafficMultiplier = model.EffectiveTrafficMultiplier(cfg.TrafficMultiplier)
 	return cfg, nil
 }
 func (s *Store) CreateNode(n model.Node) (model.Node, error) {
@@ -478,6 +497,8 @@ func (s *Store) CreateNode(n model.Node) (model.Node, error) {
 	}
 	n.Latency, n.Route, n.UnlockProbe, n.DiskUsed, n.DiskTotal = nil, nil, nil, 0, 0
 	n.SyncResults, n.AccessLogs = nil, nil
+	n.Lifecycle, n.DeploymentSummary, n.Initialization = nil, nil, nil
+	n.TrafficMultiplier = model.EffectiveTrafficMultiplier(n.TrafficMultiplier)
 	b, e := json.Marshal(n)
 	if e != nil {
 		return n, e
@@ -503,7 +524,7 @@ func (s *Store) getNode(r *sql.Row) (model.Node, error) {
 
 // GetNodeConfig omits kernel inventory and inbound counts for routing decisions.
 func (s *Store) GetNodeConfig(id int64) (model.Node, error) {
-	return scanNode(s.Reader().QueryRow(`SELECT `+nodeColumns+`,0 FROM nodes WHERE id=?`, id))
+	return scanNode(s.Reader().QueryRow(`SELECT `+nodeSelectColumns+`,0 FROM nodes WHERE id=?`, id))
 }
 
 func (s *Store) GetNode(id int64) (model.Node, error) {
@@ -514,7 +535,7 @@ func (s *Store) GetByToken(t string) (model.Node, error) {
 }
 func (s *Store) ListNodes() ([]model.Node, error) {
 	out := []model.Node{}
-	r, e := s.Reader().Query(`SELECT ` + nodeColumns + `, COALESCE(counts.total, 0)
+	r, e := s.Reader().Query(`SELECT ` + nodeSelectColumns + `, COALESCE(counts.total, 0)
 		FROM nodes LEFT JOIN (SELECT node_id, COUNT(*) AS total FROM inbounds GROUP BY node_id) counts
 		ON counts.node_id = nodes.id ORDER BY created_at, id`)
 	if e != nil {
@@ -573,7 +594,9 @@ func (s *Store) updateNode(n model.Node, replaceRouting bool) error {
 	n.Latency, n.Route, n.UnlockProbe, n.DiskUsed, n.DiskTotal = nil, nil, nil, 0, 0
 	n.Token = ""
 	n.SyncResults, n.AccessLogs = nil, nil
+	n.Lifecycle, n.DeploymentSummary, n.Initialization = nil, nil, nil
 	n.Kernels = nil
+	n.TrafficMultiplier = model.EffectiveTrafficMultiplier(n.TrafficMultiplier)
 	b, e := json.Marshal(n)
 	if e != nil {
 		return e
@@ -608,7 +631,7 @@ func (s *Store) DeleteNode(id int64) error {
 }
 func (s *Store) ResetToken(id int64) (string, error) {
 	t := crypto.RandomHex(32)
-	return t, affected(s.DB.Exec(`UPDATE nodes SET token=?,updated_at=? WHERE id=?`, t, time.Now().UTC(), id))
+	return t, affected(s.DB.Exec(`UPDATE nodes SET token=?,active_enrollment_id=0,updated_at=? WHERE id=?`, t, time.Now().UTC(), id))
 }
 func (s *Store) UpdateLastSeenAndMeta(id int64, os, arch, version string) error {
 	return affected(s.DB.Exec(`UPDATE nodes SET last_seen_at=?,os=coalesce(nullif(?,''),os),arch=coalesce(nullif(?,''),arch),agent_version=coalesce(nullif(?,''),agent_version) WHERE id=?`, time.Now().UTC(), os, arch, version, id))

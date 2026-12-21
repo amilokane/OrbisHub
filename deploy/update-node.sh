@@ -15,6 +15,7 @@ release=unknown
 finish() {
   local rc=$?
   trap - EXIT
+  set +e
   if ((rc != 0)); then
     echo "failed $release" > "$result"
     if [[ -f $backup/pending ]]; then
@@ -34,6 +35,11 @@ finish() {
 }
 trap finish EXIT
 trap 'exit 1' TERM INT
+
+# Serialize with install-agent.sh so manual reinstalls and managed upgrades never overlap.
+exec 7>/run/orbishub-agent-install.lock
+flock -n 7 || exit 1
+
 [[ ! -f $backup/pending ]] || exit 1
 read -r release < "$request"
 [[ $release =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]] || exit 1
@@ -50,8 +56,12 @@ expected=$(awk -v f="$asset" '$2 == f || $2 == ("*" f) { print $1; exit }' "$sta
 [[ $expected =~ ^[0-9a-fA-F]{64}$ ]] || exit 1
 proxy=
 if [[ -f $state/download-proxy ]]; then read -r proxy < "$state/download-proxy"; fi
-curl -fsSL --proto '=https' --max-time 120 "$proxy$base/$asset" -o "$stage/binary" ||
+if [[ -n $proxy ]]; then
+  curl -fsSL --proto '=https' --max-time 120 "$proxy$base/$asset" -o "$stage/binary" ||
+    curl -fsSL --proto '=https' --max-time 120 "$base/$asset" -o "$stage/binary"
+else
   curl -fsSL --proto '=https' --max-time 120 "$base/$asset" -o "$stage/binary"
+fi
 printf '%s  %s\n' "$expected" "$stage/binary" | sha256sum -c -
 chmod 0700 "$stage/binary"
 [[ $("$stage/binary" version | awk '{print $1}') == "${release#v}" ]] || exit 1

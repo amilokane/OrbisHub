@@ -1,12 +1,142 @@
-import { TriangleAlert } from "lucide-react";
+import { useMutation } from "@tanstack/react-query";
+import { Globe, Loader2, Sparkles, TriangleAlert } from "lucide-react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { Node, Settings } from "../../api";
+import { toast } from "sonner";
+import {
+  type DetectedAddressResult,
+  type Node,
+  type Settings,
+  api,
+  client,
+} from "../../api";
 import { ErrorState } from "../../components/common";
-import { Skeleton } from "../../components/ui";
+import { Badge, Button, Card, Skeleton } from "../../components/ui";
+import { updateNodeCaches } from "../latency/latencyModel";
 import { HostOverviewKpis } from "./HostDetailTelemetry";
 import { HostLatencyCard } from "./HostLatencyStrip";
 import { HostMetricsPanel } from "./HostMetricsPanel";
 import { HostUnlockProbeCard } from "./HostUnlockProbeCard";
+
+function HostAddressDetectCard({ node }: { node: Node }) {
+  const { t } = useTranslation();
+  const [detected, setDetected] = useState<DetectedAddressResult | null>(null);
+
+  const detectMut = useMutation({
+    mutationFn: () =>
+      api<DetectedAddressResult>(`nodes/${node.id}/detect-addresses`, "POST"),
+    onSuccess: (res) => {
+      setDetected(res);
+      if (res.error) toast.error(res.error);
+    },
+    onError: (err) => toast.error(err.message),
+  });
+
+  const adoptMut = useMutation({
+    mutationFn: (patch: Record<string, unknown>) =>
+      api<Node>(`nodes/${node.id}`, "PUT", patch),
+    onSuccess: async (updated) => {
+      await updateNodeCaches(updated, () => updated);
+      void client.invalidateQueries({ queryKey: ["dashboard"] });
+      toast.success(t("saved"));
+    },
+    onError: (err) => toast.error(err.message),
+  });
+
+  if (!node.online) return null;
+
+  const egress = detected?.egress_ipv4 ?? detected?.egress_ipv6;
+  const blankProfilePatch: Record<string, string> = {};
+  if (egress) {
+    if (!node.country && egress.country)
+      blankProfilePatch.country = egress.country;
+    if (!node.city && egress.city) blankProfilePatch.city = egress.city;
+    if (!node.provider && (egress.isp || egress.org))
+      blankProfilePatch.provider = egress.isp || egress.org || "";
+  }
+  const canFillProfile = Object.keys(blankProfilePatch).length > 0;
+
+  return (
+    <Card className="stack" style={{ padding: 14, gap: 10 }}>
+      <div className="row spread">
+        <div className="row" style={{ gap: 8 }}>
+          <Globe size={15} aria-hidden="true" />
+          <strong>{t("addressDetect.title")}</strong>
+          {!node.host && (
+            <Badge className="warning">{t("addressDetect.hostEmpty")}</Badge>
+          )}
+        </div>
+        <Button
+          type="button"
+          className="sm"
+          disabled={detectMut.isPending}
+          onClick={() => detectMut.mutate()}
+        >
+          {detectMut.isPending ? (
+            <Loader2 size={13} className="uiSpin" aria-hidden="true" />
+          ) : (
+            <Sparkles size={13} aria-hidden="true" />
+          )}
+          {t("addressDetect.detect")}
+        </Button>
+      </div>
+      {detected && (
+        <div className="stack" style={{ gap: 8 }}>
+          {detected.ddns_enabled && (
+            <small style={{ color: "var(--warning)" }}>
+              {t("addressDetect.ddnsWarning")}
+            </small>
+          )}
+          <div className="row" style={{ flexWrap: "wrap", gap: 8 }}>
+            {detected.ipv4 && (
+              <div className="row" style={{ gap: 6 }}>
+                <Badge className="info">IPv4: {detected.ipv4}</Badge>
+                {node.host !== detected.ipv4 && (
+                  <Button
+                    type="button"
+                    className="sm"
+                    disabled={adoptMut.isPending}
+                    onClick={() => adoptMut.mutate({ host: detected.ipv4 })}
+                  >
+                    {t("addressDetect.adoptIPv4")}
+                  </Button>
+                )}
+              </div>
+            )}
+            {detected.ipv6 && (
+              <div className="row" style={{ gap: 6 }}>
+                <Badge className="info">IPv6: {detected.ipv6}</Badge>
+                {node.host !== detected.ipv6 && (
+                  <Button
+                    type="button"
+                    className="sm"
+                    disabled={adoptMut.isPending}
+                    onClick={() => adoptMut.mutate({ host: detected.ipv6 })}
+                  >
+                    {t("addressDetect.adoptIPv6")}
+                  </Button>
+                )}
+              </div>
+            )}
+            {canFillProfile && (
+              <Button
+                type="button"
+                className="sm"
+                disabled={adoptMut.isPending}
+                onClick={() => adoptMut.mutate(blankProfilePatch)}
+              >
+                {t("addressDetect.fillBlankProfile")}
+              </Button>
+            )}
+          </div>
+          {!detected.ipv4 && !detected.ipv6 && !detected.error && (
+            <small>{t("addressDetect.noneDetected")}</small>
+          )}
+        </div>
+      )}
+    </Card>
+  );
+}
 
 function SyncWarnings({ node }: { node: Node }) {
   const { t, i18n } = useTranslation();
@@ -55,6 +185,7 @@ export function HostOverviewTab({
   return (
     <div className="overviewLayout">
       <SyncWarnings node={node} />
+      <HostAddressDetectCard node={node} />
       <HostOverviewKpis node={node} />
       <div className="overviewDiagGrid">
         {settings ? (

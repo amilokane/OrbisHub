@@ -3,24 +3,28 @@ import {
   AlertTriangle,
   ArrowUpCircle,
   CheckCircle2,
+  Download,
   ExternalLink,
   FileText,
+  HardDrive,
   LoaderCircle,
   RefreshCw,
   Server,
   Terminal,
+  Trash2,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
-import { api, client } from "../../api";
+import { type CachedAssetInfo, api, bytes, client } from "../../api";
 import { appPath } from "../../appPath";
 import { ConfirmDialog, CopyButton, ErrorState } from "../../components/common";
 import {
   Badge,
   Button,
   Input,
+  Select,
   Skeleton,
   SlideDrawer,
 } from "../../components/ui";
@@ -96,6 +100,11 @@ export function SystemUpdateTab() {
   }, []);
   const [batchTotal, setBatchTotal] = useState<number | null>(null);
   const [pending, setPending] = useState<"hub" | "agents">();
+  const [cacheComponent, setCacheComponent] = useState<
+    "orbishub" | "singbox" | "xray"
+  >("orbishub");
+  const [cacheArch, setCacheArch] = useState<"amd64" | "arm64">("amd64");
+  const [cacheVersion, setCacheVersion] = useState("");
 
   async function waitForRestart(expectedVersion?: string) {
     const deadline = Date.now() + 90000;
@@ -164,6 +173,50 @@ export function SystemUpdateTab() {
       setRestarting(true);
       toast.success(t("systemUpdate.restarting", { version: res.version }));
       void waitForRestart(res.version);
+    },
+    onError: (err) => toast.error(err.message),
+  });
+
+  const assetCacheQ = useQuery({
+    queryKey: ["asset-cache"],
+    queryFn: () =>
+      api<{
+        items: CachedAssetInfo[];
+        total_bytes: number;
+        max_bytes: number;
+      }>("assets/cache"),
+  });
+
+  const prefetchAsset = useMutation({
+    mutationFn: () =>
+      api<CachedAssetInfo>("assets/cache/prefetch", "POST", {
+        component: cacheComponent,
+        version: cacheVersion.trim() || "latest",
+        os: "linux",
+        arch: cacheArch,
+      }),
+    onSuccess: (item) => {
+      void client.invalidateQueries({ queryKey: ["asset-cache"] });
+      toast.success(
+        t("assetCache.prefetched", {
+          component: item.component,
+          version: item.version,
+          arch: item.arch,
+        }),
+      );
+    },
+    onError: (err) => toast.error(err.message),
+  });
+
+  const clearAssetCache = useMutation({
+    mutationFn: (query?: string) =>
+      api<{ removed: number; skipped_in_use: number }>(
+        query ? `assets/cache?${query}` : "assets/cache",
+        "DELETE",
+      ),
+    onSuccess: (res) => {
+      void client.invalidateQueries({ queryKey: ["asset-cache"] });
+      toast.success(t("assetCache.cleared", { count: res.removed }));
     },
     onError: (err) => toast.error(err.message),
   });
@@ -657,6 +710,141 @@ export function SystemUpdateTab() {
                     </tr>
                   );
                 })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {/* Hub Verified Asset Cache (Batch G) */}
+      <section className="updFleetSection" aria-labelledby="upd-cache-heading">
+        <div className="updFleetHead">
+          <div className="updFleetLeft">
+            <h2 id="upd-cache-heading">
+              <HardDrive
+                size={15}
+                aria-hidden="true"
+                style={{ verticalAlign: "-2px", marginRight: 6 }}
+              />
+              {t("assetCache.title")}
+            </h2>
+            {assetCacheQ.data && (
+              <Badge>
+                {bytes(assetCacheQ.data.total_bytes)} /{" "}
+                {bytes(assetCacheQ.data.max_bytes)}
+              </Badge>
+            )}
+          </div>
+          <div className="settingsHeadActions">
+            <Select
+              aria-label={t("assetCache.component")}
+              value={cacheComponent}
+              onChange={(e) =>
+                setCacheComponent(
+                  e.target.value as "orbishub" | "singbox" | "xray",
+                )
+              }
+            >
+              <option value="orbishub">OrbisHub Agent</option>
+              <option value="singbox">sing-box</option>
+              <option value="xray">Xray</option>
+            </Select>
+            <Select
+              aria-label={t("assetCache.arch")}
+              value={cacheArch}
+              onChange={(e) =>
+                setCacheArch(e.target.value as "amd64" | "arm64")
+              }
+            >
+              <option value="amd64">linux/amd64</option>
+              <option value="arm64">linux/arm64</option>
+            </Select>
+            <Input
+              value={cacheVersion}
+              onChange={(e) => setCacheVersion(e.target.value)}
+              placeholder={t("assetCache.versionPlaceholder")}
+              style={{ width: 120 }}
+            />
+            <Button
+              className="primary sm"
+              disabled={prefetchAsset.isPending}
+              onClick={() => prefetchAsset.mutate()}
+            >
+              <Download size={13} aria-hidden="true" />
+              {t(
+                prefetchAsset.isPending
+                  ? "assetCache.prefetching"
+                  : "assetCache.prefetch",
+              )}
+            </Button>
+            {(assetCacheQ.data?.items.length ?? 0) > 0 && (
+              <Button
+                className="ghost sm"
+                disabled={clearAssetCache.isPending}
+                onClick={() => clearAssetCache.mutate(undefined)}
+              >
+                <Trash2 size={13} aria-hidden="true" />
+                {t("assetCache.clearAll")}
+              </Button>
+            )}
+          </div>
+        </div>
+        <small className="muted">{t("assetCache.desc")}</small>
+        {(assetCacheQ.data?.items.length ?? 0) === 0 ? (
+          <div className="updEmpty">
+            <p>{t("assetCache.empty")}</p>
+          </div>
+        ) : (
+          <div className="updAgentTableWrap">
+            <table className="updAgentTable" aria-label={t("assetCache.title")}>
+              <thead>
+                <tr>
+                  <th scope="col">{t("assetCache.component")}</th>
+                  <th scope="col">{t("version")}</th>
+                  <th scope="col">{t("assetCache.arch")}</th>
+                  <th scope="col">{t("assetCache.size")}</th>
+                  <th scope="col">SHA-256</th>
+                  <th scope="col" className="updColAction">
+                    {t("systemUpdate.colAction")}
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {(assetCacheQ.data?.items ?? []).map((item) => (
+                  <tr
+                    key={`${item.component}-${item.version}-${item.os}-${item.arch}`}
+                  >
+                    <td>
+                      <strong>{item.component}</strong>
+                    </td>
+                    <td>
+                      <code>{item.version}</code>
+                    </td>
+                    <td>
+                      {item.os}/{item.arch}
+                    </td>
+                    <td>{bytes(item.size)}</td>
+                    <td>
+                      <code title={item.sha256}>
+                        {item.sha256.slice(0, 16)}…
+                      </code>
+                    </td>
+                    <td className="updColAction">
+                      <Button
+                        className="ghost sm"
+                        aria-label={t("remove")}
+                        disabled={clearAssetCache.isPending}
+                        onClick={() =>
+                          clearAssetCache.mutate(
+                            `component=${encodeURIComponent(item.component)}&version=${encodeURIComponent(item.version)}&os=${encodeURIComponent(item.os)}&arch=${encodeURIComponent(item.arch)}`,
+                          )
+                        }
+                      >
+                        <Trash2 size={13} aria-hidden="true" />
+                      </Button>
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>

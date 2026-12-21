@@ -1,5 +1,5 @@
 import type { TFunction } from "i18next";
-import { AlertTriangle, Check, Loader2, RefreshCw } from "lucide-react";
+import { Loader2, RefreshCw } from "lucide-react";
 import { useCallback, useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -8,19 +8,33 @@ import {
   type RealitySNIVerifyResponse,
   api,
 } from "../../api";
-import { Button, Input, Label } from "../../components/ui";
+
+export function normalizeRealitySNIInput(raw: string): string {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of raw.split(/[,\s]+/)) {
+    const cleaned = part
+      .trim()
+      .replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, "")
+      .replace(/^[^@/]*@/, "")
+      .split(/[/?#]/)[0]
+      .replace(/:\d+$/, "")
+      .replace(/\.+$/, "")
+      .trim()
+      .toLowerCase();
+    if (!cleaned || seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    out.push(cleaned);
+  }
+  return out.join(", ");
+}
 
 export function primaryDomain(raw: string): string {
-  const first = raw
+  const first = normalizeRealitySNIInput(raw)
     .split(",")
     .map((s) => s.trim())
     .find(Boolean);
-  if (!first) return "";
-  return first
-    .replace(/^https?:\/\//i, "")
-    .split(/[/?#]/)[0]
-    .replace(/:\d+$/, "")
-    .trim();
+  return first ?? "";
 }
 
 function verificationIssues(result: RealitySNIVerifyResponse, t: TFunction) {
@@ -95,7 +109,6 @@ export function RealitySNIPicker({
           { region: "auto" },
         );
         if (seq !== probeSeq.current) return;
-        // Keep the cache for cycling even if the user typed during the probe.
         setProbe(res);
         if (manual.current) return;
         const domain =
@@ -165,7 +178,10 @@ export function RealitySNIPicker({
     setStatus({ kind: "picked" });
   }
 
-  const action = hasNext
+  const actionLabel = hasNext
+    ? t("wizard.realitySni.nextShort", "换一个")
+    : t("wizard.realitySni.reprobeShort", "测速");
+  const actionTitle = hasNext
     ? t("wizard.realitySni.next", "Next clean SNI")
     : t("wizard.realitySni.reprobe");
   const location = probe?.country || probe?.region;
@@ -198,19 +214,58 @@ export function RealitySNIPicker({
     .filter(Boolean)
     .join(t("management.separator"));
 
+  const metaClass =
+    pending || status.kind === "idle"
+      ? "omFieldMeta"
+      : tone === "pass"
+        ? "omFieldMeta isOk"
+        : tone === "fail"
+          ? "omFieldMeta isDanger"
+          : "omFieldMeta isWarn";
+
+  const metaText = pending
+    ? t(
+        status.kind === "probing"
+          ? "wizard.realitySni.probing"
+          : "wizard.realitySni.verifying",
+      )
+    : status.kind === "picked"
+      ? picked?.probed
+        ? `✓ ${picked.rtt_ms} ms`
+        : probe?.fallback_reason === "offline"
+          ? t("wizard.realitySni.offlineCuratedShort")
+          : `✓ ${t("wizard.realitySni.curated")}`
+      : status.kind === "verified"
+        ? result?.overall === "pass"
+          ? `✓ ${t("wizard.realitySni.overall.pass")}`
+          : warning
+        : status.kind === "unavailable"
+          ? t("wizard.realitySni.failed")
+          : status.kind === "error"
+            ? t("wizard.realitySni.overall.warn")
+            : location ||
+              (!isEdit && nodeId ? t("wizard.realitySni.auto") : "");
+
   return (
-    <div className="wizardInputField">
-      <div className="row spread">
-        <Label htmlFor={inputId}>
+    <div className="omField">
+      <div className="omFieldLabel">
+        <label htmlFor={inputId}>
           {t("wizard.realitySni.domain", "Camouflage domain (SNI)")}
-        </Label>
-        <small>
-          {location ||
-            (!isEdit && nodeId && t("wizard.realitySni.auto", "Auto-select"))}
-        </small>
+        </label>
+        <span className={metaClass} title={details || undefined}>
+          {pending && (
+            <Loader2
+              size={11}
+              className="uiSpin"
+              aria-hidden="true"
+              style={{ marginInlineEnd: 3, verticalAlign: "-1px" }}
+            />
+          )}
+          {metaText}
+        </span>
       </div>
-      <div className="wizardInputGroup">
-        <Input
+      <div className="omInputGroup">
+        <input
           id={inputId}
           name="reality_server_names"
           required
@@ -218,57 +273,30 @@ export function RealitySNIPicker({
           placeholder="addons.mozilla.org"
           spellCheck={false}
           autoComplete="off"
-          aria-describedby={warning ? `${inputId}-issue` : undefined}
           onChange={(e) => {
             manual.current = true;
             setStatus({ kind: "idle" });
             onChangeServerNames(e.target.value);
           }}
+          onBlur={() => {
+            const normalized = normalizeRealitySNIInput(serverNames);
+            if (normalized !== serverNames) {
+              onChangeServerNames(normalized);
+            }
+          }}
         />
-        <output className="sniStatus" data-tone={pending ? "busy" : tone}>
-          {pending ? (
-            <>
-              <Loader2 size={12} className="uiSpin" aria-hidden="true" />
-              {t(
-                status.kind === "probing"
-                  ? "wizard.realitySni.probing"
-                  : "wizard.realitySni.verifying",
-              )}
-            </>
-          ) : status.kind !== "idle" ? (
-            <span title={details}>
-              {tone === "pass" ? (
-                <Check
-                  size={13}
-                  aria-label={t("wizard.realitySni.overall.pass")}
-                />
-              ) : (
-                <AlertTriangle size={13} aria-label={details} />
-              )}
-              {picked?.probed && `${picked.rtt_ms} ms`}
-            </span>
-          ) : null}
-        </output>
-        <Button
-          className="ghost iconBtn"
-          title={action}
-          aria-label={action}
+        <button
+          type="button"
+          className="omInputAddonBtn"
+          title={actionTitle}
+          aria-label={actionTitle}
           disabled={!nodeId || status.kind === "probing"}
           onClick={cycle}
         >
-          <RefreshCw size={14} aria-hidden="true" />
-        </Button>
+          <RefreshCw size={12} aria-hidden="true" />
+          <span>{actionLabel}</span>
+        </button>
       </div>
-      {warning && (
-        <small
-          id={`${inputId}-issue`}
-          className="sniIssue"
-          data-tone={tone}
-          aria-live="polite"
-        >
-          {warning}
-        </small>
-      )}
     </div>
   );
 }

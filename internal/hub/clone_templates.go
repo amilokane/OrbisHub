@@ -90,7 +90,101 @@ func (s *Server) applyNodeClone(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) listHostTemplates(w http.ResponseWriter, r *http.Request) {
 	list, err := s.store.ListHostTemplates()
+	if err == nil {
+		for i := range list {
+			enrichHostTemplate(&list[i])
+		}
+	}
 	result(w, list, err)
+}
+
+func sanitizeRoutingForTemplate(r *model.NodeRouting) *model.NodeRouting {
+	if r == nil {
+		return nil
+	}
+	cp := *r
+	if r.Unlock != nil {
+		u := *r.Unlock
+		u.Password = ""
+		u.WGPrivateKey = ""
+		cp.Unlock = &u
+	}
+	if len(r.ExtraUnlocks) > 0 {
+		cp.ExtraUnlocks = make([]model.NodeUnlockConfig, len(r.ExtraUnlocks))
+		for i, u := range r.ExtraUnlocks {
+			u.Password = ""
+			u.WGPrivateKey = ""
+			cp.ExtraUnlocks[i] = u
+		}
+	}
+	return &cp
+}
+
+func sanitizeInboundConfigForTemplate(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return "{}"
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(raw), &m); err != nil || m == nil {
+		return raw
+	}
+	for _, secretKey := range []string{"uuid", "password", "private_key", "public_key", "reality_private_key", "reality_public_key", "short_ids", "reality_short_ids", "users"} {
+		delete(m, secretKey)
+	}
+	if realMap, ok := m["reality"].(map[string]any); ok {
+		delete(realMap, "private_key")
+		delete(realMap, "public_key")
+		delete(realMap, "short_ids")
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return raw
+	}
+	return string(b)
+}
+
+func sanitizeInboundsForTemplate(ins []model.Inbound) []model.Inbound {
+	out := make([]model.Inbound, 0, len(ins))
+	for _, inb := range ins {
+		inb.ID = 0
+		inb.NodeID = 0
+		inb.ShareHost = ""
+		inb.CertID = nil
+		inb.PublishStatus = ""
+		inb.Isolated = false
+		inb.DeploymentID = 0
+		inb.ConfigJSON = sanitizeInboundConfigForTemplate(inb.ConfigJSON)
+		out = append(out, inb)
+	}
+	return out
+}
+
+func enrichHostTemplate(ht *model.HostTemplate) {
+	if ht == nil {
+		return
+	}
+	if ht.Revision == "" {
+		ht.Revision = computeHostTemplateRevision(*ht)
+	}
+	// Redact secrets on read as well (protects legacy v1 templates).
+	if strings.TrimSpace(ht.RoutingJSON) != "" && strings.TrimSpace(ht.RoutingJSON) != "null" {
+		var rt model.NodeRouting
+		if json.Unmarshal([]byte(ht.RoutingJSON), &rt) == nil {
+			if b, err := json.Marshal(sanitizeRoutingForTemplate(&rt)); err == nil {
+				ht.RoutingJSON = string(b)
+			}
+		}
+	}
+	if strings.TrimSpace(ht.InboundsJSON) != "" {
+		var ins []model.Inbound
+		if json.Unmarshal([]byte(ht.InboundsJSON), &ins) == nil {
+			if b, err := json.Marshal(sanitizeInboundsForTemplate(ins)); err == nil {
+				ht.InboundsJSON = string(b)
+			}
+		}
+	}
+	sum := summarizeHostTemplate(*ht)
+	ht.Summary = &sum
 }
 
 func (s *Server) createHostTemplate(w http.ResponseWriter, r *http.Request) {
@@ -113,32 +207,47 @@ func (s *Server) createHostTemplate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ht := model.HostTemplate{
-		Name:         in.Name,
-		Description:  strings.TrimSpace(in.Description),
-		SourceNodeID: in.SourceNodeID,
-		InboundsJSON: "[]",
+		Name:          in.Name,
+		Description:   strings.TrimSpace(in.Description),
+		SourceNodeID:  in.SourceNodeID,
+		SchemaVersion: 2,
+		ProfileJSON:   "{}",
+		InboundsJSON:  "[]",
 	}
 	if in.SourceNodeID > 0 {
-		if src, err := s.store.GetNode(in.SourceNodeID); err == nil {
-			if src.Routing != nil {
-				b, _ := json.Marshal(src.Routing)
+		src, err := s.store.GetNode(in.SourceNodeID)
+		if err != nil {
+			result(w, nil, err)
+			return
+		}
+		prof := sanitizeNodeToTemplateProfile(src)
+		if b, merr := json.Marshal(prof); merr == nil {
+			ht.ProfileJSON = string(b)
+		}
+		if src.Routing != nil {
+			if b, merr := json.Marshal(sanitizeRoutingForTemplate(src.Routing)); merr == nil {
 				ht.RoutingJSON = string(b)
 			}
-			if src.LatencyTargets != nil {
-				b, _ := json.Marshal(src.LatencyTargets)
+		}
+		if src.LatencyTargets != nil {
+			if b, merr := json.Marshal(src.LatencyTargets); merr == nil {
 				ht.LatencyTargetsJSON = string(b)
 			}
 		}
 		if ins, err := s.store.ListInboundsByNode(in.SourceNodeID); err == nil {
-			b, _ := json.Marshal(ins)
-			ht.InboundsJSON = string(b)
+			sanitized := sanitizeInboundsForTemplate(ins)
+			if b, merr := json.Marshal(sanitized); merr == nil {
+				ht.InboundsJSON = string(b)
+			}
 		}
 	}
+	ht.Revision = computeHostTemplateRevision(ht)
 	created, err := s.store.CreateHostTemplate(ht)
 	if err != nil {
 		fail(w, 400, err.Error())
 		return
 	}
+	enrichHostTemplate(&created)
 	reply(w, 201, created)
 }
 

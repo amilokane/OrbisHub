@@ -97,7 +97,8 @@ func TestInboundLifecycle(t *testing.T) {
 	f.request("PATCH", item, "{}", 400, nil)
 	f.request("PUT", item, tcp, 200, nil)
 	f.request("POST", collection, strings.Replace(tcp, "xray", "singbox", 1), 409, nil)
-	_, e := f.store.DB.Exec(`INSERT INTO certificates(id,name,domain,created_at,updated_at) VALUES(7,'cert','a',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`)
+	certPEM, keyPEM := generateTestCertPEM(t, n.Host, time.Now().Add(-time.Hour), time.Now().Add(24*time.Hour))
+	_, e := f.store.DB.Exec(`INSERT INTO certificates(id,name,domain,cert_pem,key_pem,not_after,created_at,updated_at) VALUES(7,'cert',?,?,?, ?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`, n.Host, certPEM, keyPEM, time.Now().Add(24*time.Hour).Unix())
 	if e != nil {
 		t.Fatal(e)
 	}

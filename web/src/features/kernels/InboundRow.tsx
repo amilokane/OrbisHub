@@ -161,6 +161,22 @@ export function InboundRow({
       {!enabledState && (
         <Badge className="inboundStateBadge">{t("disabled")}</Badge>
       )}
+      {enabledState &&
+        item.publish_status &&
+        item.publish_status !== "published" && (
+          <Badge
+            className={
+              item.publish_status === "failed"
+                ? "danger inboundStateBadge"
+                : "warning inboundStateBadge"
+            }
+            title={item.deploy_error || item.publish_status}
+          >
+            {t(`wizard.publishStatus.${item.publish_status}`, {
+              defaultValue: item.publish_status,
+            })}
+          </Badge>
+        )}
       {dotOffline && (
         <Badge className="danger inboundStateBadge">{t("offline")}</Badge>
       )}

@@ -169,7 +169,11 @@ function TrafficCard({ node }: { node: Node }) {
           {t("dashboard.trafficServices")}
         </h2>
         <Badge className="info" title={t("multiplier")}>
-          {(node.traffic_multiplier ?? 1).toLocaleString(i18n.language)}×
+          {(node.traffic_multiplier > 0
+            ? node.traffic_multiplier
+            : 1
+          ).toLocaleString(i18n.language)}
+          ×
         </Badge>
       </header>
       <div className="overviewQuota">

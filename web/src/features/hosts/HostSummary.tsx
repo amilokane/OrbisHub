@@ -3,8 +3,41 @@ import { Link } from "react-router-dom";
 import { type Node, bytes } from "../../api";
 import { TrafficBar } from "../../components/common";
 import { Badge } from "../../components/ui";
-import { hasConnected } from "../dashboard/health";
+import { hasConnected, hostLifecycleState } from "../dashboard/health";
 import { HostRoleBadges } from "./HostRoleBadges";
+
+export function HostLifecycleBadge({ node }: { node: Node }) {
+  const { t } = useTranslation();
+  const state = hostLifecycleState(node);
+  const redeploying = Boolean(node.online && node.lifecycle?.deploy_state);
+  const labelKey =
+    state === "pending_deploy" ||
+    state === "deploying" ||
+    state === "initializing" ||
+    state === "pending_config" ||
+    state === "disabled" ||
+    state === "error"
+      ? (`hostLifecycle.${state}` as const)
+      : null;
+  const tone =
+    state === "error"
+      ? "danger"
+      : state === "deploying" ||
+          state === "initializing" ||
+          state === "pending_config"
+        ? "warning"
+        : state === "pending_deploy"
+          ? "info"
+          : undefined;
+  return (
+    <>
+      {labelKey && <Badge className={tone}>{t(labelKey)}</Badge>}
+      {redeploying && (
+        <Badge className="warning">{t("hostLifecycle.redeploying")}</Badge>
+      )}
+    </>
+  );
+}
 
 export function HostPendingAction({ node }: { node: Node }) {
   const { t } = useTranslation();
@@ -37,6 +70,7 @@ export function HostIdentity({
         <span>{node.name}</span>
       </Link>
       <HostRoleBadges node={node} />
+      <HostLifecycleBadge node={node} />
       <HostPendingAction node={node} />
       {!!node.tags?.length && (
         <Badge className="hostTag" title={node.tags[0]}>
@@ -264,7 +298,10 @@ export function HostBilling({ node }: { node: Node }) {
     <div className="hostCell">
       <strong>
         {t("hostsUI.multiplier", {
-          value: (node.traffic_multiplier ?? 1).toLocaleString(i18n.language),
+          value: (node.traffic_multiplier > 0
+            ? node.traffic_multiplier
+            : 1
+          ).toLocaleString(i18n.language),
         })}
       </strong>
       <small>

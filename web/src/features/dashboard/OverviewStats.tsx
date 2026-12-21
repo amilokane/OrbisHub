@@ -18,7 +18,13 @@ import {
   bytes,
 } from "../../api";
 import { TrafficBar } from "../../components/common";
-import { clusterQuotaPool, kernelIssues, kernelTotals } from "./health";
+import {
+  clusterQuotaPool,
+  hasConnected,
+  isPendingDeploy,
+  kernelIssues,
+  kernelTotals,
+} from "./health";
 
 export function formatRate(bytesPerSecond: number) {
   return `${bytes(bytesPerSecond)}/s`;
@@ -195,10 +201,15 @@ export function OverviewStats({
   });
 
   const hosts = data.nodes ?? [];
-  const enabledHosts = hosts.filter((n) => n.enabled);
-  const offlineCount = enabledHosts.filter((n) => !n.online).length;
+  const enabledHosts = hosts.filter((n) => n.enabled && !n.pending_action);
+  const pendingDeployCount = enabledHosts.filter((n) =>
+    isPendingDeploy(n),
+  ).length;
+  const offlineCount = enabledHosts.filter(
+    (n) => !n.online && hasConnected(n),
+  ).length;
   const kernelErrCount = hosts.filter(
-    (n) => n.online && kernelIssues(n).length > 0,
+    (n) => n.online && !n.monitor_only && kernelIssues(n).length > 0,
   ).length;
   const kernels = kernelTotals(hosts);
   const quotaPool = clusterQuotaPool(hosts);
@@ -366,10 +377,25 @@ export function OverviewStats({
                     background: "var(--destructive)",
                   }}
                 />
+                {pendingDeployCount > 0 && (
+                  <span
+                    style={{
+                      width: `${(100 * pendingDeployCount) / totalHostDenom}%`,
+                      background: "var(--info)",
+                    }}
+                  />
+                )}
               </>
             )}
           </div>
           <div className="kpiMetaLinks">
+            {pendingDeployCount > 0 && (
+              <Link to="/hosts">
+                {t("dashboard.pendingDeployShort", {
+                  count: pendingDeployCount,
+                })}
+              </Link>
+            )}
             <Link
               to="/inbounds?tab=relays"
               data-tone={relaysBroken > 0 ? "critical" : undefined}

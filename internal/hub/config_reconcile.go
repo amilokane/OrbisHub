@@ -25,7 +25,7 @@ func (s *Server) scheduleConfigCheck(id int64, q *peer) {
 	m := s.WS
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.peers[id] != q || !q.hello || q.stopping || q.checkingConfigs {
+	if m.peers[id] != q || !q.hello || q.stopping {
 		return
 	}
 	now := time.Now()
@@ -33,6 +33,9 @@ func (s *Server) scheduleConfigCheck(id int64, q *peer) {
 		q.hopRecheck = time.Time{}
 		q.hopAttempt++
 		s.schedulePortHops(id, q, q.hopAttempt)
+	}
+	if q.checkingConfigs {
+		return
 	}
 	discover := !now.Before(q.nextDiscovery)
 	kinds := map[string]bool{}

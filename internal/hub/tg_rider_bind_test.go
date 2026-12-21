@@ -140,39 +140,40 @@ func TestTelegramRiderBindFlowAndReminders(t *testing.T) {
 	if err := f.srv.checkScheduledAlerts(time.Now(), nil); err != nil {
 		t.Fatal(err)
 	}
-	// Wait for background notification goroutines
+	// Wait for background notification goroutines until all 4 expected rider messages arrive
+	// (sentMessages also receives admin alerts, so checking len(sentMessages) >= 4 races).
+	var gotBind, gotMe, gotQuota, gotExpiry bool
+	var totalSent int
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		mu.Lock()
-		n := len(sentMessages)
+		gotBind, gotMe, gotQuota, gotExpiry = false, false, false, false
+		totalSent = len(sentMessages)
+		for _, m := range sentMessages {
+			if m.ChatID != "778899" {
+				continue
+			}
+			if strings.Contains(m.Text, "绑定成功") {
+				gotBind = true
+			}
+			if strings.Contains(m.Text, "carpool_alice") && strings.Contains(m.Text, "剩余") {
+				gotMe = true
+			}
+			if strings.Contains(m.Text, "流量使用提醒") {
+				gotQuota = true
+			}
+			if strings.Contains(m.Text, "即将到期提醒") {
+				gotExpiry = true
+			}
+		}
 		mu.Unlock()
-		if n >= 4 { // bind confirmation + /me + quota + expiry
+		if gotBind && gotMe && gotQuota && gotExpiry {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	mu.Lock()
-	var gotBind, gotMe, gotQuota, gotExpiry bool
-	for _, m := range sentMessages {
-		if m.ChatID != "778899" {
-			continue
-		}
-		if strings.Contains(m.Text, "绑定成功") {
-			gotBind = true
-		}
-		if strings.Contains(m.Text, "carpool_alice") && strings.Contains(m.Text, "剩余") {
-			gotMe = true
-		}
-		if strings.Contains(m.Text, "流量使用提醒") {
-			gotQuota = true
-		}
-		if strings.Contains(m.Text, "即将到期提醒") {
-			gotExpiry = true
-		}
-	}
-	mu.Unlock()
 	if !gotBind || !gotMe || !gotQuota || !gotExpiry {
-		t.Fatalf("missing expected rider TG messages: bind=%v me=%v quota=%v expiry=%v (total=%d)", gotBind, gotMe, gotQuota, gotExpiry, len(sentMessages))
+		t.Fatalf("missing expected rider TG messages: bind=%v me=%v quota=%v expiry=%v (total=%d)", gotBind, gotMe, gotQuota, gotExpiry, totalSent)
 	}
 
 	// 6. Rider updates preferences via portal and unbinds via /unbind

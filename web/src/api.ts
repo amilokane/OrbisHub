@@ -213,9 +213,20 @@ export interface UserActivityLog {
   endpoint_count?: number;
   created_at: number;
 }
+export interface UserActivitySummary {
+  all: number;
+  admin: number;
+  sub: number;
+  system: number;
+  risk: number;
+  unique_actors: number;
+  unique_sub_ips: number;
+  buckets?: number[];
+}
 export interface UserActivityLogResponse {
   total: number;
   has_more: boolean;
+  summary?: UserActivitySummary;
   items: UserActivityLog[];
 }
 export interface UserAccessLog {
@@ -236,10 +247,24 @@ export interface UserAccessLog {
   hit_count: number;
   occurred_at: number;
 }
+export interface AccessOutboundSummary {
+  all_rows: number;
+  direct_rows: number;
+  unlock_rows: number;
+  relay_rows: number;
+  block_rows: number;
+  direct_hits: number;
+  unlock_hits: number;
+  relay_hits: number;
+  block_hits: number;
+}
 export interface UserAccessLogResponse {
   total_connections: number;
+  tcp_connections?: number;
   unique_targets: number;
   unique_source_ips: number;
+  top_target?: string;
+  outbound_summary?: AccessOutboundSummary;
   has_more: boolean;
   items: UserAccessLog[];
 }

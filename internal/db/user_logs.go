@@ -96,10 +96,174 @@ type UserActivityLogFilter struct {
 	Offset   int
 }
 
+type UserActivitySummary struct {
+	All          int   `json:"all"`
+	Admin        int   `json:"admin"`
+	Sub          int   `json:"sub"`
+	System       int   `json:"system"`
+	Risk         int   `json:"risk"`
+	UniqueActors int   `json:"unique_actors"`
+	UniqueSubIPs int   `json:"unique_sub_ips"`
+	Buckets      []int `json:"buckets,omitempty"`
+}
+
 type UserActivityLogResult struct {
 	Total   int                     `json:"total"`
 	HasMore bool                    `json:"has_more"`
+	Summary *UserActivitySummary    `json:"summary,omitempty"`
 	Items   []model.UserActivityLog `json:"items"`
+}
+
+const riskActivityActionsSQL = `('ip_burst','quota_exhausted','delete','reset_credentials','disable','quota_warn')`
+
+func (s *Store) queryUserActivitySummary(filter UserActivityLogFilter) (*UserActivitySummary, error) {
+	sum := &UserActivitySummary{Buckets: make([]int, 7)}
+	hasQuery := strings.TrimSpace(filter.Query) != ""
+	actFilter := strings.TrimSpace(filter.Action)
+
+	var actWhere []string
+	var actArgs []any
+	if filter.UserID > 0 {
+		actWhere = append(actWhere, `a.user_id = ?`)
+		actArgs = append(actArgs, filter.UserID)
+	}
+	if actFilter != "" {
+		actWhere = append(actWhere, `a.action = ?`)
+		actArgs = append(actArgs, actFilter)
+	}
+	if filter.Since > 0 {
+		actWhere = append(actWhere, `a.created_at >= ?`)
+		actArgs = append(actArgs, filter.Since)
+	}
+	if hasQuery {
+		like := "%" + escapeLike(strings.TrimSpace(filter.Query)) + "%"
+		actWhere = append(actWhere, `(COALESCE(NULLIF(u.username,''), a.username) LIKE ? ESCAPE '\' OR a.actor LIKE ? ESCAPE '\' OR a.action LIKE ? ESCAPE '\' OR a.client_ip LIKE ? ESCAPE '\' OR a.detail LIKE ? ESCAPE '\')`)
+		actArgs = append(actArgs, like, like, like, like, like)
+	}
+	actJoin := ""
+	if hasQuery {
+		actJoin = ` LEFT JOIN users u ON u.id = a.user_id`
+	}
+	actWhereSQL := ""
+	if len(actWhere) > 0 {
+		actWhereSQL = ` WHERE ` + strings.Join(actWhere, " AND ")
+	}
+	var actSub int
+	if err := s.Reader().QueryRow(
+		`SELECT
+			COALESCE(SUM(CASE WHEN a.category = 'admin' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN a.category = 'sub' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN a.category = 'system' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN a.action IN `+riskActivityActionsSQL+` THEN 1 ELSE 0 END), 0),
+			COUNT(DISTINCT CASE WHEN a.category = 'admin' AND a.actor <> '' THEN a.actor END)
+		 FROM user_activity_logs a`+actJoin+actWhereSQL,
+		actArgs...,
+	).Scan(&sum.Admin, &actSub, &sum.System, &sum.Risk, &sum.UniqueActors); err != nil {
+		return nil, err
+	}
+	sum.Sub = actSub
+
+	var subWhere []string
+	var subArgs []any
+	includeSub := actFilter == "" || actFilter == "pull"
+	if includeSub {
+		if filter.UserID > 0 {
+			subWhere = append(subWhere, `p.user_id = ?`)
+			subArgs = append(subArgs, filter.UserID)
+		}
+		if filter.Since > 0 {
+			subWhere = append(subWhere, `p.pulled_at >= ?`)
+			subArgs = append(subArgs, filter.Since)
+		}
+		if hasQuery {
+			like := "%" + escapeLike(strings.TrimSpace(filter.Query)) + "%"
+			subWhere = append(subWhere, `(COALESCE(u.username,'') LIKE ? ESCAPE '\' OR p.client_ip LIKE ? ESCAPE '\' OR p.user_agent LIKE ? ESCAPE '\' OR p.format LIKE ? ESCAPE '\')`)
+			subArgs = append(subArgs, like, like, like, like)
+		}
+		subJoin := ""
+		if hasQuery {
+			subJoin = ` LEFT JOIN users u ON u.id = p.user_id`
+		}
+		subWhereSQL := ""
+		if len(subWhere) > 0 {
+			subWhereSQL = ` WHERE ` + strings.Join(subWhere, " AND ")
+		}
+		var pullCount int
+		if err := s.Reader().QueryRow(
+			`SELECT COUNT(*), COUNT(DISTINCT CASE WHEN p.client_ip <> '' THEN p.client_ip END)
+			 FROM sub_pull_logs p`+subJoin+subWhereSQL,
+			subArgs...,
+		).Scan(&pullCount, &sum.UniqueSubIPs); err != nil {
+			return nil, err
+		}
+		sum.Sub += pullCount
+	}
+	sum.All = sum.Admin + sum.Sub + sum.System
+
+	// 7 equal time buckets for the subtle header sparkline.
+	now := time.Now().Unix()
+	start := filter.Since
+	if start <= 0 || start >= now {
+		start = now - 7*86400
+	}
+	span := max(now-start, 7)
+	bucketWidth := max((span+6)/7, 1)
+
+	addBuckets := func(query string, args []any) error {
+		rows, err := s.Reader().Query(query, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var idx, cnt int
+			if err := rows.Scan(&idx, &cnt); err != nil {
+				return err
+			}
+			if idx < 0 {
+				idx = 0
+			} else if idx > 6 {
+				idx = 6
+			}
+			sum.Buckets[idx] += cnt
+		}
+		return rows.Err()
+	}
+
+	actBucketWhere := append([]string{}, actWhere...)
+	actBucketArgs := append([]any{start, bucketWidth}, actArgs...)
+	if filter.Since <= 0 {
+		actBucketWhere = append(actBucketWhere, `a.created_at >= ?`)
+		actBucketArgs = append(actBucketArgs, start)
+	}
+	if err := addBuckets(
+		`SELECT CAST((a.created_at - ?) / ? AS INTEGER) AS b, COUNT(*)
+		 FROM user_activity_logs a`+actJoin+` WHERE `+strings.Join(actBucketWhere, " AND ")+` GROUP BY b`,
+		actBucketArgs,
+	); err != nil {
+		return nil, err
+	}
+	if includeSub {
+		subJoin := ""
+		if hasQuery {
+			subJoin = ` LEFT JOIN users u ON u.id = p.user_id`
+		}
+		subBucketWhere := append([]string{}, subWhere...)
+		subBucketArgs := append([]any{start, bucketWidth}, subArgs...)
+		if filter.Since <= 0 {
+			subBucketWhere = append(subBucketWhere, `p.pulled_at >= ?`)
+			subBucketArgs = append(subBucketArgs, start)
+		}
+		if err := addBuckets(
+			`SELECT CAST((p.pulled_at - ?) / ? AS INTEGER) AS b, COUNT(*)
+			 FROM sub_pull_logs p`+subJoin+` WHERE `+strings.Join(subBucketWhere, " AND ")+` GROUP BY b`,
+			subBucketArgs,
+		); err != nil {
+			return nil, err
+		}
+	}
+
+	return sum, nil
 }
 
 func (s *Store) QueryUserActivityLogs(filter UserActivityLogFilter, maxLimit int) (UserActivityLogResult, error) {
@@ -116,7 +280,7 @@ func (s *Store) QueryUserActivityLogs(filter UserActivityLogFilter, maxLimit int
 	offset := max(filter.Offset, 0)
 
 	cat := strings.TrimSpace(filter.Category)
-	includeAct := cat == "" || cat == "admin" || cat == "system" || cat == "sub"
+	includeAct := cat == "" || cat == "admin" || cat == "system" || cat == "sub" || cat == "risk"
 	includeSub := cat == "" || cat == "sub"
 
 	var parts []string
@@ -130,7 +294,9 @@ func (s *Store) QueryUserActivityLogs(filter UserActivityLogFilter, maxLimit int
 			w = append(w, `a.user_id = ?`)
 			args = append(args, filter.UserID)
 		}
-		if cat != "" {
+		if cat == "risk" {
+			w = append(w, `a.action IN `+riskActivityActionsSQL)
+		} else if cat != "" {
 			w = append(w, `a.category = ?`)
 			args = append(args, cat)
 		}
@@ -211,6 +377,11 @@ func (s *Store) QueryUserActivityLogs(filter UserActivityLogFilter, maxLimit int
 		if err := s.Reader().QueryRow(countSQL, args...).Scan(&out.Total); err != nil {
 			return out, err
 		}
+		summary, err := s.queryUserActivitySummary(filter)
+		if err != nil {
+			return out, err
+		}
+		out.Summary = summary
 	}
 	unionSQL := strings.Join(parts, " UNION ALL ")
 
@@ -483,25 +654,56 @@ func (s *Store) RecordAccessBatch(nodeID int64, batchID string, entries []Access
 }
 
 type UserAccessLogFilter struct {
-	All        bool
-	Visit      func(model.UserAccessLog) error
-	UserID     int64
-	NodeID     int64
-	Network    string // "", "tcp", "udp"
-	Outbound   string
-	Query      string
-	Since      int64
-	BeforeID   int64
-	SkipTotals bool
-	Limit      int
+	All           bool
+	Visit         func(model.UserAccessLog) error
+	UserID        int64
+	NodeID        int64
+	Network       string // "", "tcp", "udp"
+	Outbound      string
+	OutboundGroup string // "", "direct", "unlock", "relay", "block"
+	Query         string
+	Since         int64
+	BeforeID      int64
+	SkipTotals    bool
+	Limit         int
+}
+
+type AccessOutboundSummary struct {
+	AllRows    int `json:"all_rows"`
+	DirectRows int `json:"direct_rows"`
+	UnlockRows int `json:"unlock_rows"`
+	RelayRows  int `json:"relay_rows"`
+	BlockRows  int `json:"block_rows"`
+	DirectHits int `json:"direct_hits"`
+	UnlockHits int `json:"unlock_hits"`
+	RelayHits  int `json:"relay_hits"`
+	BlockHits  int `json:"block_hits"`
 }
 
 type UserAccessLogResult struct {
-	TotalConnections int                   `json:"total_connections"`
-	UniqueTargets    int                   `json:"unique_targets"`
-	UniqueSourceIPs  int                   `json:"unique_source_ips"`
-	HasMore          bool                  `json:"has_more"`
-	Items            []model.UserAccessLog `json:"items"`
+	TotalConnections int                    `json:"total_connections"`
+	TCPConnections   int                    `json:"tcp_connections"`
+	UniqueTargets    int                    `json:"unique_targets"`
+	UniqueSourceIPs  int                    `json:"unique_source_ips"`
+	TopTarget        string                 `json:"top_target,omitempty"`
+	OutboundSummary  *AccessOutboundSummary `json:"outbound_summary,omitempty"`
+	HasMore          bool                   `json:"has_more"`
+	Items            []model.UserAccessLog  `json:"items"`
+}
+
+func outboundGroupClause(group string) string {
+	switch group {
+	case "direct":
+		return `(a.outbound = '' OR LOWER(a.outbound) = 'direct')`
+	case "block":
+		return `LOWER(a.outbound) IN ('block', 'reject')`
+	case "unlock":
+		return `LOWER(a.outbound) LIKE 'unlock%'`
+	case "relay":
+		return `LOWER(a.outbound) LIKE 'relay%'`
+	default:
+		return ""
+	}
 }
 
 func (s *Store) QueryUserAccessLogs(filter UserAccessLogFilter, maxLimit int) (UserAccessLogResult, error) {
@@ -516,39 +718,49 @@ func (s *Store) QueryUserAccessLogs(filter UserAccessLogFilter, maxLimit int) (U
 		limit = maxLimit
 	}
 
-	var baseWhere []string
-	var baseArgs []any
+	var preOutboundWhere []string
+	var preOutboundArgs []any
 	if filter.UserID > 0 {
-		baseWhere = append(baseWhere, `a.user_id = ?`)
-		baseArgs = append(baseArgs, filter.UserID)
+		preOutboundWhere = append(preOutboundWhere, `a.user_id = ?`)
+		preOutboundArgs = append(preOutboundArgs, filter.UserID)
 	}
 	if filter.NodeID > 0 {
-		baseWhere = append(baseWhere, `a.node_id = ?`)
-		baseArgs = append(baseArgs, filter.NodeID)
+		preOutboundWhere = append(preOutboundWhere, `a.node_id = ?`)
+		preOutboundArgs = append(preOutboundArgs, filter.NodeID)
 	}
 	if netType := strings.ToLower(strings.TrimSpace(filter.Network)); netType == "tcp" || netType == "udp" {
-		baseWhere = append(baseWhere, `a.network = ?`)
-		baseArgs = append(baseArgs, netType)
+		preOutboundWhere = append(preOutboundWhere, `a.network = ?`)
+		preOutboundArgs = append(preOutboundArgs, netType)
 	}
 	if outb := strings.TrimSpace(filter.Outbound); outb != "" {
-		baseWhere = append(baseWhere, `a.outbound = ?`)
-		baseArgs = append(baseArgs, outb)
+		preOutboundWhere = append(preOutboundWhere, `a.outbound = ?`)
+		preOutboundArgs = append(preOutboundArgs, outb)
 	}
 	if filter.Since > 0 {
-		baseWhere = append(baseWhere, `a.occurred_at >= ?`)
-		baseArgs = append(baseArgs, filter.Since)
+		preOutboundWhere = append(preOutboundWhere, `a.occurred_at >= ?`)
+		preOutboundArgs = append(preOutboundArgs, filter.Since)
 	}
 	hasQuery := strings.TrimSpace(filter.Query) != ""
 	if hasQuery {
 		like := "%" + escapeLike(strings.TrimSpace(filter.Query)) + "%"
-		baseWhere = append(baseWhere, `(COALESCE(NULLIF(u.username,''), a.username) LIKE ? ESCAPE '\' OR a.target_host LIKE ? ESCAPE '\' OR a.source_ip LIKE ? ESCAPE '\' OR a.node_name LIKE ? ESCAPE '\' OR a.inbound_name LIKE ? ESCAPE '\' OR a.outbound LIKE ? ESCAPE '\' OR a.protocol LIKE ? ESCAPE '\')`)
-		baseArgs = append(baseArgs, like, like, like, like, like, like, like)
+		preOutboundWhere = append(preOutboundWhere, `(COALESCE(NULLIF(u.username,''), a.username) LIKE ? ESCAPE '\' OR a.target_host LIKE ? ESCAPE '\' OR a.source_ip LIKE ? ESCAPE '\' OR a.node_name LIKE ? ESCAPE '\' OR a.inbound_name LIKE ? ESCAPE '\' OR a.outbound LIKE ? ESCAPE '\' OR a.protocol LIKE ? ESCAPE '\')`)
+		preOutboundArgs = append(preOutboundArgs, like, like, like, like, like, like, like)
+	}
+
+	baseWhere := append([]string{}, preOutboundWhere...)
+	baseArgs := append([]any{}, preOutboundArgs...)
+	if grpClause := outboundGroupClause(strings.ToLower(strings.TrimSpace(filter.OutboundGroup))); grpClause != "" {
+		baseWhere = append(baseWhere, grpClause)
 	}
 
 	out := UserAccessLogResult{Items: []model.UserAccessLog{}}
 	baseClause := ""
 	if len(baseWhere) > 0 {
 		baseClause = ` WHERE ` + strings.Join(baseWhere, " AND ")
+	}
+	preClause := ""
+	if len(preOutboundWhere) > 0 {
+		preClause = ` WHERE ` + strings.Join(preOutboundWhere, " AND ")
 	}
 	// Skip full-range aggregate scans when cursor-paginating subsequent pages.
 	if filter.BeforeID == 0 && !filter.SkipTotals && filter.Visit == nil {
@@ -558,13 +770,44 @@ func (s *Store) QueryUserAccessLogs(filter UserAccessLogFilter, maxLimit int) (U
 		}
 		if err := s.Reader().QueryRow(
 			`SELECT COALESCE(SUM(a.hit_count), 0),
+			        COALESCE(SUM(CASE WHEN a.network = 'tcp' THEN a.hit_count ELSE 0 END), 0),
 			        COUNT(DISTINCT a.target_host),
 			        COUNT(DISTINCT CASE WHEN a.source_ip <> '' THEN a.source_ip END)
 			 FROM user_access_logs a`+aggJoin+baseClause,
 			baseArgs...,
-		).Scan(&out.TotalConnections, &out.UniqueTargets, &out.UniqueSourceIPs); err != nil {
+		).Scan(&out.TotalConnections, &out.TCPConnections, &out.UniqueTargets, &out.UniqueSourceIPs); err != nil {
 			return out, err
 		}
+		_ = s.Reader().QueryRow(
+			`SELECT a.target_host
+			 FROM user_access_logs a`+aggJoin+baseClause+`
+			 GROUP BY a.target_host
+			 ORDER BY SUM(a.hit_count) DESC
+			 LIMIT 1`,
+			baseArgs...,
+		).Scan(&out.TopTarget)
+
+		ob := &AccessOutboundSummary{}
+		if err := s.Reader().QueryRow(
+			`SELECT COUNT(*),
+			        COALESCE(SUM(CASE WHEN a.outbound = '' OR LOWER(a.outbound) = 'direct' THEN 1 ELSE 0 END), 0),
+			        COALESCE(SUM(CASE WHEN LOWER(a.outbound) LIKE 'unlock%' THEN 1 ELSE 0 END), 0),
+			        COALESCE(SUM(CASE WHEN LOWER(a.outbound) LIKE 'relay%' THEN 1 ELSE 0 END), 0),
+			        COALESCE(SUM(CASE WHEN LOWER(a.outbound) IN ('block','reject') THEN 1 ELSE 0 END), 0),
+			        COALESCE(SUM(CASE WHEN a.outbound = '' OR LOWER(a.outbound) = 'direct' THEN a.hit_count ELSE 0 END), 0),
+			        COALESCE(SUM(CASE WHEN LOWER(a.outbound) LIKE 'unlock%' THEN a.hit_count ELSE 0 END), 0),
+			        COALESCE(SUM(CASE WHEN LOWER(a.outbound) LIKE 'relay%' THEN a.hit_count ELSE 0 END), 0),
+			        COALESCE(SUM(CASE WHEN LOWER(a.outbound) IN ('block','reject') THEN a.hit_count ELSE 0 END), 0)
+			 FROM user_access_logs a`+aggJoin+preClause,
+			preOutboundArgs...,
+		).Scan(
+			&ob.AllRows,
+			&ob.DirectRows, &ob.UnlockRows, &ob.RelayRows, &ob.BlockRows,
+			&ob.DirectHits, &ob.UnlockHits, &ob.RelayHits, &ob.BlockHits,
+		); err != nil {
+			return out, err
+		}
+		out.OutboundSummary = ob
 	}
 
 	pageWhere := append([]string{}, baseWhere...)

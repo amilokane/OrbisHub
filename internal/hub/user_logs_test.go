@@ -96,7 +96,15 @@ func TestUserActivityAndAccessLogsAPI(t *testing.T) {
 		}
 	}
 
-	// Category filter + CSV/JSON exports.
+	// Category filter + summary + risk filter + CSV/JSON exports.
+	if actRes.Summary == nil || actRes.Summary.Admin < 5 || actRes.Summary.Sub != 1 || actRes.Summary.Risk < 1 || len(actRes.Summary.Buckets) != 7 {
+		t.Fatalf("unexpected activity summary: %+v", actRes.Summary)
+	}
+	var riskOnly db.UserActivityLogResult
+	f.request("GET", fmt.Sprintf("/api/users/logs/activity?user_id=%d&category=risk", created.ID), "", 200, &riskOnly)
+	if riskOnly.Total < 1 || len(riskOnly.Items) < 1 || riskOnly.Items[0].Action != "disable" {
+		t.Fatalf("unexpected risk-only result: %+v", riskOnly)
+	}
 	var subOnly db.UserActivityLogResult
 	f.request("GET", fmt.Sprintf("/api/users/logs/activity?user_id=%d&category=sub", created.ID), "", 200, &subOnly)
 	if subOnly.Total != 1 || len(subOnly.Items) != 1 || subOnly.Items[0].Action != "pull" {
@@ -168,8 +176,16 @@ func TestUserActivityAndAccessLogsAPI(t *testing.T) {
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	if len(accRes.Items) != 2 || accRes.TotalConnections != 5 || accRes.UniqueTargets != 2 || accRes.UniqueSourceIPs != 1 {
+	if len(accRes.Items) != 2 || accRes.TotalConnections != 5 || accRes.TCPConnections != 3 || accRes.UniqueTargets != 2 || accRes.UniqueSourceIPs != 1 || accRes.TopTarget != "github.com" {
 		t.Fatalf("unexpected access logs result: %+v", accRes)
+	}
+	if accRes.OutboundSummary == nil || accRes.OutboundSummary.DirectRows != 1 || accRes.OutboundSummary.UnlockRows != 1 || accRes.OutboundSummary.DirectHits != 3 || accRes.OutboundSummary.UnlockHits != 2 {
+		t.Fatalf("unexpected outbound summary: %+v", accRes.OutboundSummary)
+	}
+	var unlockOnly db.UserAccessLogResult
+	f.request("GET", fmt.Sprintf("/api/users/logs/access?user_id=%d&outbound_group=unlock", created.ID), "", 200, &unlockOnly)
+	if len(unlockOnly.Items) != 1 || unlockOnly.Items[0].Outbound != "unlock-0" {
+		t.Fatalf("unexpected outbound_group filter result: %+v", unlockOnly)
 	}
 	if accRes.Items[0].NodeName != "HK-01" || accRes.Items[0].InboundName != "VLESS-443" || accRes.Items[0].Username != "alice" {
 		t.Fatalf("expected resolved names in access log: %+v", accRes.Items[0])

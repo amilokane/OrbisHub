@@ -215,18 +215,41 @@
     "logs": {
       "activityTab": "Activity & audit",
       "accessTab": "Proxy access logs",
-      "filteredUser": "Filtered user: {{name}}",
+      "filteredUser": "User: {{name}}",
       "allUsers": "All users",
+      "allActions": "All events",
       "allNodes": "All hosts",
       "allNetworks": "All protocols",
+      "export": "Export",
+      "liveSync": "Live · 15s",
       "searchActivityPlaceholder": "Search user, actor, IP, client, or detail…",
-      "newAccess": "New access logs available · Refresh",
-      "searchAccessPlaceholder": "Search target host, IP, source IP, outbound, or user…",
+      "newAccess": "New logs · Refresh",
+      "searchAccessPlaceholder": "Search target host, source IP, outbound, or user…",
+      "foldPulls": "Fold pulls",
+      "foldPullsHint": "Collapse consecutive subscription pulls by the same user on the same day",
+      "foldedPulls": "Pulled ×{{count}}",
+      "foldedSummary": "{{count}} consecutive pulls folded",
+      "clickExpand": "Click to expand",
+      "clickCollapse": "Click to collapse",
+      "multiIpCount": "{{count}} distinct IPs",
+      "ipCountSummary": "{{count}} source IPs",
+      "filterByIp": "Filter by this IP",
+      "filterByUser": "Filter by this user",
+      "today": "Today",
+      "yesterday": "Yesterday",
+      "onlyThisUser": "Only this user",
+      "viewUserAccess": "Proxy access",
+      "viewUserActivity": "Activity logs",
+      "openUserDetail": "User detail",
+      "copyJson": "Copy JSON",
+      "groupByLabel": "Group view",
+      "loadedRows": "{{count}} rows loaded",
       "categories": {
-        "all": "All types",
+        "all": "All",
         "admin": "Admin actions",
-        "sub": "Subscription activity",
-        "system": "System events"
+        "sub": "Subscription",
+        "system": "System",
+        "risk": "Risk / Critical"
       },
       "ranges": {
         "1h": "Last 1 hour",
@@ -234,6 +257,40 @@
         "7d": "Last 7 days",
         "30d": "Last 30 days",
         "all": "All time"
+      },
+      "shortRanges": {
+        "1h": "1h",
+        "24h": "24h",
+        "7d": "7d",
+        "30d": "30d",
+        "all": "All"
+      },
+      "outbounds": {
+        "all": "All routes",
+        "direct": "Direct",
+        "unlock": "Unlock",
+        "relay": "Relay",
+        "block": "Blocked"
+      },
+      "modes": {
+        "raw": "Stream",
+        "target": "By host",
+        "source_ip": "By IP"
+      },
+      "diffFields": {
+        "quota": "Quota",
+        "expiry": "Expiry",
+        "reset_day": "Reset day",
+        "username": "Username",
+        "status": "Status",
+        "policy": "Policy",
+        "renew": "Renew"
+      },
+      "drawer": {
+        "actor": "Actor",
+        "changes": "Changed fields",
+        "rawUa": "Raw User-Agent",
+        "rawDetail": "Raw detail"
       },
       "actions": {
         "create": "Created",
@@ -246,20 +303,28 @@
         "reset_token": "Token reset",
         "reset_credentials": "Credentials reset",
         "policy": "Policy updated",
+        "policy_group_apply": "Policy group applied",
+        "group_member_add": "Added to group",
+        "group_member_update": "Group member updated",
+        "group_member_leave": "Removed from group",
         "delete": "Deleted",
-        "self_reset_token": "Self-service subscription token reset",
+        "self_reset_token": "Self-service token reset",
         "pull": "Sub pulled",
         "monthly_reset": "Monthly reset",
         "quota_warn": "Quota warning",
         "quota_exhausted": "Quota exhausted",
-        "expiry_remind": "Expiry reminder"
+        "expiry_remind": "Expiry reminder",
+        "ip_burst": "IP burst guard",
+        "unsuspend": "Suspension lifted",
+        "tg_reset": "TG Bot reset"
       },
       "columns": {
         "time": "Time",
         "user": "User",
         "category": "Type",
         "event": "Event",
-        "detail": "Details",
+        "eventCategory": "Event / Type",
+        "detail": "Changes & Details",
         "actorIp": "Actor / IP",
         "sourceIp": "Source IP",
         "target": "Destination",
@@ -268,9 +333,15 @@
         "hits": "Hits"
       },
       "stats": {
+        "totalActivity": "Total events",
+        "actors": "{{count}} actors",
+        "subIps": "{{count}} source IPs",
+        "riskEvents": "Risk & critical",
+        "riskHint": "Burst · Exhausted · Reset",
         "connections": "Total connections",
         "targets": "Unique destinations",
-        "sourceIps": "Unique source IPs"
+        "sourceIps": "Unique source IPs",
+        "outboundSplit": "Outbound split"
       },
       "subPullSummary": "{{format}} · {{count}} endpoints",
       "emptyActivity": "No matching user activity logs",

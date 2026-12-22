@@ -1,4 +1,5 @@
-.userLogsWrap {
+.userLogsWrap,
+.userLogsSection {
   display: grid;
   gap: 14px;
   min-width: 0;
@@ -12,6 +13,15 @@
   gap: 10px 14px;
 }
 
+.userLogsHeaderLeft,
+.userLogsHeaderRight {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
 .userLogsHeaderBar .segmented button {
   display: inline-flex;
   align-items: center;
@@ -21,12 +31,13 @@
 .userLogsActiveFilter {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 5px 10px;
+  gap: 6px;
+  min-height: 28px;
+  padding: 2px 9px;
   border-radius: 99px;
-  border: 1px solid color-mix(in oklch, var(--info) 38%, var(--border));
-  background: color-mix(in oklch, var(--info) 10%, var(--card));
-  color: color-mix(in oklch, var(--info) 74%, var(--foreground));
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--foreground);
   font-size: 12px;
   font-weight: 550;
 }
@@ -38,80 +49,278 @@
   border: 0;
   border-radius: 99px;
   background: transparent;
-  color: inherit;
+  color: var(--muted-foreground);
   cursor: pointer;
 }
 
 .userLogsActiveFilter button:hover {
-  background: color-mix(in oklch, currentColor 14%, transparent);
+  color: var(--foreground);
+  background: color-mix(in oklch, var(--foreground) 10%, transparent);
 }
 
-.userLogsSection {
-  display: grid;
-  gap: 12px;
-  min-width: 0;
+.userLogsLive {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font: 500 11.5px / 1.4 var(--font-mono);
+  color: var(--text-3);
+  padding-inline-end: 4px;
 }
 
-.userAccessStats {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0;
-  padding: 12px 0;
+.userLogsLive::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success);
+  flex: none;
+}
+
+.userLogsRange {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  margin: 0;
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: 7px;
   background: var(--card);
-  box-shadow: var(--shadow-card);
+}
+
+.userLogsRange button {
+  min-height: 26px;
+  padding: 2px 9px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.userLogsRange button:hover {
+  color: var(--foreground);
+}
+
+.userLogsRange button[aria-pressed="true"] {
+  background: var(--surface-2);
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.userLogsSpin {
+  animation: ui-spin 1s linear infinite;
+}
+
+/* 4-cell hairline stat strip matching Settings AuditLogsTab */
+.userLogsStatStrip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1px;
+  margin: 0;
+  background: var(--border);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
   font-variant-numeric: tabular-nums;
 }
 
-.userAccessStats > div {
-  padding-inline: 18px;
+.userLogsStatBox {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-width: 0;
+  padding: 12px 15px;
+  border: 0;
+  background: var(--card);
+  color: inherit;
+  text-align: start;
+  font: inherit;
+  transition: background-color 140ms ease;
 }
 
-.userAccessStats > div + div {
-  border-inline-start: 1px solid var(--border);
+button.userLogsStatBox {
+  cursor: pointer;
 }
 
-.userAccessStats dt {
-  font-size: 12px;
+button.userLogsStatBox:hover {
+  background: color-mix(in oklch, var(--surface-2) 60%, var(--card));
+}
+
+button.userLogsStatBox[aria-pressed="true"] {
+  background: color-mix(in oklch, var(--surface-2) 85%, var(--card));
+  box-shadow: inset 0 -2px 0 var(--foreground);
+}
+
+.userLogsStatLabel {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
   color: var(--muted-foreground);
 }
 
-.userAccessStats dd {
-  margin: 4px 0 0;
-  font-size: 20px;
-  font-weight: 650;
-  line-height: 1.2;
+.userLogsStatLabel code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-3);
 }
 
-.userLogsToolbar {
+.userLogsStatRow {
   display: flex;
-  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 5px 0 0;
+}
+
+.userLogsStatVal {
+  font-family: var(--font-mono);
+  font-size: 19px;
+  font-weight: 620;
+  line-height: 1.15;
+  color: var(--foreground);
+}
+
+.userLogsStatVal[data-tone="danger"] {
+  color: var(--destructive);
+}
+
+.userLogsStatMeta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+
+.userLogsSpark {
+  flex: none;
+  display: block;
+}
+
+.userLogsRouteDist {
+  margin: 9px 0 0;
+}
+
+.userLogsRouteBar {
+  display: flex;
+  height: 4px;
+  gap: 1px;
+  border-radius: 99px;
+  overflow: hidden;
+  background: var(--muted);
+}
+
+.userLogsRouteBar > span {
+  display: block;
+  height: 100%;
+  min-width: 2px;
+}
+
+.userLogsRouteBar > span[data-seg="direct"] {
+  background: var(--muted-foreground);
+  opacity: 0.45;
+}
+
+.userLogsRouteBar > span[data-seg="unlock"] {
+  background: var(--success);
+}
+
+.userLogsRouteBar > span[data-seg="relay"] {
+  background: var(--info);
+}
+
+.userLogsRouteBar > span[data-seg="block"] {
+  background: var(--destructive);
+}
+
+.userLogsRouteLegend {
+  display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
+  margin-top: 6px;
+  font: 500 11px / 1.3 var(--font-mono);
+  color: var(--muted-foreground);
 }
 
-.userLogsToolbar select {
-  min-width: 128px;
+/* Toolbar matching UsersPage */
+.userLogsToolbar {
+  margin-bottom: 0;
+  gap: 10px 14px;
 }
 
-.userLogsSearch {
-  flex: 1 1 210px;
-  min-width: 180px;
-}
-
-.userLogsActions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+.userLogsToolbar .hostPills {
+  margin-bottom: 0;
   gap: 6px;
+}
+
+.userLogsToolbar .hostPills .statusDot {
+  width: 6px;
+  height: 6px;
+}
+
+.userLogsToolbar .hostPills .pillCount {
+  display: inline-grid;
+  place-items: center;
+  min-width: 15px;
+  padding-inline: 4px;
+  border-radius: 4px;
+  background: color-mix(in oklch, currentColor 10%, transparent);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  opacity: 1;
+}
+
+.userLogsToolbarControls {
   margin-inline-start: auto;
+}
+
+.userLogsToolbarControls .managementSearch {
+  flex: 1 1 180px;
+  width: min(220px, 100%);
+  max-width: 250px;
+}
+
+.userLogsToolbarControls .actionMenuTrigger {
+  min-height: 34px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 12.5px;
+}
+
+.userLogsToolbarControls .actionMenuTrigger[data-active="true"] {
+  background: var(--surface-2);
+  border-color: var(--border-strong);
+}
+
+.userLogsToggleBtn {
+  min-height: 34px;
+  font-size: 12.5px;
+  color: var(--muted-foreground);
+}
+
+.userLogsToggleBtn[aria-pressed="true"] {
+  background: var(--surface-2);
+  border-color: var(--border-strong);
+  color: var(--foreground);
+}
+
+.userLogsDotInfo {
+  background: var(--info);
 }
 
 .userLogsEmptyCard {
   padding: clamp(28px, 5vw, 56px) 20px;
 }
 
+/* Table & rows */
 .userLogsTableWrap {
   box-shadow: var(--shadow-card);
 }
@@ -119,6 +328,43 @@
 .userLogsTable,
 .userAccessTable {
   font-size: 12.5px;
+}
+
+.userLogsTable tbody tr.userLogsRow,
+.userAccessTable tbody tr.userLogsRow {
+  cursor: pointer;
+}
+
+.userLogsTable tbody tr.isSelected,
+.userAccessTable tbody tr.isSelected {
+  background: color-mix(in oklch, var(--surface-2) 85%, var(--card));
+}
+
+.userLogsTable tbody tr.userLogsDayRow,
+.userLogsTable tbody tr.userLogsDayRow:hover {
+  background: color-mix(in oklch, var(--muted) 42%, var(--card));
+  cursor: default;
+}
+
+.userLogsTable tbody tr.userLogsDayRow td {
+  padding: 5px 12px;
+  font-size: 11px;
+  font-weight: 560;
+  color: var(--muted-foreground);
+}
+
+.userLogsTable tbody tr.userLogsSubRow {
+  background: color-mix(in oklch, var(--muted) 26%, var(--card));
+  cursor: pointer;
+}
+
+.userLogsTable tbody tr.userLogsSubRow:hover {
+  background: color-mix(in oklch, var(--muted) 58%, var(--card));
+}
+
+.userLogsTable tbody tr.userLogsSubRow td:first-child {
+  padding-inline-start: 26px;
+  box-shadow: inset 2px 0 0 var(--border-strong);
 }
 
 .userLogsTimeCell {
@@ -130,6 +376,25 @@
   margin-top: 2px;
   font-size: 11px;
   color: var(--muted-foreground);
+}
+
+.userLogsFoldTime {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.userLogsFoldCaret {
+  color: var(--muted-foreground);
+  transition: transform 140ms ease;
+}
+
+.userLogsFoldCaret.isOpen {
+  transform: rotate(90deg);
+}
+
+.userLogsFoldSubTime {
+  padding-inline-start: 17px;
 }
 
 .userLogUserLink {
@@ -152,14 +417,27 @@
   color: var(--muted-foreground);
 }
 
-.userLogActionLabel {
-  font-weight: 550;
+.userLogsEventCell {
   white-space: nowrap;
+}
+
+.userLogsEventMain {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 560;
+}
+
+.userLogsEventSub {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--muted-foreground);
 }
 
 .userLogsDetailCell {
   min-width: 220px;
-  max-width: 420px;
+  max-width: 440px;
   overflow-wrap: anywhere;
   color: var(--muted-foreground);
 }
@@ -171,23 +449,63 @@
   gap: 6px;
 }
 
+.userLogsDiffList {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 12px;
+}
+
+.userLogsDiffItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.userLogsDiffKey {
+  color: var(--muted-foreground);
+}
+
+.userLogsDiffOld {
+  color: var(--muted-foreground);
+  text-decoration: line-through;
+  opacity: 0.7;
+  font-family: var(--font-mono);
+}
+
+.userLogsDiffNew {
+  color: var(--foreground);
+  font-weight: 550;
+  font-family: var(--font-mono);
+}
+
 .userLogsActorCell {
   white-space: nowrap;
 }
 
-.userLogsActorCell span {
+.userLogsActorCell > span {
   display: block;
   font-weight: 500;
 }
 
-.userLogsActorCell code {
-  font-size: 11.5px;
+.userLogsIpBtn {
+  display: inline-block;
+  margin-inline-start: -4px;
+  padding: 1px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
   color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 
-.userLogsIpCell {
-  white-space: nowrap;
-  font-size: 12px;
+.userLogsIpBtn:hover {
+  background: var(--muted);
+  color: var(--foreground);
 }
 
 .userLogsTargetCell {
@@ -196,6 +514,21 @@
   font-size: 12px;
   overflow-wrap: anywhere;
   color: var(--foreground);
+}
+
+.userLogsTargetBtn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.userLogsTargetBtn:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 .userLogsNodeCell strong {
@@ -218,6 +551,30 @@
   gap: 5px;
 }
 
+.userLogsChevronCol {
+  width: 28px;
+  text-align: end;
+}
+
+.userLogsChevron {
+  display: inline-flex;
+  color: var(--muted-foreground);
+  opacity: 0;
+  transition: opacity 120ms ease, transform 120ms ease;
+}
+
+.userLogsRow:hover .userLogsChevron,
+.userLogsRow.isSelected .userLogsChevron,
+.userLogsSubRow:hover .userLogsChevron {
+  opacity: 0.9;
+  transform: translateX(1px);
+}
+
+.userLogsHitsCol {
+  text-align: end;
+  white-space: nowrap;
+}
+
 .userLogsFooter {
   display: flex;
   flex-wrap: wrap;
@@ -227,21 +584,98 @@
   font-size: 12px;
 }
 
-@media (max-width: 640px) {
-  .userAccessStats {
-    grid-template-columns: 1fr;
-    gap: 10px;
-    padding: 12px 14px;
+/* SlideDrawer detail blocks */
+.userLogsDrawerBadges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.userLogsDrawerSection {
+  display: grid;
+  gap: 6px;
+}
+
+.userLogsDrawerSection h3 {
+  margin: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+
+.userLogsKvList {
+  margin: 0;
+  padding: 2px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+}
+
+.userLogsKvList > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  font-size: 12.5px;
+}
+
+.userLogsKvList > div + div {
+  border-top: 1px solid var(--border);
+}
+
+.userLogsKvList dt {
+  color: var(--muted-foreground);
+  flex: none;
+}
+
+.userLogsKvList dd {
+  margin: 0;
+  text-align: end;
+  overflow-wrap: anywhere;
+}
+
+.userLogsRawBlock {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--foreground);
+  font: 11.5px / 1.55 var(--font-mono);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.userLogsDrawerFoot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.userLogsDrawerFootEnd {
+  margin-inline-start: auto;
+}
+
+@media (max-width: 760px) {
+  .userLogsStatStrip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .userAccessStats > div {
-    padding-inline: 0;
-  }
-  .userAccessStats > div + div {
-    border-inline-start: 0;
-    border-top: 1px solid var(--border);
-    padding-top: 10px;
-  }
-  .userLogsActions {
+  .userLogsToolbarControls {
+    width: 100%;
     margin-inline-start: 0;
+  }
+  .userLogsToolbarControls .managementSearch {
+    flex-basis: 100%;
+    max-width: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .userLogsSpin {
+    animation: none;
   }
 }

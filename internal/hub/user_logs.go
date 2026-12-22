@@ -263,7 +263,7 @@ func parseUserActivityFilter(r *http.Request, defaultLimit, maxLimit int) (db.Us
 		Query:    strings.TrimSpace(q.Get("q")),
 		Limit:    defaultLimit,
 	}
-	if filter.Category != "" && filter.Category != "admin" && filter.Category != "sub" && filter.Category != "system" {
+	if filter.Category != "" && filter.Category != "admin" && filter.Category != "sub" && filter.Category != "system" && filter.Category != "risk" {
 		return filter, fmt.Errorf("invalid category")
 	}
 	if raw := strings.TrimSpace(q.Get("user_id")); raw != "" {
@@ -345,14 +345,18 @@ func (s *Server) exportUserActivityLogs(w http.ResponseWriter, r *http.Request) 
 func parseUserAccessFilter(r *http.Request, defaultLimit, maxLimit int) (db.UserAccessLogFilter, error) {
 	q := r.URL.Query()
 	filter := db.UserAccessLogFilter{
-		SkipTotals: q.Get("skip_totals") == "1",
-		Network:    strings.ToLower(strings.TrimSpace(q.Get("network"))),
-		Outbound:   strings.TrimSpace(q.Get("outbound")),
-		Query:      strings.TrimSpace(q.Get("q")),
-		Limit:      defaultLimit,
+		SkipTotals:    q.Get("skip_totals") == "1",
+		Network:       strings.ToLower(strings.TrimSpace(q.Get("network"))),
+		Outbound:      strings.TrimSpace(q.Get("outbound")),
+		OutboundGroup: strings.ToLower(strings.TrimSpace(q.Get("outbound_group"))),
+		Query:         strings.TrimSpace(q.Get("q")),
+		Limit:         defaultLimit,
 	}
 	if filter.Network != "" && filter.Network != "tcp" && filter.Network != "udp" {
 		return filter, fmt.Errorf("invalid network")
+	}
+	if filter.OutboundGroup != "" && filter.OutboundGroup != "direct" && filter.OutboundGroup != "unlock" && filter.OutboundGroup != "relay" && filter.OutboundGroup != "block" {
+		return filter, fmt.Errorf("invalid outbound_group")
 	}
 	if raw := strings.TrimSpace(q.Get("user_id")); raw != "" {
 		v, err := strconv.ParseInt(raw, 10, 64)

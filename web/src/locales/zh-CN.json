@@ -215,18 +215,41 @@
     "logs": {
       "activityTab": "活动与操作日志",
       "accessTab": "代理访问日志",
-      "filteredUser": "当前筛选用户：{{name}}",
+      "filteredUser": "用户：{{name}}",
       "allUsers": "全部用户",
+      "allActions": "全部事件",
       "allNodes": "全部主机",
       "allNetworks": "全部协议",
-      "searchActivityPlaceholder": "搜索用户名、操作人、IP、客户端或详情…",
-      "newAccess": "有新访问记录，点击刷新",
-      "searchAccessPlaceholder": "搜索目标域名、目标 IP、来源 IP、出站或用户…",
+      "export": "导出",
+      "liveSync": "实时 · 15s",
+      "searchActivityPlaceholder": "搜索用户、操作人、IP、客户端或详情…",
+      "newAccess": "有新记录，点击刷新",
+      "searchAccessPlaceholder": "搜索目标域名、源 IP、出站或用户…",
+      "foldPulls": "折叠拉取",
+      "foldPullsHint": "将同用户同日连续的订阅拉取折叠为一条摘要",
+      "foldedPulls": "连续拉取 ×{{count}}",
+      "foldedSummary": "已折叠 {{count}} 条连续拉取",
+      "clickExpand": "点击原位展开明细",
+      "clickCollapse": "点击收起明细",
+      "multiIpCount": "{{count}} 个不同 IP",
+      "ipCountSummary": "共 {{count}} 个来源 IP",
+      "filterByIp": "按此 IP 筛选",
+      "filterByUser": "按此用户筛选",
+      "today": "今天",
+      "yesterday": "昨天",
+      "onlyThisUser": "仅看此用户",
+      "viewUserAccess": "查看代理访问",
+      "viewUserActivity": "查看操作日志",
+      "openUserDetail": "用户详情",
+      "copyJson": "复制 JSON",
+      "groupByLabel": "聚合视角",
+      "loadedRows": "已加载 {{count}} 条记录",
       "categories": {
-        "all": "全部类型",
+        "all": "全部",
         "admin": "管理变更",
         "sub": "订阅活动",
-        "system": "系统事件"
+        "system": "系统事件",
+        "risk": "关键/异常"
       },
       "ranges": {
         "1h": "最近 1 小时",
@@ -234,6 +257,40 @@
         "7d": "最近 7 天",
         "30d": "最近 30 天",
         "all": "全部时间"
+      },
+      "shortRanges": {
+        "1h": "1h",
+        "24h": "24h",
+        "7d": "7 天",
+        "30d": "30 天",
+        "all": "全部"
+      },
+      "outbounds": {
+        "all": "全部出站",
+        "direct": "直连",
+        "unlock": "解锁",
+        "relay": "中转",
+        "block": "拦截"
+      },
+      "modes": {
+        "raw": "明细",
+        "target": "按域名",
+        "source_ip": "按源 IP"
+      },
+      "diffFields": {
+        "quota": "配额",
+        "expiry": "有效期",
+        "reset_day": "重置日",
+        "username": "用户名",
+        "status": "状态",
+        "policy": "策略",
+        "renew": "续期"
+      },
+      "drawer": {
+        "actor": "操作人",
+        "changes": "变更字段",
+        "rawUa": "原始 User-Agent",
+        "rawDetail": "原始详情文本"
       },
       "actions": {
         "create": "创建用户",
@@ -246,31 +303,45 @@
         "reset_token": "重置订阅令牌",
         "reset_credentials": "重置连接凭据",
         "policy": "修改访问策略",
+        "policy_group_apply": "应用策略组",
+        "group_member_add": "加入用户组",
+        "group_member_update": "更新组成员",
+        "group_member_leave": "移出用户组",
         "delete": "删除用户",
         "self_reset_token": "自助重置订阅令牌",
         "pull": "拉取订阅",
         "monthly_reset": "月度自动重置",
         "quota_warn": "流量配额预警",
         "quota_exhausted": "流量配额耗尽",
-        "expiry_remind": "到期提醒"
+        "expiry_remind": "到期提醒",
+        "ip_burst": "并发 IP 熔断",
+        "unsuspend": "解除临时熔断",
+        "tg_reset": "TG Bot 重置"
       },
       "columns": {
         "time": "时间",
         "user": "用户",
         "category": "分类",
         "event": "事件",
-        "detail": "详情",
+        "eventCategory": "事件 / 分类",
+        "detail": "变更与详情",
         "actorIp": "操作人 / IP",
         "sourceIp": "来源 IP",
         "target": "目标地址",
-        "nodeInbound": "节点 / 入站",
+        "nodeInbound": "主机 / 入站",
         "route": "协议 / 出站",
         "hits": "次数"
       },
       "stats": {
+        "totalActivity": "活动总计",
+        "actors": "{{count}} 位操作人",
+        "subIps": "{{count}} 个来源 IP",
+        "riskEvents": "风控与关键操作",
+        "riskHint": "熔断 · 耗尽 · 重置",
         "connections": "累计连接次数",
         "targets": "访问目标数",
-        "sourceIps": "来源 IP 数"
+        "sourceIps": "来源 IP 数",
+        "outboundSplit": "出站路由占比"
       },
       "subPullSummary": "{{format}} · {{count}} 个节点",
       "emptyActivity": "暂无匹配的用户活动日志",

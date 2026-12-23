@@ -115,6 +115,36 @@ func TestRejectNewerSchema(t *testing.T) {
 	}
 }
 
+func TestCertificateRenewalMetadataMigrationFromV22(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "certificate-migration.db")
+	store, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	columns := []string{"sync_error", "sync_status", "last_sync_at", "renewal_failures", "next_renewal_at", "last_renewal_success_at", "last_renewal_attempt_at"}
+	for _, column := range columns {
+		if _, err := store.DB.Exec("ALTER TABLE certificates DROP COLUMN " + column); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.DB.Exec("DELETE FROM schema_migrations WHERE version=23"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	checkSchema(t, store)
+	if _, err := store.CreateCertificate(model.Certificate{Name: "migrated", Domain: "migrated.example"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRetireTuningOperations(t *testing.T) {
 	for _, history := range []bool{true, false} {
 		path := filepath.Join(t.TempDir(), "hub.db")

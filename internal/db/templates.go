@@ -2,11 +2,12 @@ package db
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
-	"github.com/orbishub/orbishub/internal/sub"
 	"time"
 
 	"github.com/orbishub/orbishub/internal/model"
+	"github.com/orbishub/orbishub/internal/sub"
 )
 
 const templateCols = `id,name,format,content,is_default,created_at,updated_at,revision,rules_json`
@@ -37,6 +38,34 @@ func (s *Store) ListTemplates() ([]model.SubTemplate, error) {
 	}
 	return out, r.Err()
 }
+
+// TemplateUsageCounts counts user and policy-group assignments by template ID.
+func (s *Store) TemplateUsageCounts() (map[int64]int, error) {
+	rows, err := s.Reader().Query(`SELECT policy_json FROM users UNION ALL SELECT policy_json FROM policy_groups`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	counts := make(map[int64]int)
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		var policy model.AccessPolicy
+		if err := json.Unmarshal([]byte(raw), &policy); err != nil {
+			return nil, err
+		}
+		for _, id := range policy.TemplateIDs {
+			if id > 0 {
+				counts[id]++
+			}
+		}
+	}
+	return counts, rows.Err()
+}
+
 func (s *Store) SaveTemplate(t model.SubTemplate) (model.SubTemplate, error) {
 	return s.SaveTemplateRevision(t, nil, "", "api", "template saved: "+t.Name)
 }

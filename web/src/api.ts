@@ -1640,8 +1640,32 @@ export interface Certificate {
     | string;
   last_error: string;
   in_use_count: number;
+  last_renewal_attempt_at: number;
+  last_renewal_success_at: number;
+  next_renewal_at: number;
+  renewal_failures: number;
+  last_sync_at: number;
+  sync_status:
+    | "unknown"
+    | "not_required"
+    | "pending"
+    | "applied"
+    | "partial"
+    | "failed"
+    | string;
+  sync_error?: string;
+  references?: CertificateReference[];
   created_at: string;
   updated_at: string;
+}
+export interface CertificateReference {
+  kind: "inbound" | "ddns";
+  id: number;
+  node_id: number;
+  node_name: string;
+  name: string;
+  enabled: boolean;
+  sync_status?: string;
 }
 export interface TrafficPoint {
   hour: number;
@@ -1743,6 +1767,7 @@ export interface SubTemplate {
   format: StructuredSubFormat;
   content: string;
   is_default: boolean;
+  in_use_count: number;
   revision?: number;
   rules_json?: string;
   created_at: string;

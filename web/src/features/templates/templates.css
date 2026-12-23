@@ -155,6 +155,111 @@
   padding: 24px 0;
 }
 
+.templateGroupMembers {
+  flex-basis: 100%;
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: color-mix(in oklch, var(--muted) 40%, var(--card));
+  font-size: 12px;
+}
+
+.templateGroupMembers summary {
+  cursor: pointer;
+}
+
+.templateGroupMembers ul {
+  max-height: 150px;
+  margin: 7px 0 0;
+  padding-inline-start: 20px;
+  overflow: auto;
+}
+
+.templateGroupMembers li {
+  overflow-wrap: anywhere;
+}
+
+.templateVisualGroupEditor {
+  flex-basis: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  font-size: 12px;
+}
+
+.templateVisualGroupEditor summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.templateRuleFilters {
+  display: grid;
+  gap: 10px;
+  padding-top: 12px;
+}
+
+.templateRuleChoiceGroup {
+  min-width: 0;
+  margin: 0;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+
+.templateRuleChoiceGroup legend {
+  padding: 0 4px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.templateRuleChoiceOptions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+
+.templateRuleChoice {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 11px;
+}
+
+.templateRuleChoice span {
+  overflow-wrap: anywhere;
+}
+
+.templateManualOrder {
+  display: grid;
+  gap: 4px;
+  max-height: 180px;
+  overflow: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.templateManualOrder li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding: 4px 7px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 11px;
+}
+
+.templateManualOrder li > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 @media (max-width: 900px) {
   .templateWorkbench {
     grid-template-columns: minmax(0, 1fr);

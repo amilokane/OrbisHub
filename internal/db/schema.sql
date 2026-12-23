@@ -7,6 +7,9 @@ CREATE TABLE certificates (
  provider TEXT NOT NULL DEFAULT 'manual', acme_challenge TEXT NOT NULL DEFAULT '',
  dns_config_json TEXT NOT NULL DEFAULT '{}', cert_pem TEXT NOT NULL DEFAULT '', key_pem TEXT NOT NULL DEFAULT '',
  not_after INTEGER NOT NULL DEFAULT 0, auto_renew INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '',
+ last_renewal_attempt_at INTEGER NOT NULL DEFAULT 0, last_renewal_success_at INTEGER NOT NULL DEFAULT 0,
+ next_renewal_at INTEGER NOT NULL DEFAULT 0, renewal_failures INTEGER NOT NULL DEFAULT 0,
+ last_sync_at INTEGER NOT NULL DEFAULT 0, sync_status TEXT NOT NULL DEFAULT 'unknown', sync_error TEXT NOT NULL DEFAULT '',
  created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL
 );
 CREATE TABLE inbounds (

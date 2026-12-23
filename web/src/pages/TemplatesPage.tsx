@@ -114,6 +114,11 @@ export default function TemplatesPage() {
                   {x.is_default && (
                     <Badge className="success">{t("defaultTemplate")}</Badge>
                   )}
+                  {x.in_use_count > 0 && (
+                    <Badge>
+                      {t("templateUI.inUse", { count: x.in_use_count })}
+                    </Badge>
+                  )}
                 </div>
               </div>
               <div className="templateMeta">
@@ -189,6 +194,7 @@ export default function TemplatesPage() {
                     className="sm ghost danger iconBtn"
                     aria-label={t("delete")}
                     title={t("delete")}
+                    disabled={write.isPending || x.in_use_count > 0}
                     onClick={() => confirm(x)}
                   >
                     <Trash2 size={14} aria-hidden="true" />

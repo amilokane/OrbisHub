@@ -321,12 +321,22 @@ func (s *Server) visualPreviewTemplate(w http.ResponseWriter, r *http.Request) {
 	if settings, err := s.cachedSettings(); err == nil {
 		autoRegions = settings.SubAutoRegionGroups
 	}
-	rendered, orderedNames, groupCounts, capDiff, err := sub.RenderWithVisualRules(in.Format, eps, in.Content, in.Rules, sub.RenderOptions{
+	rendered, orderedNames, groupCounts, groupNodes, capDiff, err := sub.RenderWithVisualRulesDetailed(in.Format, eps, in.Content, in.Rules, sub.RenderOptions{
 		AutoRegionGroups: autoRegions,
 	})
 	if err != nil {
 		fail(w, 400, err.Error())
 		return
+	}
+	orderedSet := make(map[string]bool, len(orderedNames))
+	for _, name := range orderedNames {
+		orderedSet[name] = true
+	}
+	nodeTags := make(map[string][]string, len(orderedNames))
+	for _, ep := range eps {
+		if orderedSet[ep.Name] {
+			nodeTags[ep.Name] = append([]string{}, ep.Node.Tags...)
+		}
 	}
 	reply(w, 200, map[string]any{
 		"format":          in.Format,
@@ -334,6 +344,8 @@ func (s *Server) visualPreviewTemplate(w http.ResponseWriter, r *http.Request) {
 		"endpoint_count":  len(orderedNames),
 		"ordered_nodes":   orderedNames,
 		"group_counts":    groupCounts,
+		"group_nodes":     groupNodes,
+		"node_tags":       nodeTags,
 		"capability_diff": capDiff,
 		"rendered":        string(rendered),
 	})

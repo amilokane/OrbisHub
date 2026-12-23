@@ -2,15 +2,16 @@ package db
 
 import (
 	"encoding/json"
-	"github.com/orbishub/orbishub/internal/model"
 	"time"
+
+	"github.com/orbishub/orbishub/internal/model"
 )
 
-const certSelect = `SELECT id,name,domain,san_domains,provider,acme_challenge,acme_email,dns_config_json,cert_pem,key_pem,not_after,auto_renew,last_error,created_at,updated_at,((SELECT count(*) FROM inbounds WHERE cert_id=c.id AND enabled) + (SELECT count(*) FROM nodes WHERE json_extract(config,'$.ddns.cert_id')=c.id AND json_extract(config,'$.ddns.enabled')=1)) FROM certificates c `
+const certSelect = `SELECT id,name,domain,san_domains,provider,acme_challenge,acme_email,dns_config_json,cert_pem,key_pem,not_after,auto_renew,last_error,last_renewal_attempt_at,last_renewal_success_at,next_renewal_at,renewal_failures,last_sync_at,sync_status,sync_error,created_at,updated_at,((SELECT count(*) FROM inbounds WHERE cert_id=c.id AND enabled) + (SELECT count(*) FROM nodes WHERE json_extract(config,'$.ddns.cert_id')=c.id AND json_extract(config,'$.ddns.enabled')=1)) FROM certificates c `
 
 func scanCert(r interface{ Scan(...any) error }) (c model.Certificate, e error) {
 	var san string
-	e = r.Scan(&c.ID, &c.Name, &c.Domain, &san, &c.Provider, &c.ACMEChallenge, &c.ACMEEmail, &c.DNSConfigJSON, &c.CertPEM, &c.KeyPEM, &c.NotAfter, &c.AutoRenew, &c.LastError, &c.CreatedAt, &c.UpdatedAt, &c.InUseCount)
+	e = r.Scan(&c.ID, &c.Name, &c.Domain, &san, &c.Provider, &c.ACMEChallenge, &c.ACMEEmail, &c.DNSConfigJSON, &c.CertPEM, &c.KeyPEM, &c.NotAfter, &c.AutoRenew, &c.LastError, &c.LastRenewalAttemptAt, &c.LastRenewalSuccessAt, &c.NextRenewalAt, &c.RenewalFailures, &c.LastSyncAt, &c.SyncStatus, &c.SyncError, &c.CreatedAt, &c.UpdatedAt, &c.InUseCount)
 	if e == nil {
 		e = json.Unmarshal([]byte(san), &c.SANDomains)
 		if c.ACMEChallenge == "dns-01" {
@@ -25,7 +26,12 @@ func scanCert(r interface{ Scan(...any) error }) (c model.Certificate, e error) 
 	return
 }
 func (s *Store) GetCertificate(id int64) (model.Certificate, error) {
-	return scanCert(s.Reader().QueryRow(certSelect+`WHERE id=?`, id))
+	c, err := scanCert(s.Reader().QueryRow(certSelect+`WHERE id=?`, id))
+	if err != nil {
+		return c, err
+	}
+	c.References, err = s.ListCertificateReferences(id)
+	return c, err
 }
 func (s *Store) ListCertificates() ([]model.Certificate, error) {
 	r, e := s.Reader().Query(certSelect + `ORDER BY id`)
@@ -41,7 +47,66 @@ func (s *Store) ListCertificates() ([]model.Certificate, error) {
 		}
 		out = append(out, c)
 	}
-	return out, r.Err()
+	if err := r.Err(); err != nil {
+		_ = r.Close()
+		return nil, err
+	}
+	if err := r.Close(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		out[i].References, e = s.ListCertificateReferences(out[i].ID)
+		if e != nil {
+			return nil, e
+		}
+	}
+	return out, nil
+}
+
+func (s *Store) ListCertificateReferences(id int64) ([]model.CertificateReference, error) {
+	rows, err := s.Reader().Query(`SELECT i.id,i.node_id,COALESCE(json_extract(n.config,'$.name'),''),i.name,i.enabled,COALESCE(p.publish_status,'')
+		FROM inbounds i JOIN nodes n ON n.id=i.node_id
+		LEFT JOIN inbound_publish_states p ON p.inbound_id=i.id
+		WHERE i.cert_id=? ORDER BY i.node_id,i.sort_order,i.id`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	references := make([]model.CertificateReference, 0)
+	for rows.Next() {
+		var ref model.CertificateReference
+		ref.Kind = "inbound"
+		if err := rows.Scan(&ref.ID, &ref.NodeID, &ref.NodeName, &ref.Name, &ref.Enabled, &ref.SyncStatus); err != nil {
+			return nil, err
+		}
+		references = append(references, ref)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	ddnsRows, err := s.Reader().Query(`SELECT id,COALESCE(json_extract(config,'$.name'),''),json_extract(config,'$.ddns.enabled')
+		FROM nodes WHERE json_extract(config,'$.ddns.cert_id')=? ORDER BY id`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer ddnsRows.Close()
+	for ddnsRows.Next() {
+		var ref model.CertificateReference
+		var enabled bool
+		ref.Kind = "ddns"
+		if err := ddnsRows.Scan(&ref.NodeID, &ref.NodeName, &enabled); err != nil {
+			return nil, err
+		}
+		ref.ID = ref.NodeID
+		ref.Name = "DDNS"
+		ref.Enabled = enabled
+		references = append(references, ref)
+	}
+	return references, ddnsRows.Err()
 }
 func certArgs(c model.Certificate) []any {
 	if c.SANDomains == nil {
@@ -63,6 +128,22 @@ func (s *Store) CreateCertificate(c model.Certificate) (model.Certificate, error
 }
 func (s *Store) UpdateCertificate(c model.Certificate) error {
 	return affected(s.DB.Exec(`UPDATE certificates SET name=?,domain=?,san_domains=?,provider=?,acme_challenge=?,acme_email=?,dns_config_json=?,cert_pem=?,key_pem=?,not_after=?,auto_renew=?,last_error=?,updated_at=? WHERE id=?`, append(certArgs(c), c.ID)...))
+}
+
+func (s *Store) RecordCertificateRenewalAttempt(id int64, at int64) error {
+	return affected(s.DB.Exec(`UPDATE certificates SET last_renewal_attempt_at=?,next_renewal_at=0 WHERE id=?`, at, id))
+}
+
+func (s *Store) RecordCertificateRenewalFailure(id int64, at int64, failures int, next int64, reason string) error {
+	return affected(s.DB.Exec(`UPDATE certificates SET last_renewal_attempt_at=?,renewal_failures=?,next_renewal_at=?,last_error=? WHERE id=?`, at, failures, next, reason, id))
+}
+
+func (s *Store) RecordCertificateRenewalSuccess(id int64, at int64) error {
+	return affected(s.DB.Exec(`UPDATE certificates SET last_renewal_attempt_at=?,last_renewal_success_at=?,next_renewal_at=0,renewal_failures=0,last_error='' WHERE id=?`, at, at, id))
+}
+
+func (s *Store) SetCertificateSyncState(id int64, at int64, status, reason string) error {
+	return affected(s.DB.Exec(`UPDATE certificates SET last_sync_at=?,sync_status=?,sync_error=? WHERE id=?`, at, status, reason, id))
 }
 func (s *Store) DeleteCertificate(id int64) error {
 	tx, e := s.DB.Begin()

@@ -14,6 +14,25 @@ const credentials = {
   desec: ["DESEC_TOKEN"],
 } as const;
 type Challenge = keyof typeof credentials;
+interface CertificatePreflight {
+  valid: boolean;
+  checks: {
+    key: string;
+    status: "passed" | "failed" | "warning";
+    detail:
+      | "certPreflight.domainValid"
+      | "certPreflight.domainInvalid"
+      | "certPreflight.providerValid"
+      | "certPreflight.providerInvalid"
+      | "certPreflight.sanValid"
+      | "certPreflight.sanInvalid"
+      | "certPreflight.materialValid"
+      | "certPreflight.materialInvalid"
+      | "certPreflight.challengeValid"
+      | "certPreflight.challengeInvalid"
+      | "certHttp01Hint";
+  }[];
+}
 export function CertificateForm({
   item,
   done,
@@ -28,39 +47,70 @@ export function CertificateForm({
       : "http-01",
   );
   const [clearEmail, setClearEmail] = useState(false);
+  const [preflight, setPreflight] = useState<CertificatePreflight>();
   const save = useMutation({
-    mutationFn: (data: FormData) => {
+    mutationFn: async (data: FormData) => {
+      setPreflight(undefined);
       const get = (key: string) => String(data.get(key) ?? "").trim();
       const dns = Object.fromEntries(
         credentials[challenge].filter((k) => get(k)).map((k) => [k, get(k)]),
       );
+      const payload = {
+        provider,
+        name: get("name"),
+        domain: get("domain"),
+        ...(provider === "manual"
+          ? {
+              cert_pem: get("cert_pem") || undefined,
+              key_pem: get("key_pem") || undefined,
+            }
+          : {
+              san_domains: get("san")
+                .split(",")
+                .map((x) => x.trim())
+                .filter(Boolean),
+            }),
+        ...(provider === "acme"
+          ? {
+              acme_email: clearEmail ? "" : get("email") || undefined,
+              acme_challenge: challenge,
+              auto_renew: data.has("auto"),
+              dns_config: Object.keys(dns).length ? dns : undefined,
+            }
+          : {}),
+      };
+      const result = await api<CertificatePreflight>(
+        "certificates/preflight",
+        "POST",
+        {
+          id: item?.id,
+          ...(provider === "manual"
+            ? {
+                provider,
+                name: payload.name,
+                domain: payload.domain,
+                has_cert_pem:
+                  ("cert_pem" in payload && Boolean(payload.cert_pem)) ||
+                  item?.provider === "manual",
+                has_key_pem:
+                  ("key_pem" in payload && Boolean(payload.key_pem)) ||
+                  item?.provider === "manual",
+              }
+            : payload),
+        },
+      );
+      setPreflight(result);
+      if (!result.valid) {
+        const message = result.checks
+          .filter((check) => check.status === "failed")
+          .map((check) => t(check.detail))
+          .join(" ");
+        throw new Error(message || t("invalid"));
+      }
       return api<Certificate>(
         item ? `certificates/${item.id}` : "certificates",
         item ? "PUT" : "POST",
-        {
-          provider,
-          name: get("name"),
-          domain: get("domain"),
-          ...(provider === "manual"
-            ? {
-                cert_pem: get("cert_pem") || undefined,
-                key_pem: get("key_pem") || undefined,
-              }
-            : {
-                san_domains: get("san")
-                  .split(",")
-                  .map((x) => x.trim())
-                  .filter(Boolean),
-              }),
-          ...(provider === "acme"
-            ? {
-                acme_email: clearEmail ? "" : get("email") || undefined,
-                acme_challenge: challenge,
-                auto_renew: data.has("auto"),
-                dns_config: Object.keys(dns).length ? dns : undefined,
-              }
-            : {}),
-        },
+        payload,
       );
     },
     onSuccess: done,
@@ -142,6 +192,23 @@ export function CertificateForm({
                 ))}
               </Select>
             </Label>
+            <small className="certPreflightHint">
+              {challenge === "http-01"
+                ? t("certHttp01Hint")
+                : t("certDNSPreflightHint")}
+            </small>
+            {preflight && (
+              <ul className="certPreflightResults" aria-live="polite">
+                {preflight.checks.map((check) => (
+                  <li
+                    key={check.key}
+                    className={`certPreflight-${check.status}`}
+                  >
+                    {t(check.detail)}
+                  </li>
+                ))}
+              </ul>
+            )}
             {credentials[challenge].map((k) => (
               <Label key={k}>
                 {t(k)}

@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http/httptest"
@@ -172,5 +173,142 @@ func TestSchedulerCancelsCertificateRenewal(t *testing.T) {
 	after, err := s.store.GetCertificate(c.ID)
 	if err != nil || after.LastError != "" {
 		t.Fatal("cancellation persisted as renewal failure", err)
+	}
+}
+
+func TestCertificateRenewalRetryMetadataAndRedaction(t *testing.T) {
+	s := certTestServer(t)
+	cert, err := s.store.CreateCertificate(model.Certificate{
+		Name:          "retry",
+		Domain:        "retry.example",
+		Provider:      "acme",
+		ACMEChallenge: "dns-01",
+		DNSConfigJSON: "{\"CF_DNS_API_TOKEN\":\"top-secret\"}",
+		AutoRenew:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.issuer = issueFunc(func(context.Context, *model.Certificate) error {
+		return errors.New("challenge failed with CF_DNS_API_TOKEN=top-secret")
+	})
+	for wantFailures := 1; wantFailures <= 2; wantFailures++ {
+		w := certRequest(t.Context(), s, "POST", fmt.Sprintf("/api/certificates/%d/renew", cert.ID), "")
+		if w.Code != 502 || strings.Contains(w.Body.String(), "top-secret") {
+			t.Fatalf("renew response leaked or returned unexpected status %d: %s", w.Code, w.Body.String())
+		}
+		current, err := s.store.GetCertificate(cert.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if current.RenewalFailures != wantFailures || current.LastRenewalAttemptAt == 0 || current.NextRenewalAt <= current.LastRenewalAttemptAt || strings.Contains(current.LastError, "top-secret") {
+			t.Fatalf("renewal failure metadata is incomplete or unsanitized: %+v", current)
+		}
+	}
+}
+
+func TestCertificateRenewalSuccessClearsRetryMetadata(t *testing.T) {
+	s := certTestServer(t)
+	cert, err := s.store.CreateCertificate(model.Certificate{
+		Name:      "renewed",
+		Domain:    "renewed.example",
+		Provider:  "self_signed",
+		AutoRenew: true,
+		LastError: "old renewal error",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.store.DB.Exec("UPDATE certificates SET renewal_failures=3,next_renewal_at=?,last_renewal_attempt_at=? WHERE id=?", time.Now().Add(time.Hour).Unix(), time.Now().Add(-time.Hour).Unix(), cert.ID); err != nil {
+		t.Fatal(err)
+	}
+	s.issuer = issueFunc(func(_ context.Context, current *model.Certificate) error {
+		current.CertPEM = "renewed cert"
+		current.KeyPEM = "renewed key"
+		current.NotAfter = time.Now().Add(90 * 24 * time.Hour).Unix()
+		return nil
+	})
+	response := certRequest(t.Context(), s, "POST", fmt.Sprintf("/api/certificates/%d/renew", cert.ID), "")
+	if response.Code != 200 {
+		t.Fatalf("renewal response %d: %s", response.Code, response.Body.String())
+	}
+	current, err := s.store.GetCertificate(cert.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.RenewalFailures != 0 || current.NextRenewalAt != 0 || current.LastRenewalSuccessAt == 0 || current.LastRenewalAttemptAt != current.LastRenewalSuccessAt || current.LastError != "" {
+		t.Fatalf("successful renewal did not reset tracking metadata: %+v", current)
+	}
+}
+
+func TestNextCertificateRetryBackoff(t *testing.T) {
+	start := time.Date(2026, 5, 4, 12, 0, 0, 0, time.UTC)
+	for _, test := range []struct {
+		failures int
+		want     time.Duration
+	}{
+		{1, 15 * time.Minute},
+		{2, 30 * time.Minute},
+		{4, 2 * time.Hour},
+		{8, 24 * time.Hour},
+		{20, 24 * time.Hour},
+	} {
+		if got := nextCertificateRetry(start, test.failures); !got.Equal(start.Add(test.want)) {
+			t.Fatalf("failure %d retry time %s, want %s", test.failures, got, start.Add(test.want))
+		}
+	}
+}
+
+func TestCertificatePreflightReportsValidationAndHTTPHint(t *testing.T) {
+	s := certTestServer(t)
+	response := certRequest(t.Context(), s, "POST", "/api/certificates/preflight", `{"provider":"acme","domain":"bad..example","acme_challenge":"http-01"}`)
+	if response.Code != 200 {
+		t.Fatalf("invalid domain preflight status %d: %s", response.Code, response.Body.String())
+	}
+	var result certificatePreflightResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil || result.Valid {
+		t.Fatalf("invalid domain preflight response %+v, err=%v", result, err)
+	}
+	if result.Checks[0].Status != "failed" {
+		t.Fatalf("domain check did not report failure: %+v", result.Checks)
+	}
+
+	response = certRequest(t.Context(), s, "POST", "/api/certificates/preflight", `{"provider":"acme","domain":"edge.example","acme_challenge":"http-01"}`)
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &result) != nil || !result.Valid {
+		t.Fatalf("valid HTTP-01 preflight response %s", response.Body.String())
+	}
+	if result.Checks[len(result.Checks)-1].Status != "warning" || result.Checks[len(result.Checks)-1].Detail != "certHttp01Hint" {
+		t.Fatalf("HTTP-01 reachability hint missing: %+v", result.Checks)
+	}
+
+	response = certRequest(t.Context(), s, "POST", "/api/certificates/preflight", `{"provider":"acme","domain":"edge.example","acme_challenge":"cloudflare"}`)
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &result) != nil || result.Valid {
+		t.Fatalf("incomplete DNS credentials were not rejected: %s", response.Body.String())
+	}
+}
+
+func TestCertificateBackupWithoutRenewalMetadataRestoresDefaults(t *testing.T) {
+	s := certTestServer(t)
+	cert, err := s.store.CreateCertificate(model.Certificate{Name: "old backup", Domain: "old.example", Provider: "acme"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backup, err := s.store.ExportBackup(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	backup.SchemaVersion = 22
+	for _, field := range []string{"last_renewal_attempt_at", "last_renewal_success_at", "next_renewal_at", "renewal_failures", "last_sync_at", "sync_status", "sync_error"} {
+		delete(backup.Data.Certificates[0], field)
+	}
+	if err := s.installBackup(t.Context(), backup); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := s.store.GetCertificate(cert.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restored.RenewalFailures != 0 || restored.LastRenewalAttemptAt != 0 || restored.LastRenewalSuccessAt != 0 || restored.NextRenewalAt != 0 || restored.SyncStatus != "unknown" {
+		t.Fatalf("old backup did not restore safe tracking defaults: %+v", restored)
 	}
 }

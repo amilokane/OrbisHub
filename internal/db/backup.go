@@ -96,7 +96,7 @@ type backupTable struct {
 // SQL identifiers always come from this allowlist, never from the upload.
 func (d *BackupData) tables() []backupTable {
 	return []backupTable{
-		{"certificates", "id,name,domain,san_domains,provider,acme_challenge,acme_email,dns_config_json,cert_pem,key_pem,not_after,auto_renew,last_error,created_at,updated_at", &d.Certificates, true},
+		{"certificates", "id,name,domain,san_domains,provider,acme_challenge,acme_email,dns_config_json,cert_pem,key_pem,not_after,auto_renew,last_error,last_renewal_attempt_at,last_renewal_success_at,next_renewal_at,renewal_failures,last_sync_at,sync_status,sync_error,created_at,updated_at", &d.Certificates, true},
 		{"nodes", nodeColumns, &d.Nodes, true},
 		{"node_routes", "node_id,result_json,checked_at", &d.NodeRoutes, false},
 		{"inbounds", inCols, &d.Inbounds, true},
@@ -324,7 +324,7 @@ func validBackupValue(table, col string, value any) bool {
 			return false
 		}
 		return f > 0 && !math.IsInf(f, 0)
-	case "owner_id", "sequence", "entry_index", "collected_at_ns", "raw_upload", "raw_download", "billed_upload", "billed_download", "source_node_id", "target_node_id", "object_id", "starts_at", "ends_at", "ended_at", "affected_user_count", "canary_count", "concurrency", "last_run_at", "total_bytes", "used_bytes", "account_id", "day", "upload", "download", "deployment_id", "schema_version":
+	case "owner_id", "sequence", "entry_index", "collected_at_ns", "raw_upload", "raw_download", "billed_upload", "billed_download", "source_node_id", "target_node_id", "object_id", "starts_at", "ends_at", "ended_at", "affected_user_count", "canary_count", "concurrency", "last_run_at", "total_bytes", "used_bytes", "account_id", "day", "upload", "download", "deployment_id", "schema_version", "renewal_failures":
 		return integer && n >= 0
 	case "notify_expiry", "notify_quota", "notify_maintenance", "notify_requests", "pause_alerts", "pause_probes", "exclude_from_sub", "pause_on_failure", "isolated":
 		return integer && (n == 0 || n == 1)
@@ -334,7 +334,7 @@ func validBackupValue(table, col string, value any) bool {
 		return integer && n >= 0 && n <= 65535 && (n > 0 || col == "share_port")
 	case "favorite", "hidden", "auto_renew", "enabled", "is_default", "personal_access_disabled", "archived", "occupies_seat", "hold_seat", "quota_unlimited", "policy_customized", "quota_customized":
 		return integer && (n == 0 || n == 1)
-	case "traffic_limit", "traffic_used", "upload_used", "download_used", "not_after", "expire_at", "reset_day", "checked_at", "suspended_until", "max_members", "grace_days", "revision", "priority", "started_at", "grace_until", "left_at", "effective_from", "effective_to":
+	case "traffic_limit", "traffic_used", "upload_used", "download_used", "not_after", "expire_at", "reset_day", "checked_at", "suspended_until", "max_members", "grace_days", "revision", "priority", "started_at", "grace_until", "left_at", "effective_from", "effective_to", "last_renewal_attempt_at", "last_renewal_success_at", "next_renewal_at", "last_sync_at":
 		return integer && n >= 0 && (col != "reset_day" || n <= 31)
 	case "sort_order":
 		return integer
@@ -352,7 +352,7 @@ func validBackupValue(table, col string, value any) bool {
 	case "uuid":
 		_, err := uuid.Parse(s)
 		return err == nil
-	case "token", "username", "sub_token", "password", "domain", "protocol", "kernel_type", "host", "mode", "exit_type", "source", "status", "traffic_mode", "quota_source", "quota_mode", "publish_status":
+	case "token", "username", "sub_token", "password", "domain", "protocol", "kernel_type", "host", "mode", "exit_type", "source", "status", "traffic_mode", "quota_source", "quota_mode", "publish_status", "sync_status":
 		return strings.TrimSpace(s) != ""
 	case "config":
 		var node *model.Node
@@ -525,6 +525,9 @@ func (b *Backup) Validate() error {
 			colSet[col] = true
 		}
 		isOptionalCol := func(tbl, col string) bool {
+			if b.SchemaVersion < 23 && tbl == "certificates" && slices.Contains([]string{"last_renewal_attempt_at", "last_renewal_success_at", "next_renewal_at", "renewal_failures", "last_sync_at", "sync_status", "sync_error"}, col) {
+				return true
+			}
 			if b.SchemaVersion < 19 && tbl == "external_nodes" && slices.Contains([]string{"scope", "owner_id", "alias", "favorite", "hidden"}, col) {
 				return true
 			}
@@ -722,8 +725,10 @@ func restoreRows(ctx context.Context, tx *sql.Tx, table backupTable) error {
 			v, exists := row[col]
 			if !exists {
 				switch col {
-				case "favorite", "hidden", "owner_id", "suspended_until", "personal_access_disabled", "max_members", "grace_days", "archived":
+				case "favorite", "hidden", "owner_id", "suspended_until", "personal_access_disabled", "max_members", "grace_days", "archived", "last_renewal_attempt_at", "last_renewal_success_at", "next_renewal_at", "renewal_failures", "last_sync_at":
 					v = int64(0)
+				case "sync_status":
+					v = "unknown"
 				case "revision":
 					if table.name == "host_templates" {
 						v = ""
@@ -734,7 +739,7 @@ func restoreRows(ctx context.Context, tx *sql.Tx, table backupTable) error {
 					v = int64(1)
 				case "profile_json":
 					v = "{}"
-				case "alias", "scope", "color", "rules_json":
+				case "alias", "scope", "color", "rules_json", "sync_error":
 					v = ""
 				case "quota_mode":
 					v = model.TrafficModeFixed

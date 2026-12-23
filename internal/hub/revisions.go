@@ -51,6 +51,16 @@ func (s *Server) validateAndDiffRevision(rev model.ConfigRevision) (model.Revisi
 			prev.Errors = append(prev.Errors, "corrupted template snapshot")
 			return prev, nil
 		}
+		if target.Format != cur.Format {
+			usage, err := s.store.TemplateUsageCounts()
+			if err != nil {
+				return prev, err
+			}
+			if count := usage[cur.ID]; count > 0 {
+				prev.Valid = false
+				prev.Errors = append(prev.Errors, fmt.Sprintf("template format is assigned by %d user or policy group references", count))
+			}
+		}
 		if _, err := sub.ParseVisualRules(target.RulesJSON); err != nil {
 			prev.Valid = false
 			prev.Errors = append(prev.Errors, err.Error())

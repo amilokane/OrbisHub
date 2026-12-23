@@ -388,25 +388,43 @@ type Inbound struct {
 	UpdatedAt             time.Time `json:"updated_at"`
 }
 type Certificate struct {
-	ID            int64     `json:"id"`
-	Name          string    `json:"name"`
-	Domain        string    `json:"domain"`
-	SANDomains    []string  `json:"san_domains"`
-	Provider      string    `json:"provider"`
-	ACMEChallenge string    `json:"acme_challenge"`
-	DNSProvider   string    `json:"dns_provider,omitempty"`
-	ACMEEmail     string    `json:"-"`
-	InUseCount    int       `json:"in_use_count"`
-	DNSConfigJSON string    `json:"-"`
-	CertPEM       string    `json:"-"`
-	KeyPEM        string    `json:"-"`
-	NotBefore     int64     `json:"not_before,omitempty"`
-	NotAfter      int64     `json:"not_after"`
-	Status        string    `json:"status,omitempty"`
-	AutoRenew     bool      `json:"auto_renew"`
-	LastError     string    `json:"last_error"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	ID                   int64                  `json:"id"`
+	Name                 string                 `json:"name"`
+	Domain               string                 `json:"domain"`
+	SANDomains           []string               `json:"san_domains"`
+	Provider             string                 `json:"provider"`
+	ACMEChallenge        string                 `json:"acme_challenge"`
+	DNSProvider          string                 `json:"dns_provider,omitempty"`
+	ACMEEmail            string                 `json:"-"`
+	InUseCount           int                    `json:"in_use_count"`
+	DNSConfigJSON        string                 `json:"-"`
+	CertPEM              string                 `json:"-"`
+	KeyPEM               string                 `json:"-"`
+	NotBefore            int64                  `json:"not_before,omitempty"`
+	NotAfter             int64                  `json:"not_after"`
+	Status               string                 `json:"status,omitempty"`
+	AutoRenew            bool                   `json:"auto_renew"`
+	LastError            string                 `json:"last_error"`
+	LastRenewalAttemptAt int64                  `json:"last_renewal_attempt_at"`
+	LastRenewalSuccessAt int64                  `json:"last_renewal_success_at"`
+	NextRenewalAt        int64                  `json:"next_renewal_at"`
+	RenewalFailures      int                    `json:"renewal_failures"`
+	LastSyncAt           int64                  `json:"last_sync_at"`
+	SyncStatus           string                 `json:"sync_status"`
+	SyncError            string                 `json:"sync_error,omitempty"`
+	References           []CertificateReference `json:"references,omitempty"`
+	CreatedAt            time.Time              `json:"created_at"`
+	UpdatedAt            time.Time              `json:"updated_at"`
+}
+
+type CertificateReference struct {
+	Kind       string `json:"kind"`
+	ID         int64  `json:"id"`
+	NodeID     int64  `json:"node_id"`
+	NodeName   string `json:"node_name"`
+	Name       string `json:"name"`
+	Enabled    bool   `json:"enabled"`
+	SyncStatus string `json:"sync_status,omitempty"`
 }
 type User struct {
 	LastPullUA             string            `json:"last_pull_ua,omitempty"`
@@ -482,15 +500,16 @@ type AccessPolicy struct {
 	TemplateIDs       map[string]int64 `json:"template_ids,omitempty"`
 }
 type SubTemplate struct {
-	ID        int64     `json:"id"`
-	Name      string    `json:"name"`
-	Format    string    `json:"format"`
-	Content   string    `json:"content"`
-	IsDefault bool      `json:"is_default"`
-	Revision  int64     `json:"revision"`
-	RulesJSON string    `json:"rules_json,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID         int64     `json:"id"`
+	Name       string    `json:"name"`
+	Format     string    `json:"format"`
+	Content    string    `json:"content"`
+	IsDefault  bool      `json:"is_default"`
+	Revision   int64     `json:"revision"`
+	RulesJSON  string    `json:"rules_json,omitempty"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
+	InUseCount int       `json:"in_use_count"`
 }
 type RateSample struct {
 	Ts                     int64 `json:"ts"`

@@ -16,7 +16,7 @@ func Test7_T09_T10_HostCloneIdempotencyAndVisualSubPreview(t *testing.T) {
 
 	// 1. Setup Source & Target hosts + 2 inbounds on Source.
 	var src, dst model.Node
-	f.request("POST", "/api/nodes", `{"name":"JP-Source","host":"198.51.100.71","enabled":true}`, 201, &src)
+	f.request("POST", "/api/nodes", `{"name":"JP-Source","host":"198.51.100.71","enabled":true,"tags":["premium"]}`, 201, &src)
 	f.request("POST", "/api/nodes", `{"name":"HK-Target","host":"198.51.100.72","enabled":true}`, 201, &dst)
 	dstOrigToken := dst.Token
 
@@ -91,14 +91,25 @@ func Test7_T09_T10_HostCloneIdempotencyAndVisualSubPreview(t *testing.T) {
 		EndpointCount  int                           `json:"endpoint_count"`
 		OrderedNodes   []string                      `json:"ordered_nodes"`
 		GroupCounts    map[string]int                `json:"group_counts"`
+		GroupNodes     map[string][]string           `json:"group_nodes"`
+		NodeTags       map[string][]string           `json:"node_tags"`
 		CapabilityDiff model.SubFormatCapabilityDiff `json:"capability_diff"`
 		Rendered       string                        `json:"rendered"`
 	}
-	rulesJSON := `{"order_mode":"region","groups":[{"name":"Proxy","type":"select","child_groups":["Auto"]},{"name":"Auto","type":"url-test","include_auto_new":true}]}`
+	rulesJSON := `{"order_mode":"region","groups":[{"name":"Proxy","type":"select","child_groups":["Auto"]},{"name":"Auto","type":"url-test","include_auto_new":true},{"name":"Empty","type":"url-test","regions":["US"]},{"name":"Premium","type":"select","tags":["premium"]}]}`
 	f.request("POST", "/api/templates/visual-preview", fmt.Sprintf(`{"format":"mihomo","user_id":%d,"rules":%s}`, uAll.ID, rulesJSON), 200, &prevAll)
 	f.request("POST", "/api/templates/visual-preview", fmt.Sprintf(`{"format":"mihomo","user_id":%d,"rules":%s}`, uSrcOnly.ID, rulesJSON), 200, &prevSrc)
 	if prevAll.EndpointCount != 4 || prevSrc.EndpointCount != 2 {
 		t.Fatalf("per-user isolation failed: all=%d srcOnly=%d", prevAll.EndpointCount, prevSrc.EndpointCount)
+	}
+	if len(prevAll.GroupNodes["Auto"]) != 4 || len(prevAll.GroupNodes["Proxy"]) != 4 || prevAll.GroupNodes["Empty"] == nil || len(prevAll.GroupNodes["Empty"]) != 0 {
+		t.Fatalf("unexpected group members: %+v", prevAll.GroupNodes)
+	}
+	if len(prevSrc.GroupNodes["Auto"]) != 2 || len(prevSrc.GroupNodes["Proxy"]) != 2 {
+		t.Fatalf("preview leaked nodes outside the selected user policy: %+v", prevSrc.GroupNodes)
+	}
+	if len(prevAll.GroupNodes["Premium"]) != 2 || len(prevAll.NodeTags["JP-VMess-1"]) != 1 {
+		t.Fatalf("preview omitted endpoint tags or tag-filter matches: tags=%+v groups=%+v", prevAll.NodeTags, prevAll.GroupNodes)
 	}
 	var mihomoDoc map[string]any
 	if err := yaml.Unmarshal([]byte(prevSrc.Rendered), &mihomoDoc); err != nil || mihomoDoc["proxy-groups"] == nil {

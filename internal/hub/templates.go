@@ -16,6 +16,15 @@ import (
 func (s *Server) templateRoutes(a chi.Router) {
 	a.Get("/api/templates", func(w http.ResponseWriter, r *http.Request) {
 		v, e := s.store.ListTemplates()
+		if e == nil {
+			var usage map[int64]int
+			usage, e = s.store.TemplateUsageCounts()
+			if e == nil {
+				for i := range v {
+					v[i].InUseCount = usage[v[i].ID]
+				}
+			}
+		}
 		result(w, v, e)
 	})
 	a.Post("/api/templates/preview", s.previewTemplate)
@@ -39,6 +48,18 @@ func (s *Server) template(w http.ResponseWriter, r *http.Request) {
 	var e error
 	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if r.Method == "DELETE" {
+		usage, err := s.store.TemplateUsageCounts()
+		if err != nil {
+			result(w, nil, err)
+			return
+		}
+		if count := usage[id]; count > 0 {
+			reply(w, http.StatusConflict, map[string]any{
+				"error":        "template is assigned by user or policy group",
+				"in_use_count": count,
+			})
+			return
+		}
 		result(w, ok, s.store.DeleteTemplate(id))
 		return
 	}
@@ -73,6 +94,20 @@ func (s *Server) template(w http.ResponseWriter, r *http.Request) {
 	}
 	t.ID = id
 	t.CreatedAt = created
+	if r.Method == http.MethodPut && beforeTemplate.Format != t.Format {
+		usage, err := s.store.TemplateUsageCounts()
+		if err != nil {
+			result(w, nil, err)
+			return
+		}
+		if count := usage[id]; count > 0 {
+			reply(w, http.StatusConflict, map[string]any{
+				"error":        "template format is assigned by user or policy group",
+				"in_use_count": count,
+			})
+			return
+		}
+	}
 	if r.Method == "PUT" && revMeta.ExpectedRevision != nil && *revMeta.ExpectedRevision > 0 && beforeTemplate.Revision != *revMeta.ExpectedRevision {
 		diff := db.ComputeJSONDiff(db.RedactSnapshotJSON(beforeTemplate), db.RedactSnapshotJSON(t))
 		reply(w, http.StatusConflict, map[string]any{
@@ -91,6 +126,7 @@ func (s *Server) template(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err.Error())
 		return
 	}
+	t.InUseCount = 0
 	actor := ""
 	if adm, ok := r.Context().Value(adminKey{}).(model.Admin); ok {
 		actor = adm.Username

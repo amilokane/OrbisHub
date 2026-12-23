@@ -25,8 +25,8 @@ func TestSchemaV21FreshMigrationAndBackupRoundTrip(t *testing.T) {
 	if err := store.DB.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&ver); err != nil {
 		t.Fatalf("query schema_migrations: %v", err)
 	}
-	if ver != 22 {
-		t.Fatalf("expected schema version 22, got %d", ver)
+	if ver != SchemaVersion {
+		t.Fatalf("expected schema version %d, got %d", SchemaVersion, ver)
 	}
 
 	// Create node with MonitorOnly + initialization + published & pending inbounds + host template v2.
@@ -104,8 +104,8 @@ func TestSchemaV21FreshMigrationAndBackupRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExportBackup: %v", err)
 	}
-	if backup.SchemaVersion != 22 {
-		t.Fatalf("expected backup schema_version=22, got %d", backup.SchemaVersion)
+	if backup.SchemaVersion != SchemaVersion {
+		t.Fatalf("expected backup schema_version=%d, got %d", SchemaVersion, backup.SchemaVersion)
 	}
 	if len(backup.Data.InboundPublishStates) != 2 {
 		t.Fatalf("expected 2 inbound_publish_states in backup, got %d", len(backup.Data.InboundPublishStates))
@@ -225,7 +225,7 @@ func TestInboundAndPendingPublishStateCommitTogether(t *testing.T) {
 	}
 }
 
-func TestSchema20To22UpgradeMigration(t *testing.T) {
+func TestSchema20To23UpgradeMigration(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "upgrade20.db")
 
@@ -254,7 +254,7 @@ func TestSchema20To22UpgradeMigration(t *testing.T) {
 	}
 	store.Close()
 
-	// Re-open: must migrate from 20 -> 22, preserving LegacyNode and gating legacy inbounds.
+	// Re-open: must migrate from schema 20, preserving LegacyNode and gating legacy inbounds.
 	upgraded, err := Open(path)
 	if err != nil {
 		t.Fatalf("re-open upgrade 20->21 failed: %v", err)
@@ -262,8 +262,8 @@ func TestSchema20To22UpgradeMigration(t *testing.T) {
 	defer upgraded.Close()
 
 	var ver int
-	if err := upgraded.DB.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&ver); err != nil || ver != 22 {
-		t.Fatalf("expected schema version 22 after upgrade, got %d (%v)", ver, err)
+	if err := upgraded.DB.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&ver); err != nil || ver != SchemaVersion {
+		t.Fatalf("expected schema version %d after upgrade, got %d (%v)", SchemaVersion, ver, err)
 	}
 	got, err := upgraded.GetNode(n.ID)
 	if err != nil || got.Name != "LegacyNode" || got.Host != "legacy.example.com" {

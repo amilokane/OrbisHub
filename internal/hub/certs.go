@@ -4,10 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/go-chi/chi/v5"
-	"github.com/orbishub/orbishub/internal/acme"
-	"github.com/orbishub/orbishub/internal/db"
-	"github.com/orbishub/orbishub/internal/model"
+	"fmt"
 	"log"
 	"maps"
 	"net/http"
@@ -17,6 +14,11 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/orbishub/orbishub/internal/acme"
+	"github.com/orbishub/orbishub/internal/db"
+	"github.com/orbishub/orbishub/internal/model"
 )
 
 func (s *Server) certRoutes(a chi.Router) {
@@ -30,15 +32,136 @@ func (s *Server) certRoutes(a chi.Router) {
 		}
 		result(w, v, e)
 	})
+	a.Post("/api/certificates/preflight", s.certificatePreflight)
 	a.Post("/api/certificates", s.certificate)
 	a.Put("/api/certificates/{id}", s.certificate)
 	a.Delete("/api/certificates/{id}", s.certificate)
 	a.Post("/api/certificates/{id}/renew", s.certificate)
 }
-func (s *Server) pushRefs(refs []db.NodeKernelRef) {
-	for _, r := range refs {
-		s.backgroundSync(r.NodeID, r.KernelType)
+
+type certificatePreflightCheck struct {
+	Key    string `json:"key"`
+	Status string `json:"status"`
+	Detail string `json:"detail"`
+}
+
+type certificatePreflightResponse struct {
+	Valid  bool                        `json:"valid"`
+	Checks []certificatePreflightCheck `json:"checks"`
+}
+
+func (s *Server) certificatePreflight(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		ID          int64             `json:"id"`
+		Provider    string            `json:"provider"`
+		Domain      string            `json:"domain"`
+		SAN         []string          `json:"san_domains"`
+		Challenge   string            `json:"acme_challenge"`
+		DNSProvider string            `json:"dns_provider"`
+		DNS         map[string]string `json:"dns_config"`
+		HasCertPEM  bool              `json:"has_cert_pem"`
+		HasKeyPEM   bool              `json:"has_key_pem"`
 	}
+	if !body(w, r, &input) {
+		return
+	}
+	old := model.Certificate{}
+	if input.ID > 0 {
+		var err error
+		old, err = s.store.GetCertificate(input.ID)
+		if err != nil {
+			result(w, nil, err)
+			return
+		}
+	}
+	candidate := old
+	candidate.Provider = input.Provider
+	candidate.Domain = strings.TrimSpace(input.Domain)
+	candidate.SANDomains = input.SAN
+	candidate.ACMEChallenge = input.Challenge
+	if candidate.Provider == "acme" && candidate.ACMEChallenge == "" {
+		candidate.ACMEChallenge = "http-01"
+	}
+	if input.DNSProvider != "" {
+		candidate.ACMEChallenge = input.DNSProvider
+	}
+	checks := make([]certificatePreflightCheck, 0, 4)
+	add := func(key string, ok bool, passedDetail, failedDetail string) {
+		status := "passed"
+		detail := passedDetail
+		if !ok {
+			status = "failed"
+			detail = failedDetail
+		}
+		checks = append(checks, certificatePreflightCheck{Key: key, Status: status, Detail: detail})
+	}
+	domainOK := validCertHost(candidate.Domain, candidate.Provider != "acme")
+	add("domain", domainOK, "certPreflight.domainValid", "certPreflight.domainInvalid")
+	providerOK := candidate.Provider == "acme" || candidate.Provider == "self_signed" || candidate.Provider == "manual"
+	add("provider", providerOK, "certPreflight.providerValid", "certPreflight.providerInvalid")
+	sanOK := true
+	for _, san := range candidate.SANDomains {
+		if !validCertHost(san, candidate.Provider != "acme") {
+			sanOK = false
+			break
+		}
+	}
+	add("san", sanOK, "certPreflight.sanValid", "certPreflight.sanInvalid")
+	materialOK := candidate.Provider != "manual" || input.HasCertPEM && input.HasKeyPEM
+	add("material", materialOK, "certPreflight.materialValid", "certPreflight.materialInvalid")
+	challengeOK := true
+	if candidate.Provider == "acme" {
+		if candidate.ACMEChallenge != "http-01" && candidate.ACMEChallenge != "dns-01" && candidate.ACMEChallenge != "cloudflare" && candidate.ACMEChallenge != "alidns" && candidate.ACMEChallenge != "dnspod" && candidate.ACMEChallenge != "porkbun" && candidate.ACMEChallenge != "desec" {
+			challengeOK = false
+		}
+		if err := acme.MergeDNSConfig(old, &candidate, input.DNS); err != nil {
+			challengeOK = false
+		}
+	}
+	add("challenge", challengeOK, "certPreflight.challengeValid", "certPreflight.challengeInvalid")
+	if candidate.Provider == "acme" && candidate.ACMEChallenge == "http-01" && challengeOK {
+		checks = append(checks, certificatePreflightCheck{Key: "http01", Status: "warning", Detail: "certHttp01Hint"})
+	}
+	valid := domainOK && providerOK && sanOK && materialOK && challengeOK
+	reply(w, http.StatusOK, certificatePreflightResponse{Valid: valid, Checks: checks})
+}
+func (s *Server) pushRefs(certID int64, refs []db.NodeKernelRef, epoch uint64) {
+	if s.restoreEpoch.Load() != epoch {
+		return
+	}
+	if len(refs) == 0 {
+		_ = s.store.SetCertificateSyncState(certID, time.Now().Unix(), "not_required", "")
+		return
+	}
+	_ = s.store.SetCertificateSyncState(certID, time.Now().Unix(), "pending", "")
+	cert, certErr := s.store.GetCertificate(certID)
+	var failures []string
+	for _, ref := range refs {
+		if s.restoreEpoch.Load() != epoch {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		_, err := s.SyncNodeKernelConfig(ctx, ref.NodeID, ref.KernelType)
+		cancel()
+		if err != nil {
+			reason := err.Error()
+			if certErr == nil {
+				reason = renewalReason(cert, err)
+			}
+			failures = append(failures, fmt.Sprintf("node %d: %s", ref.NodeID, reason))
+		}
+	}
+	status := "applied"
+	if len(failures) > 0 {
+		status = "failed"
+		if len(failures) < len(refs) {
+			status = "partial"
+		}
+	}
+	if s.restoreEpoch.Load() != epoch {
+		return
+	}
+	_ = s.store.SetCertificateSyncState(certID, time.Now().Unix(), status, strings.Join(failures, "; "))
 }
 func renewalReason(c model.Certificate, err error) string {
 	msg := err.Error()
@@ -60,6 +183,17 @@ func renewalReason(c model.Certificate, err error) string {
 }
 
 var credentialPattern = regexp.MustCompile(`(?i)(authorization|bearer|token|secret|password|api[_-]?key|signature)[\s:=]+[^,;\n]+`)
+
+func nextCertificateRetry(at time.Time, failures int) time.Time {
+	delay := 15 * time.Minute
+	for attempt := 1; attempt < failures && delay < 24*time.Hour; attempt++ {
+		delay *= 2
+	}
+	if delay > 24*time.Hour {
+		delay = 24 * time.Hour
+	}
+	return at.Add(delay)
+}
 
 var errCertificateRestore = errors.New("backup restored during certificate operation")
 
@@ -89,25 +223,50 @@ func certificateError(w http.ResponseWriter, err error) {
 }
 
 func (s *Server) renewCertificate(ctx context.Context, epoch uint64, c *model.Certificate) error {
+	attemptAt := time.Now().UTC()
+	if err := s.lockCertificateCommit(ctx, epoch); err != nil {
+		return err
+	}
+	if err := s.store.RecordCertificateRenewalAttempt(c.ID, attemptAt.Unix()); err != nil {
+		s.certMu.Unlock()
+		return err
+	}
+	c.LastRenewalAttemptAt = attemptAt.Unix()
+	c.NextRenewalAt = 0
+	s.certMu.Unlock()
+
 	e := s.issuer.Issue(ctx, c)
 	if err := s.lockCertificateCommit(ctx, epoch); err != nil {
 		return err
 	}
 	defer s.certMu.Unlock()
 	if e != nil {
-		_, err := s.store.DB.Exec(`UPDATE certificates SET last_error=? WHERE id=?`, renewalReason(*c, e), c.ID)
-		if err != nil {
+		reason := renewalReason(*c, e)
+		failures := c.RenewalFailures + 1
+		next := nextCertificateRetry(attemptAt, failures)
+		if err := s.store.RecordCertificateRenewalFailure(c.ID, attemptAt.Unix(), failures, next.Unix(), reason); err != nil {
 			return err
 		}
+		c.RenewalFailures = failures
+		c.NextRenewalAt = next.Unix()
+		c.LastError = reason
 		return e
 	}
 	c.LastError = ""
 	if e := s.store.UpdateCertificate(*c); e != nil {
 		return e
 	}
+	successAt := time.Now().UTC().Unix()
+	if e := s.store.RecordCertificateRenewalSuccess(c.ID, successAt); e != nil {
+		return e
+	}
+	c.LastRenewalAttemptAt = successAt
+	c.LastRenewalSuccessAt = successAt
+	c.NextRenewalAt = 0
+	c.RenewalFailures = 0
 	refs, e := s.store.ListNodesUsingCertificate(c.ID)
 	if e == nil {
-		s.goBackground(func() { s.pushRefs(refs) })
+		s.goBackground(func() { s.pushRefs(c.ID, refs, epoch) })
 	}
 	if e == nil {
 		*c, e = s.store.GetCertificate(c.ID)
@@ -301,7 +460,7 @@ func (s *Server) certificate(w http.ResponseWriter, r *http.Request) {
 			var refs []db.NodeKernelRef
 			refs, e = s.store.ListNodesUsingCertificate(c.ID)
 			if e == nil {
-				s.goBackground(func() { s.pushRefs(refs) })
+				s.goBackground(func() { s.pushRefs(c.ID, refs, epoch) })
 			}
 		}
 		if e == nil {

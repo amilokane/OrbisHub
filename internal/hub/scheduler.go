@@ -279,7 +279,7 @@ func (s *Server) StartScheduler(parent context.Context) func() {
 		})
 	})
 	start(250*time.Millisecond, 24*time.Hour, s.pruneHistory)
-	start(300*time.Millisecond, 6*time.Hour, func(now time.Time) error {
+	start(300*time.Millisecond, 15*time.Minute, func(now time.Time) error {
 		return s.renewDueCertificates(ctx, now)
 	})
 	start(350*time.Millisecond, 5*time.Minute, func(now time.Time) error {
@@ -309,7 +309,7 @@ func (s *Server) renewDueCertificates(ctx context.Context, now time.Time) error 
 		return err
 	}
 	due := func(c model.Certificate) bool {
-		return c.AutoRenew && c.Provider != "manual" && c.NotAfter < now.AddDate(0, 0, 30).Unix()
+		return c.AutoRenew && c.Provider != "manual" && c.NotAfter < now.AddDate(0, 0, 30).Unix() && (c.NextRenewalAt == 0 || c.NextRenewalAt <= now.Unix())
 	}
 	var group errgroup.Group
 	group.SetLimit(4)
@@ -342,7 +342,7 @@ func (s *Server) renewDueCertificates(ctx context.Context, now time.Time) error 
 					return nil
 				}
 				log.Printf("certificate %d renewal failed", current.ID)
-				errMsg := err.Error()
+				errMsg := renewalReason(current, err)
 				certCopy := current
 				provider := certCopy.Provider
 				if certCopy.ACMEChallenge != "" {

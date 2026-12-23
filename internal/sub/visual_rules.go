@@ -213,9 +213,14 @@ func FormatCapabilityDiff(format string) model.SubFormatCapabilityDiff {
 	}
 }
 
-func RenderWithVisualRules(format string, eps []Endpoint, baseContent string, rules model.SubVisualRules, opts RenderOptions) (rendered []byte, orderedNames []string, groupCounts map[string]int, diff model.SubFormatCapabilityDiff, err error) {
+func RenderWithVisualRules(format string, eps []Endpoint, baseContent string, rules model.SubVisualRules, opts RenderOptions) ([]byte, []string, map[string]int, model.SubFormatCapabilityDiff, error) {
+	rendered, orderedNames, groupCounts, _, diff, err := RenderWithVisualRulesDetailed(format, eps, baseContent, rules, opts)
+	return rendered, orderedNames, groupCounts, diff, err
+}
+
+func RenderWithVisualRulesDetailed(format string, eps []Endpoint, baseContent string, rules model.SubVisualRules, opts RenderOptions) (rendered []byte, orderedNames []string, groupCounts map[string]int, groupNodes map[string][]string, diff model.SubFormatCapabilityDiff, err error) {
 	if err = ValidateVisualRules(rules); err != nil {
-		return nil, nil, nil, FormatCapabilityDiff(format), err
+		return nil, nil, nil, nil, FormatCapabilityDiff(format), err
 	}
 	ordered := OrderEndpoints(eps, rules)
 	orderedNames = ClientNames(format, ordered)
@@ -224,6 +229,7 @@ func RenderWithVisualRules(format string, eps []Endpoint, baseContent string, ru
 		available[name] = true
 	}
 	groupCounts = make(map[string]int, len(rules.Groups))
+	groupNodes = make(map[string][]string, len(rules.Groups))
 	groupProxies := make(map[string][]string, len(rules.Groups))
 	byName := make(map[string]model.VisualProxyGroupRule, len(rules.Groups))
 	for _, g := range rules.Groups {
@@ -238,6 +244,7 @@ func RenderWithVisualRules(format string, eps []Endpoint, baseContent string, ru
 		}
 		g := byName[name]
 		var members []string
+		nodes := make([]string, 0)
 		for _, child := range g.ChildGroups {
 			switch child {
 			case "DIRECT":
@@ -252,15 +259,18 @@ func RenderWithVisualRules(format string, eps []Endpoint, baseContent string, ru
 				if len(resolve(child)) == 0 {
 					continue
 				}
+				nodes = append(nodes, groupNodes[child]...)
 			}
 			members = append(members, child)
 		}
 		for _, ep := range ordered {
 			if available[ep.Name] && matchEndpointRule(ep, g) {
 				members = append(members, ep.Name)
+				nodes = append(nodes, ep.Name)
 			}
 		}
 		groupCounts[name] = len(members)
+		groupNodes[name] = nodes
 		groupProxies[name] = members
 		return members
 	}
@@ -274,10 +284,10 @@ func RenderWithVisualRules(format string, eps []Endpoint, baseContent string, ru
 	diff = FormatCapabilityDiff(format)
 	raw, _, err := RenderWithOptions(format, ordered, baseContent, opts)
 	if err != nil {
-		return nil, orderedNames, groupCounts, diff, err
+		return nil, orderedNames, groupCounts, groupNodes, diff, err
 	}
 	if len(active) == 0 {
-		return raw, orderedNames, groupCounts, diff, nil
+		return raw, orderedNames, groupCounts, groupNodes, diff, nil
 	}
 
 	f := strings.ToLower(strings.TrimSpace(format))
@@ -312,7 +322,7 @@ func RenderWithVisualRules(format string, eps []Endpoint, baseContent string, ru
 			}
 			doc["proxy-groups"] = mergeNamed(visualGroups, doc["proxy-groups"], "name")
 			if out, merr := yaml.Marshal(doc); merr == nil {
-				return out, orderedNames, groupCounts, diff, nil
+				return out, orderedNames, groupCounts, groupNodes, diff, nil
 			}
 		}
 	case "singbox":
@@ -345,9 +355,9 @@ func RenderWithVisualRules(format string, eps []Endpoint, baseContent string, ru
 			}
 			doc["outbounds"] = mergeNamed(prepended, doc["outbounds"], "tag")
 			if out, merr := json.MarshalIndent(doc, "", "  "); merr == nil {
-				return out, orderedNames, groupCounts, diff, nil
+				return out, orderedNames, groupCounts, groupNodes, diff, nil
 			}
 		}
 	}
-	return raw, orderedNames, groupCounts, diff, nil
+	return raw, orderedNames, groupCounts, groupNodes, diff, nil
 }

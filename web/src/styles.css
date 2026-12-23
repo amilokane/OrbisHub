@@ -1043,6 +1043,48 @@ pre {
   color: var(--destructive);
   font-size: 13px;
 }
+.certRenewalHistory,
+.certSyncState,
+.certReferences {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.certPreflightHint {
+  color: var(--muted-foreground);
+  line-height: 1.5;
+}
+.certPreflightResults {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding-left: 18px;
+}
+.certPreflight-passed {
+  color: var(--success);
+}
+.certPreflight-warning {
+  color: var(--warning);
+}
+.certPreflight-failed {
+  color: var(--destructive);
+}
+.certReferences ul {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  padding-left: 18px;
+}
+.certReferences li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.certReferences a {
+  color: var(--primary);
+}
 .qr {
   width: 100%;
   max-width: 320px;

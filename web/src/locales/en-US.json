@@ -2159,7 +2159,10 @@
     "load": "Resource usage",
     "latency": "Latency",
     "moreTags": "+{{count}}",
-    "agentPlatform": "{{version}} ({{platform}})"
+    "agentPlatform": "{{version}} ({{platform}})",
+    "unlockedCount": "{{count}} unlocked",
+    "ddnsError": "DDNS error",
+    "uptimeOnline": "Up {{duration}}"
   },
   "externalNodes": {
     "syncAfterSave": "Sync immediately after saving",
@@ -2317,7 +2320,27 @@
   "userDetails": {
     "shareTitle": "Share subscription · {{name}}",
     "trafficTitle": "Traffic details · {{name}}",
-    "accountStatus": "Account status"
+    "accountStatus": "Account status",
+    "moreActions": "More",
+    "quickCapacity": "+100G",
+    "groupsCount": "{{count}} groups",
+    "forecastHealthy": "On track",
+    "forecastDays": "Est. {{days}}d left",
+    "forecastSoon": "Est. <1d left",
+    "topNode": "Top node: {{name}} ({{share}})",
+    "topProtocol": "Top protocol: {{name}} ({{share}})",
+    "nodeSplitHint": "Upload/download split & share by host",
+    "pull24hSummary": "24h pulls: {{pulls}} · {{ips}}",
+    "onlineOverLimitAlert": "Online IPs exceeded limit ({{online}} / {{max}}); account is suspended.",
+    "colIp": "Source IP",
+    "colNode": "Host",
+    "colLastSeen": "Last seen",
+    "tabs": {
+      "trend": "Trend",
+      "nodes": "Nodes",
+      "protocols": "Protocols",
+      "online": "Online IPs"
+    }
   },
   "templateSearch": "Search template names or content",
   "filterHint": "Try another search or clear the filters.",

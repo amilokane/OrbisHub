@@ -7,9 +7,11 @@ import "./access.css";
 export function HostRoleBadges({
   node,
   compact = false,
+  roleOnly = false,
 }: {
   node: Pick<Node, "node_role" | "access_mode" | "routing" | "monitor_only">;
   compact?: boolean;
+  roleOnly?: boolean;
 }) {
   const { t } = useTranslation();
   const role = node.node_role;
@@ -32,15 +34,17 @@ export function HostRoleBadges({
           )}
         </Badge>
       )}
-      {!compact && (mode === "byo_relay" || mode === "managed_relay_only") && (
-        <Badge
-          className="hostAccessBadge"
-          title={t(`hostAccess.hints.${mode}`)}
-        >
-          {t(`hostAccess.modes.${mode}`)}
-        </Badge>
-      )}
-      {restricted && (
+      {!compact &&
+        !roleOnly &&
+        (mode === "byo_relay" || mode === "managed_relay_only") && (
+          <Badge
+            className="hostAccessBadge"
+            title={t(`hostAccess.hints.${mode}`)}
+          >
+            {t(`hostAccess.modes.${mode}`)}
+          </Badge>
+        )}
+      {!roleOnly && restricted && (
         <Badge
           className="hostAccessBadge hostAccessRestricted"
           title={t(

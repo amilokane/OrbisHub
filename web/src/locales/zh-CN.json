@@ -2159,7 +2159,10 @@
     "load": "资源负载",
     "latency": "延迟",
     "moreTags": "+{{count}}",
-    "agentPlatform": "{{version}} ({{platform}})"
+    "agentPlatform": "{{version}} ({{platform}})",
+    "unlockedCount": "解锁 {{count}} 项",
+    "ddnsError": "DDNS 异常",
+    "uptimeOnline": "在线 {{duration}}"
   },
   "externalNodes": {
     "syncAfterSave": "保存后立即同步",
@@ -2317,7 +2320,27 @@
   "userDetails": {
     "shareTitle": "分享订阅 · {{name}}",
     "trafficTitle": "流量明细 · {{name}}",
-    "accountStatus": "账户状态"
+    "accountStatus": "账户状态",
+    "moreActions": "更多",
+    "quickCapacity": "+100G",
+    "groupsCount": "{{count}} 个策略组",
+    "forecastHealthy": "按当前速率充裕",
+    "forecastDays": "预计 {{days}} 天耗尽",
+    "forecastSoon": "预计不足 1 天耗尽",
+    "topNode": "主力节点：{{name}} ({{share}})",
+    "topProtocol": "主力协议：{{name}} ({{share}})",
+    "nodeSplitHint": "节点上下行分布与占比",
+    "pull24hSummary": "24h 拉取：{{pulls}} · {{ips}}",
+    "onlineOverLimitAlert": "当前在线 IP 已超上限（{{online}} / {{max}}），账号已触发风控暂停。",
+    "colIp": "来源 IP",
+    "colNode": "节点",
+    "colLastSeen": "最近活跃",
+    "tabs": {
+      "trend": "流量趋势",
+      "nodes": "节点分布",
+      "protocols": "协议占比",
+      "online": "在线 IP"
+    }
   },
   "templateSearch": "搜索模板名称或内容",
   "filterHint": "请尝试其他关键词或清除筛选条件。",

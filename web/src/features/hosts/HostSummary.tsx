@@ -1,3 +1,4 @@
+import { ArrowDown, ArrowUp } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import { type Node, bytes } from "../../api";
@@ -52,10 +53,11 @@ export function HostPendingAction({ node }: { node: Node }) {
 export function HostIdentity({
   node,
   wideLink = false,
-}: { node: Node; wideLink?: boolean }) {
+  card = false,
+}: { node: Node; wideLink?: boolean; card?: boolean }) {
   const { t } = useTranslation();
   return (
-    <div className="hostIdentity">
+    <div className={card ? "hostIdentity isCardIdentity" : "hostIdentity"}>
       <span
         role="img"
         aria-label={t(node.online ? "online" : "offline")}
@@ -69,15 +71,15 @@ export function HostIdentity({
       >
         <span>{node.name}</span>
       </Link>
-      <HostRoleBadges node={node} />
+      <HostRoleBadges node={node} roleOnly={card} />
       <HostLifecycleBadge node={node} />
       <HostPendingAction node={node} />
-      {!!node.tags?.length && (
+      {!card && !!node.tags?.length && (
         <Badge className="hostTag" title={node.tags[0]}>
           {node.tags[0]}
         </Badge>
       )}
-      {node.tags?.length > 1 && (
+      {!card && node.tags?.length > 1 && (
         <small
           className="hostExtraTags"
           title={node.tags.slice(1).join(t("management.separator"))}
@@ -128,26 +130,22 @@ export function HostMetadata({
   };
 
   if (compact) {
-    const leftParts = [node.host, cc];
-    if (!hasConnected(node)) {
-      leftParts.push(t("hostsUI.neverConnected"));
-    } else if (!node.online) {
-      leftParts.push(t("offline"));
-    } else if (node.uptime_sec > 0) {
-      leftParts.push(formatUptime(node.uptime_sec));
-    }
-    const leftText = leftParts.filter(Boolean).join(t("management.separator"));
-    const fullTip = [leftText, agent]
+    const rightText = !hasConnected(node)
+      ? t("hostsUI.neverConnected")
+      : !node.online
+        ? t("offline")
+        : node.uptime_sec > 0
+          ? t("hostViews.uptimeOnline", {
+              duration: formatUptime(node.uptime_sec),
+            })
+          : "";
+    const fullTip = [node.host, cc, agent, rightText]
       .filter(Boolean)
       .join(t("management.separator"));
     return (
       <div className="hostMetaRow" title={fullTip}>
-        <small className="hostMetadata">{leftText}</small>
-        {version && (
-          <small className="hostAgentVer" title={agent}>
-            v{version}
-          </small>
-        )}
+        <small className="hostMetadata">{node.host}</small>
+        {rightText && <small className="hostMetaRight">{rightText}</small>}
       </div>
     );
   }
@@ -204,16 +202,24 @@ function loadValues(node: Node) {
   };
 }
 
-export function HostLoad({ node }: { node: Node }) {
+export function HostLoad({
+  node,
+  hideNormalDisk = false,
+}: { node: Node; hideNormalDisk?: boolean }) {
   const { t, i18n } = useTranslation();
   const values = loadValues(node);
   const fmt = new Intl.NumberFormat(i18n.language, {
     style: "percent",
     maximumFractionDigits: 1,
   });
+  const showDisk =
+    !hideNormalDisk || (values.disk !== null && values.disk >= 0.8);
+  const metrics = showDisk
+    ? (["cpu", "memory", "disk"] as const)
+    : (["cpu", "memory"] as const);
   return (
-    <div className="hostLoad">
-      {(["cpu", "memory", "disk"] as const).map((metric) => {
+    <div className="hostLoad" data-cols={metrics.length}>
+      {metrics.map((metric) => {
         const value = values[metric];
         const label = t(metric);
         return (
@@ -260,16 +266,21 @@ export function HostTraffic({
       }
     >
       <span title={quota}>{quota}</span>
-      {showRate && (
-        <small>
-          {node.online
-            ? t("hostViews.rates", {
-                up: bytes(node.up_rate ?? 0),
-                down: bytes(node.down_rate ?? 0),
-              })
-            : t("offline")}
-        </small>
-      )}
+      {showRate &&
+        (node.online ? (
+          <small className="hostTrafficRates">
+            <span className="hostRateUp">
+              <ArrowUp size={10} aria-hidden="true" />
+              {bytes(node.up_rate ?? 0)}/s
+            </span>
+            <span className="hostRateDown">
+              <ArrowDown size={10} aria-hidden="true" />
+              {bytes(node.down_rate ?? 0)}/s
+            </span>
+          </small>
+        ) : (
+          <small>{t("offline")}</small>
+        ))}
       <TrafficBar label={t("quota")} value={limit > 0 ? used : 0} max={limit} />
     </div>
   );

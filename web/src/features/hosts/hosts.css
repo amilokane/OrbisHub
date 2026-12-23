@@ -129,6 +129,13 @@
   flex: 1;
   flex-wrap: wrap;
 }
+.hostIdentity.isCardIdentity {
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+.hostIdentity.isCardIdentity .badge {
+  flex: none;
+}
 .hostIdentity .statusDot {
   margin-inline: 2px 1px;
 }
@@ -181,6 +188,10 @@
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
 }
+.hostLoad[data-cols="2"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
 .hostMeter {
   --meter-color: color-mix(in oklch, var(--foreground) 54%, var(--card));
   display: grid;
@@ -225,6 +236,26 @@
 .hostTraffic small {
   white-space: pre;
 }
+.hostTrafficRates {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.hostRateUp,
+.hostRateDown {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.hostRateUp {
+  color: color-mix(in oklch, var(--chart-2) 82%, var(--foreground));
+}
+.hostRateDown {
+  color: color-mix(in oklch, var(--chart-1) 82%, var(--foreground));
+}
 .hostExpiring {
   color: color-mix(in oklch, var(--warning) 68%, var(--foreground));
 }
@@ -242,6 +273,9 @@
   border-radius: 12px;
   transition: border-color 150ms ease, box-shadow 150ms ease;
 }
+.hostCard[data-alert] {
+  border-color: color-mix(in oklch, var(--warning) 48%, var(--border));
+}
 .hostCard:hover,
 .hostCard:focus-within {
   border-color: color-mix(in oklch, var(--muted-foreground) 48%, var(--border));
@@ -252,26 +286,22 @@
   min-width: 0;
 }
 .hostCardHead {
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 .hostCardHead .hostIdentity {
-  flex-basis: 136px;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 .hostCardHead .hostName {
   max-width: calc(100% - 17px);
 }
 .hostCardHeadRight {
   display: inline-flex;
-  flex-wrap: wrap;
-  max-width: 100%;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 6px;
   flex: none;
   margin-inline-start: auto;
-}
-.hostCardHeadRight:has(.hostExpiry) {
-  flex-grow: 1;
-  justify-content: space-between;
 }
 .hostMetaRow {
   display: flex;
@@ -281,11 +311,12 @@
   min-width: 0;
   padding-inline-start: 16px;
 }
-.hostAgentVer {
+.hostMetaRight {
   flex: none;
   font-family: var(--font-mono);
   font-size: 11px;
-  color: color-mix(in oklch, var(--muted-foreground) 72%, transparent);
+  color: var(--muted-foreground);
+  white-space: nowrap;
 }
 .hostCardMetrics {
   display: grid;

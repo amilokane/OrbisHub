@@ -12,16 +12,6 @@ import {
   HostTraffic,
 } from "./HostSummary";
 
-const unlockShortNames: Record<string, string> = {
-  openai: "GPT",
-  claude: "Claude",
-  gemini: "Gemini",
-  netflix: "NF",
-  disney: "Disney+",
-  youtube: "YT",
-  tiktok: "TikTok",
-};
-
 export function HostInboundLink({ node }: { node: Node }) {
   const { t } = useTranslation();
   return (
@@ -33,17 +23,12 @@ export function HostInboundLink({ node }: { node: Node }) {
 
 function HostNetworkSummary({ node }: { node: Node }) {
   const { t } = useTranslation();
-  const ddns = node.ddns;
+  const ddnsError = Boolean(node.ddns?.enabled && node.ddns.last_error);
   const services = (node.unlock_probe?.services ?? []).filter(
     (s) => s.status === "unlocked" || s.status === "originals",
   );
-  if (!ddns?.enabled && services.length === 0) return null;
+  if (!ddnsError && services.length === 0) return null;
 
-  const preview = services.slice(0, 2);
-  const overflow = services.length - preview.length;
-  const summaryText = preview
-    .map((svc) => unlockShortNames[svc.key] ?? svc.name)
-    .join(" · ");
   const fullTooltip = services
     .map((svc) => `${svc.name}${svc.region ? ` (${svc.region})` : ""}`)
     .join(" · ");
@@ -52,20 +37,14 @@ function HostNetworkSummary({ node }: { node: Node }) {
 
   return (
     <div className="hostNetSummary">
-      {ddns?.enabled && (
+      {ddnsError && (
         <Link
-          className={`hostNetChip ${ddns.last_error ? "isDdnsError" : "isDdns"}`}
+          className="hostNetChip isDdnsError"
           to={`/hosts/${node.id}?tab=network#ddns`}
           aria-label={t("ddns.title")}
-          title={
-            ddns.last_error ||
-            ddns.record_domain ||
-            ddns.last_ipv4 ||
-            ddns.last_ipv6 ||
-            "DDNS"
-          }
+          title={node.ddns?.last_error || "DDNS"}
         >
-          {ddns.last_error ? "DDNS !" : "DDNS"}
+          {t("hostViews.ddnsError")}
         </Link>
       )}
       {services.length > 0 && (
@@ -79,8 +58,9 @@ function HostNetworkSummary({ node }: { node: Node }) {
             className={`hostUnlockDot ${allOriginals ? "isOriginals" : "isUnlocked"}`}
             aria-hidden="true"
           />
-          <span className="hostUnlockText">{summaryText}</span>
-          {overflow > 0 && <span className="hostUnlockMore">+{overflow}</span>}
+          <span className="hostUnlockText">
+            {t("hostViews.unlockedCount", { count: services.length })}
+          </span>
         </Link>
       )}
     </div>
@@ -114,11 +94,21 @@ export function HostCard({
   onAction: (action: HostAction, id: number) => void;
 }) {
   const { t } = useTranslation();
+  const highDisk =
+    node.online &&
+    node.disk_total > 0 &&
+    node.disk_used / node.disk_total >= 0.8;
+  const ddnsError = Boolean(node.ddns?.enabled && node.ddns.last_error);
+  const hasAlert =
+    highDisk ||
+    ddnsError ||
+    node.active_task?.status === "failed" ||
+    node.active_task?.status === "rolled_back";
   return (
-    <Card className="hostCard">
+    <Card className="hostCard" data-alert={hasAlert || undefined}>
       <div className="hostCardHeader">
         <div className="hostCardHead">
-          <HostIdentity node={node} wideLink />
+          <HostIdentity node={node} wideLink card />
           <div className="hostCardHeadRight">
             {node.maintenance && node.maintenance.status !== "ended" && (
               <Badge
@@ -153,7 +143,7 @@ export function HostCard({
         <HostMetadata node={node} compact />
       </div>
       <div className="hostCardMetrics">
-        <HostLoad node={node} />
+        <HostLoad node={node} hideNormalDisk />
         <HostTraffic node={node} showRate />
       </div>
       <div className="hostCardFoot">

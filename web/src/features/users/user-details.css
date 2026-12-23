@@ -5,52 +5,152 @@
   gap: 16px;
 }
 
+dialog.uiDialog.userTrafficModal {
+  width: min(620px, 95vw);
+}
+
+.userTrafficModal .uiDialogHead {
+  padding: 13px 18px;
+}
+
+.userTrafficModal .uiDialogBody {
+  padding: 14px 18px 16px;
+}
+
 .userTrafficDrawer {
   display: grid;
-  gap: 20px;
-}
-
-.userTrafficDrawer > .segmented {
-  justify-self: start;
-}
-
-.userTrafficSummary {
-  padding: 14px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  display: grid;
   gap: 12px;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
 }
 
-.userTrafficAccount {
-  display: grid;
-  grid-template-columns: auto minmax(7rem, 1fr) minmax(7rem, 1fr);
-  gap: 10px 16px;
-  align-items: start;
+/* Compact top bar: status + expiry + quick actions */
+.userTrafficTopRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
 }
 
-.userTrafficAccount dt {
-  margin-bottom: 4px;
+.userTrafficMetaCluster {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.userTrafficExpiryWrap {
   font-size: 12px;
   color: var(--muted-foreground);
 }
 
-.userTrafficAccount dd {
-  margin: 0;
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
+.userTrafficCompactActions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 
-.userTrafficAccount .trafficBar {
-  margin-top: 5px;
+/* Slim quota strip */
+.userTrafficQuotaStrip {
+  display: grid;
+  gap: 7px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: color-mix(in oklch, var(--muted) 42%, transparent);
+}
+
+.userTrafficQuotaHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  font-size: 12px;
+}
+
+.userTrafficQuotaNums {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+}
+
+.userTrafficQuotaNums strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.userTrafficQuotaRight {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.userForecastPill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+
+.userForecastPill[data-tone="healthy"] {
+  color: color-mix(in oklch, var(--success) 82%, var(--foreground));
+  background: color-mix(in oklch, var(--success) 12%, transparent);
+}
+
+.userForecastPill[data-tone="warning"] {
+  color: color-mix(in oklch, var(--warning) 80%, var(--foreground));
+  background: color-mix(in oklch, var(--warning) 14%, transparent);
+}
+
+.userForecastPill[data-tone="danger"] {
+  color: var(--destructive);
+  background: color-mix(in oklch, var(--destructive) 12%, transparent);
+}
+
+.userTrafficGroupsToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--primary);
+  font-size: 11.5px;
+  font-weight: 520;
+  cursor: pointer;
+}
+
+.userTrafficGroupsToggle:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.userTrafficQuotaTrack {
+  display: flex;
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: color-mix(in oklch, var(--foreground) 10%, transparent);
+}
+
+.userTrafficQuotaTrack > span {
+  height: 100%;
 }
 
 .userTrafficBreakdown {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px 10px;
-  margin-top: 5px;
+  gap: 4px 12px;
   font-size: 11px;
   color: var(--muted-foreground);
 }
@@ -62,124 +162,412 @@
   white-space: nowrap;
 }
 
-.userTrafficQuickActions {
-  gap: 6px;
-}
-
-.userTrafficTotals {
+.userTrafficGroupsGrid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  padding: 14px 0;
-  border-block: 1px solid var(--border);
-  font-variant-numeric: tabular-nums;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in oklch, var(--border) 72%, transparent);
 }
 
-.userTrafficTotals > div {
-  min-width: 0;
-  padding-inline: clamp(8px, 2vw, 16px);
-}
-
-.userTrafficTotals > div + div {
-  border-inline-start: 1px solid var(--border);
-}
-
-.userTrafficTotals dt,
-.userTrafficRanking li > div:first-child {
+.userTrafficGroupChip {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 6px;
-  font-size: 12px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  font-size: 11.5px;
+  min-width: 0;
 }
 
-.userTrafficTotals dt {
+.userTrafficGroupLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.userTrafficGroupName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 520;
+}
+
+/* Single-row tabs + range switcher */
+.userTrafficNavRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.userTrafficTabs {
+  display: flex;
+  align-items: stretch;
+  gap: 14px;
+  overflow-x: auto;
+  min-width: 0;
+}
+
+.userTrafficTabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 1px 9px;
+  margin-bottom: -1px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+  font-weight: 520;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 140ms ease, border-color 140ms ease;
+}
+
+.userTrafficTabs button:hover,
+.userTrafficTabs button[aria-selected="true"] {
+  color: var(--foreground);
+}
+
+.userTrafficTabs button[aria-selected="true"] {
+  border-bottom-color: var(--primary);
+  font-weight: 600;
+}
+
+.userTrafficTabPill {
+  padding: 0 5px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.55;
+  background: color-mix(in oklch, var(--info) 13%, transparent);
+  color: color-mix(in oklch, var(--info) 82%, var(--foreground));
+}
+
+.userTrafficTabPill[data-danger] {
+  background: color-mix(in oklch, var(--destructive) 14%, transparent);
+  color: var(--destructive);
+}
+
+.userTrafficRange {
+  margin-bottom: 5px;
+}
+
+.userTrafficRange:disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.userTrafficRange button {
+  padding: 2px 8px;
+  min-height: 24px;
+  font-size: 11.5px;
+}
+
+/* Tab content panels */
+.userTrafficPanel {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.userTrafficStatsBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.userTrafficStatNumbers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 14px;
+}
+
+.userTrafficMainMetric {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.userTrafficMetricLabel {
+  font-size: 12px;
   color: var(--muted-foreground);
 }
 
-.userTrafficTotals dd {
-  margin-top: 4px;
-  font-size: clamp(17px, 2.6vw, 24px);
-  font-weight: 600;
-  letter-spacing: -.04em;
+.userTrafficMainMetric strong {
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: -0.03em;
 }
 
-.userTrafficDrawer > section {
-  min-width: 0;
+.userTrafficDelta {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 560;
 }
 
-.userTrafficDrawer h3 {
-  font-size: 14px;
+.userTrafficDelta[data-tone="up"] {
+  color: color-mix(in oklch, var(--info) 82%, var(--foreground));
+  background: color-mix(in oklch, var(--info) 12%, transparent);
 }
 
+.userTrafficDelta[data-tone="down"] {
+  color: var(--muted-foreground);
+  background: color-mix(in oklch, var(--foreground) 7%, transparent);
+}
+
+.userTrafficDirMetric {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 520;
+  color: var(--foreground);
+}
+
+.userTrafficChartBox {
+  padding: 6px 8px 4px;
+  border: 1px solid color-mix(in oklch, var(--border) 80%, transparent);
+  border-radius: 9px;
+  background: color-mix(in oklch, var(--muted) 28%, transparent);
+}
+
+.userTrafficModal .dashPlot {
+  height: 168px;
+  margin-top: 0;
+}
+
+.userTrafficModal .chartPlaceholder {
+  min-height: 152px;
+}
+
+.userTrafficInsightFoot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+
+.userTrafficPeakText {
+  font-family: var(--font-mono);
+}
+
+.userTrafficQuickJumps {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+
+.userTrafficJumpBtn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.userTrafficJumpBtn:hover {
+  color: var(--foreground);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* Sub-header for Nodes & Online tabs */
+.userTrafficSubHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+
+.userTrafficLegendInline {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.userTrafficLegendInline > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* Node ranking with dual-color upload/download bar */
 .userTrafficRanking {
+  list-style: none;
   display: grid;
-  gap: 12px;
-  max-height: 210px;
-  padding: 4px 3px;
-  margin-top: 10px;
+  gap: 8px;
+  max-height: 230px;
+  padding: 0;
+  margin: 0;
   overflow-y: auto;
   scrollbar-width: thin;
 }
 
-.userTrafficRanking li {
+.userTrafficNodeRow {
   display: grid;
-  gap: 5px;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in oklch, var(--border) 75%, transparent);
+  background: color-mix(in oklch, var(--muted) 32%, transparent);
+  color: inherit;
+  transition: border-color 140ms ease, background-color 140ms ease;
 }
 
-.userTrafficRanking li > div:first-child {
+.userTrafficNodeRow:hover {
+  border-color: color-mix(in oklch, var(--muted-foreground) 42%, var(--border));
+  background: color-mix(in oklch, var(--muted) 56%, transparent);
+}
+
+.userTrafficNodeTop {
+  display: flex;
+  align-items: center;
   justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
 }
 
-.userTrafficRanking li span {
+.userTrafficNodeName {
+  font-weight: 560;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.userTrafficRanking strong {
-  flex: none;
-  font-variant-numeric: tabular-nums;
-}
-
-.userOnlineIpsSection {
-  display: grid;
+.userTrafficNodeStats {
+  display: inline-flex;
+  align-items: center;
   gap: 8px;
-  padding: 12px 14px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  flex: none;
 }
 
-.userOnlineIpsSection h3 {
+.userTrafficNodeSplit {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+
+.userTrafficNodeShare {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+
+.userTrafficDualTrack {
+  display: flex;
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: color-mix(in oklch, var(--foreground) 9%, transparent);
+}
+
+.userTrafficDualTrack > span {
+  height: 100%;
+}
+
+/* Protocol breakdown compact fit */
+.userTrafficProtocols .protocolBreakdown {
+  min-height: 170px;
+  padding-block: 4px;
+}
+
+.userTrafficProtocols .protocolRing {
+  max-width: 146px;
+}
+
+/* Online IPs tab */
+.userTrafficAlertStrip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in oklch, var(--destructive) 30%, transparent);
+  background: color-mix(in oklch, var(--destructive) 10%, transparent);
+  color: var(--destructive);
+  font-size: 12px;
+}
+
+.userTrafficOnlineHeading {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  font-weight: 560;
+  color: var(--foreground);
 }
 
-.userOnlineIpsList {
-  list-style: none;
-  display: grid;
-  gap: 6px;
+.userOnlineIpsWrap {
+  max-height: 220px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
 }
 
-.userOnlineIpsList li {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  align-items: center;
-  gap: 10px;
-  font-size: 12.5px;
-  padding: 4px 0;
-  border-top: 1px solid var(--border);
+.userOnlineIpsTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
 }
 
-.userOnlineIpsList li:first-child {
-  border-top: 0;
-  padding-top: 0;
+.userOnlineIpsTable th,
+.userOnlineIpsTable td {
+  padding: 7px 10px;
+  text-align: left;
 }
 
-@media (max-width: 480px) {
-  .userTrafficAccount {
-    grid-template-columns: auto minmax(0, 1fr);
+.userOnlineIpsTable th {
+  font-size: 11.5px;
+  font-weight: 520;
+  color: var(--muted-foreground);
+  background: color-mix(in oklch, var(--muted) 45%, transparent);
+  border-bottom: 1px solid var(--border);
+}
+
+.userOnlineIpsTable th:last-child,
+.userOnlineIpsTable td:last-child {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.userOnlineIpsTable tbody tr + tr td {
+  border-top: 1px solid color-mix(in oklch, var(--border) 72%, transparent);
+}
+
+@media (max-width: 520px) {
+  .userTrafficGroupsGrid {
+    grid-template-columns: minmax(0, 1fr);
   }
-  .userTrafficAccount > :last-child {
-    grid-column: 1 / -1;
+  .userTrafficNodeSplit {
+    display: none;
   }
 }

@@ -784,8 +784,8 @@
 }
 
 dialog.userModalDialog {
-  width: min(620px, 95vw);
-  max-height: min(90dvh, 720px);
+  width: min(var(--om-modal-width, 680px), 94vw);
+  max-height: min(90dvh, 760px);
 }
 dialog.userModalDialog > .uiDialogHead {
   height: 50px;

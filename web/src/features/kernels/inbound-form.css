@@ -1,7 +1,7 @@
-/* Unified 620px × 584px Inbound Creation/Edit Dialog (matching Host & User Modals) */
+/* Unified 680px × 652px Inbound Creation/Edit Dialog (matching Host & User Modals) */
 dialog.uiDialog:has(.inboundWizard) {
-  width: min(var(--om-modal-width, 620px), 95vw);
-  max-height: min(90dvh, 720px);
+  width: min(var(--om-modal-width, 680px), 94vw);
+  max-height: min(90dvh, 760px);
 }
 dialog.uiDialog:has(.inboundWizard) > .uiDialogHead {
   height: var(--om-modal-head-h, 50px);

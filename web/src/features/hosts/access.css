@@ -1,15 +1,15 @@
-/* Unified 620px × 584px Fixed-Height Tabbed Modal System (shared across HostForm, InboundForm & UserForm) */
+/* Unified 680px × 652px Fixed-Height Tabbed Modal System (shared across HostForm, InboundForm & UserForm) */
 :root {
-  --om-modal-width: 620px;
+  --om-modal-width: 680px;
   --om-modal-head-h: 50px;
   --om-modal-tabs-h: 42px;
-  --om-modal-body-h: 432px;
+  --om-modal-body-h: 500px;
   --om-modal-foot-h: 58px;
 }
 
 dialog.uiDialog.hostModalDialog {
-  width: min(var(--om-modal-width), 95vw);
-  max-height: min(90dvh, 720px);
+  width: min(var(--om-modal-width), 94vw);
+  max-height: min(90dvh, 760px);
 }
 dialog.uiDialog.hostModalDialog > .uiDialogHead {
   height: var(--om-modal-head-h);
@@ -93,9 +93,9 @@ dialog.uiDialog.hostModalDialog > .uiDialogFoot {
   background: color-mix(in oklch, var(--info) 12%, var(--card));
 }
 
-/* Unified 432px Body: fits all primary tabs on 1 screen with ZERO scrollbar */
+/* Unified 500px Body: fits both create & edit primary tabs with breathing room and ZERO scrollbar */
 .omModalBody {
-  height: var(--om-modal-body-h);
+  height: min(var(--om-modal-body-h), calc(88dvh - 156px));
   max-height: min(var(--om-modal-body-h), calc(88dvh - 156px));
   padding: 0 22px;
   overflow-y: auto;

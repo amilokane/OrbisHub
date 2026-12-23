@@ -1,7 +1,7 @@
-/* Compact v3 user modal surface (strict 620x584 matching HostForm & InboundForm) */
+/* Compact v3 user modal surface (unified 680x652 matching HostForm & InboundForm) */
 dialog.uiDialog.userModalDialog {
-  width: min(var(--om-modal-width, 620px), 95vw);
-  max-height: min(90dvh, 720px);
+  width: min(var(--om-modal-width, 680px), 94vw);
+  max-height: min(90dvh, 760px);
 }
 dialog.uiDialog.userModalDialog > .uiDialogHead {
   height: var(--om-modal-head-h, 50px);
@@ -13,12 +13,21 @@ dialog.uiDialog.userModalDialog > .uiDialogFoot {
   height: var(--om-modal-foot-h, 58px);
 }
 dialog.uiDialog.userModalDialog .omModalBody {
-  height: var(--om-modal-body-h, 432px);
-  max-height: min(var(--om-modal-body-h, 432px), calc(88dvh - 156px));
+  height: min(var(--om-modal-body-h, 500px), calc(88dvh - 156px));
+  max-height: min(var(--om-modal-body-h, 500px), calc(88dvh - 156px));
   padding: 0 22px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+dialog.uiDialog.userModalDialog .accountSummary {
+  flex: none;
+  margin: 10px 0 2px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: color-mix(in oklch, var(--muted) 55%, var(--card));
+  font-size: 12px;
 }
 dialog.userModalDialog .omTabPane:not([hidden]) {
   min-height: 0;
@@ -368,7 +377,7 @@ dialog.userModalDialog .userQuotaPresets {
 
 @media (max-width: 560px) {
   dialog.userModalDialog .omModalBody {
-    height: min(432px, calc(100dvh - 170px));
+    height: min(500px, calc(100dvh - 170px));
     padding: 0 15px;
   }
   dialog.userModalDialog .omSectionHead {

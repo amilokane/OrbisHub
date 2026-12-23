@@ -866,6 +866,18 @@ input[aria-invalid="true"] {
 input[type="checkbox"] {
   accent-color: var(--primary);
 }
+.userCheckbox,
+input[type="checkbox"].userCheckbox {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  min-height: 16px;
+  margin: 2px 0 0;
+  padding: 0;
+  cursor: pointer;
+  accent-color: var(--primary);
+}
 pre,
 code {
   font-family: var(--font-mono);
@@ -1499,4 +1511,228 @@ dialog.slideDrawer::backdrop {
   overflow-wrap: anywhere;
   font-size: 13px;
   line-height: 1.75;
+}
+
+/* Native per-host node quotas & host allocations board */
+.nqEditor,
+.nqModalBody {
+  display: grid;
+  gap: 12px;
+}
+.nqModeRow {
+  display: flex;
+  align-items: center;
+}
+.nqHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+}
+.nqList {
+  display: grid;
+  gap: 8px;
+}
+.nqCard,
+.nqSeatItem {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+.nqCard.selected,
+.nqSeatItem.selected {
+  border-color: color-mix(in oklch, var(--primary) 58%, var(--border));
+  background: color-mix(in oklch, var(--primary) 5%, var(--card));
+}
+.nqRow,
+.nqSeatItem {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  cursor: pointer;
+}
+.nqRowMain {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+.nqRowTop {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 13px;
+}
+.nqRowMeta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+.nqFields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  padding: 0 12px 12px 37px;
+}
+.nqResetCheck {
+  grid-column: 1 / -1;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+.nqTermGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.nqTermBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--foreground);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 550;
+  cursor: pointer;
+}
+.nqTermBtn.active {
+  border-color: var(--primary);
+  background: color-mix(in oklch, var(--primary) 10%, var(--card));
+  color: var(--primary);
+}
+.nqNextDate {
+  color: var(--primary);
+  font-weight: 600;
+}
+.hostAllocCard {
+  padding: 14px 16px;
+  gap: 12px;
+}
+.hostAllocSummary {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: color-mix(in oklch, var(--muted) 35%, var(--card));
+}
+.hostAllocSummaryTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+.hostAllocSummaryTop .isDanger {
+  color: var(--destructive);
+}
+.hostAllocSummaryTop .isOk {
+  color: var(--success);
+}
+.hostAllocList {
+  display: grid;
+  gap: 8px;
+}
+.hostAllocRow {
+  display: grid;
+  grid-template-columns: minmax(160px, 1.1fr) minmax(160px, 1.2fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--card);
+}
+.hostAllocUser,
+.hostAllocQuota {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.hostAllocQuotaNums {
+  font-size: 12.5px;
+}
+.userSeatTrafficList {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.userSeatTrafficItem {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.userSeatTrafficItem.isWarn .userSeatTrafficValues strong {
+  color: var(--destructive);
+}
+.userSeatTrafficRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  min-width: 0;
+}
+.userSeatTrafficName {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--foreground);
+  font-weight: 500;
+}
+.userSeatTrafficValues {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.userSeatTrafficExp {
+  color: var(--muted-foreground);
+}
+.userSeatTrafficExp.isSoon {
+  color: var(--warning);
+  font-weight: 550;
+}
+.userSeatTrafficMore {
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.userMultiExpiry {
+  display: grid;
+  gap: 2px;
+}
+@media (max-width: 680px) {
+  .nqFields,
+  .hostAllocRow {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .nqFields {
+    padding-inline-start: 12px;
+  }
+}
+@media (max-width: 540px) {
+  .nqTermGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }

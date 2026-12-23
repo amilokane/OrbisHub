@@ -1,23 +1,31 @@
-/* Unified 620px Fixed-Height Tabbed Modal System (shared rhythm with UserForm & InboundForm) */
-dialog.hostModalDialog {
-  width: min(620px, 95vw);
+/* Unified 620px × 584px Fixed-Height Tabbed Modal System (shared across HostForm, InboundForm & UserForm) */
+:root {
+  --om-modal-width: 620px;
+  --om-modal-head-h: 50px;
+  --om-modal-tabs-h: 42px;
+  --om-modal-body-h: 432px;
+  --om-modal-foot-h: 58px;
+}
+
+dialog.uiDialog.hostModalDialog {
+  width: min(var(--om-modal-width), 95vw);
   max-height: min(90dvh, 720px);
 }
-dialog.hostModalDialog > .uiDialogHead {
-  height: 50px;
+dialog.uiDialog.hostModalDialog > .uiDialogHead {
+  height: var(--om-modal-head-h);
   padding: 0 22px;
   display: flex;
   align-items: center;
   justify-content: space-between;
 }
-dialog.hostModalDialog > .uiDialogBody {
+dialog.uiDialog.hostModalDialog > .uiDialogBody {
   padding: 0;
   overflow: hidden;
   display: flex;
   flex-direction: column;
 }
-dialog.hostModalDialog > .uiDialogFoot {
-  height: 58px;
+dialog.uiDialog.hostModalDialog > .uiDialogFoot {
+  height: var(--om-modal-foot-h);
   padding: 0 22px;
 }
 
@@ -87,8 +95,8 @@ dialog.hostModalDialog > .uiDialogFoot {
 
 /* Unified 432px Body: fits all primary tabs on 1 screen with ZERO scrollbar */
 .omModalBody {
-  height: 432px;
-  max-height: min(432px, calc(88dvh - 156px));
+  height: var(--om-modal-body-h);
+  max-height: min(var(--om-modal-body-h), calc(88dvh - 156px));
   padding: 0 22px;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -260,6 +268,15 @@ dialog.hostModalDialog > .uiDialogFoot {
   box-shadow: none !important;
   outline: none !important;
   font-size: 13px;
+}
+.omInputGroup > input[type="number"] {
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+.omInputGroup > input[type="number"]::-webkit-outer-spin-button,
+.omInputGroup > input[type="number"]::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
 }
 .omInputAddonBtn {
   flex: none;

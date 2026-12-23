@@ -1,16 +1,20 @@
 import {
-  ArrowDown,
-  ArrowUp,
   CalendarDays,
+  ChevronDown,
   Clock3,
   History,
   Lock,
   RotateCcw,
   TriangleAlert,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { type AccessPolicy, type User, bytes } from "../../api";
+import {
+  type AccessPolicy,
+  type User,
+  type UserNodeQuota,
+  bytes,
+} from "../../api";
 import { TrafficBar } from "../../components/common";
 import { Badge, Card } from "../../components/ui";
 import { relativeTime } from "../../relativeTime";
@@ -18,6 +22,7 @@ import { MULTI_IP_ALERT_THRESHOLD, detectClientLabel } from "../clientDetect";
 import { status } from "../subscription";
 import { UserActions, type UserActionsProps } from "./UserActions";
 import { hasExternalAccess } from "./userOperations";
+import "./user-seat-v3.css";
 
 type PolicyNames = {
   nodeNames: ReadonlyMap<number, string>;
@@ -28,18 +33,23 @@ type PolicyNames = {
 type UserListProps = Omit<UserActionsProps, "user"> &
   PolicyNames & {
     users: User[];
+    nodeOnline?: ReadonlyMap<number, boolean>;
+    onResetNodeQuota?: (user: User, quota: UserNodeQuota) => void;
     selected: ReadonlySet<number>;
     onSelect: (id: number) => void;
     onSelectAll: () => void;
   };
 type RowProps = UserActionsProps &
   PolicyNames &
-  Pick<UserListProps, "onSelect"> & { checked: boolean };
+  Pick<UserListProps, "onSelect" | "nodeOnline" | "onResetNodeQuota"> & {
+    checked: boolean;
+  };
 
 function UserGroupBadges({ user }: { user: User }) {
   const { t } = useTranslation();
   const active = (user.memberships ?? []).filter((m) => m.status !== "left");
-  if (active.length === 0) return null;
+  if (!active.length || hasVisualSeats(user, collectVisualSeats(user)))
+    return null;
   const first = active[0];
   const rest = active.length - 1;
   const attention = user.attention_group_count ?? 0;
@@ -186,62 +196,47 @@ function ResetCycle({ day }: { day: number }) {
     : t("usersUI.display.noReset");
 }
 
-function UserTraffic({
-  user,
-  compact = false,
-}: { user: User; compact?: boolean }) {
-  const { t, i18n } = useTranslation();
-  const limited = user.traffic_limit > 0;
-  const percent = limited
-    ? (user.traffic_used / user.traffic_limit).toLocaleString(i18n.language, {
-        style: "percent",
-        maximumFractionDigits: 0,
-      })
-    : "";
-  const tooltip = [
-    `${t("upload")} ${bytes(user.upload_used)}`,
-    `${t("download")} ${bytes(user.download_used)}`,
-    user.reset_day
-      ? t("usersUI.display.resetDay", { day: user.reset_day })
-      : t("usersUI.display.noReset"),
-  ].join(t("management.separator"));
-  return (
-    <div className="userTraffic" title={tooltip}>
-      <div className="userTrafficHead">
-        <span>
-          <strong>{bytes(user.traffic_used)}</strong>
-          <span className="userTrafficLimit">
-            {limited
-              ? ` / ${bytes(user.traffic_limit)}`
-              : ` · ${t("unlimited")}`}
-          </span>
-        </span>
-        <span className="userTrafficMeta">
-          {limited && <span className="userTrafficPercent">{percent}</span>}
-        </span>
-      </div>
-      {limited && (
-        <TrafficBar
-          size="sm"
-          value={user.traffic_used}
-          max={user.traffic_limit}
-          label={t("quota")}
-        />
-      )}
-      {!compact && (
-        <div className="userTrafficDetail">
-          <span>
-            <ArrowUp aria-hidden="true" />
-            {t("upload")} {bytes(user.upload_used)}
-          </span>
-          <span>
-            <ArrowDown aria-hidden="true" />
-            {t("download")} {bytes(user.download_used)}
-          </span>
-        </div>
-      )}
-    </div>
-  );
+type SeatVisualItem = {
+  key: string;
+  label: string;
+  color?: string;
+  used: number;
+  limit: number;
+  expireAt: number;
+  status: string;
+};
+
+function collectVisualSeats(user: User): SeatVisualItem[] {
+  const out: SeatVisualItem[] = [];
+  for (const q of user.node_quotas ?? []) {
+    out.push({
+      key: `nq-${q.node_id}`,
+      label: q.node_name || `#${q.node_id}`,
+      used: q.traffic_used,
+      limit: q.traffic_limit,
+      expireAt: q.expire_at,
+      status: q.effective_status || (q.enabled ? "active" : "disabled"),
+    });
+  }
+  for (const m of (user.memberships ?? []).filter(
+    (item) => item.status !== "left",
+  )) {
+    const base = m.quota_unlimited ? 0 : m.traffic_limit || 0;
+    const limit =
+      base > 0
+        ? Math.max(base, m.traffic_used || 0) + (m.pack_remaining || 0)
+        : 0;
+    out.push({
+      key: `gm-${m.id}`,
+      label: m.group_name || `#${m.group_id}`,
+      color: m.group_color || "var(--primary)",
+      used: m.traffic_used,
+      limit,
+      expireAt: m.expire_at,
+      status: m.effective_status || m.status,
+    });
+  }
+  return out;
 }
 
 function formatIsoDate(date: Date) {
@@ -327,6 +322,210 @@ function ExternalPrivilegeBadge({
   );
 }
 
+function hasVisualSeats(user: User, seats: SeatVisualItem[]) {
+  return (
+    seats.length > 0 && (user.personal_access_disabled || seats.length > 1)
+  );
+}
+
+function displaySeatStatus(state: string, days: number | null) {
+  if (state !== "active" || days === null) return state;
+  if (days <= 0) return "expired";
+  return days <= 14 ? "expiring" : state;
+}
+
+function UserTraffic({
+  user,
+  onToggle,
+  expanded = false,
+}: {
+  user: User;
+  onToggle: () => void;
+  expanded?: boolean;
+}) {
+  const { t, i18n } = useTranslation();
+  const seats = collectVisualSeats(user);
+  if (hasVisualSeats(user, seats)) {
+    const used = seats.reduce((n, x) => n + x.used, 0);
+    const finite = seats.filter((x) => x.limit > 0);
+    const limit = finite.reduce((n, x) => n + x.limit, 0);
+    const finiteUsed = finite.reduce((n, x) => n + x.used, 0);
+    const partial = finite.length < seats.length;
+    const percent = limit
+      ? (finiteUsed / limit).toLocaleString(i18n.language, {
+          style: "percent",
+          maximumFractionDigits: 0,
+        })
+      : "";
+    return (
+      <button
+        type="button"
+        className="userSeatSummary"
+        onClick={onToggle}
+        aria-expanded={expanded}
+        title={seats
+          .map(
+            (x) =>
+              `${x.label}: ${bytes(x.used)} / ${x.limit ? bytes(x.limit) : t("unlimited")}`,
+          )
+          .join("\n")}
+      >
+        <span className="userSeatSummaryTop">
+          <strong>{bytes(used)}</strong>
+          <span>
+            {limit
+              ? ` / ${bytes(limit)}${finite.length < seats.length ? " + ∞" : ""}`
+              : ` · ${t("unlimited")}`}
+          </span>
+          <small title={partial ? t("nodeQuotas.finiteUsage") : undefined}>
+            {percent}
+          </small>
+        </span>
+        {limit > 0 && (
+          <TrafficBar
+            size="sm"
+            value={finiteUsed}
+            max={limit}
+            label={t(partial ? "nodeQuotas.finiteUsage" : "quota")}
+          />
+        )}
+      </button>
+    );
+  }
+  const limited = user.traffic_limit > 0;
+  const percent = limited
+    ? (user.traffic_used / user.traffic_limit).toLocaleString(i18n.language, {
+        style: "percent",
+        maximumFractionDigits: 0,
+      })
+    : "";
+  return (
+    <div className="userTraffic">
+      <div className="userTrafficHead">
+        <span>
+          <strong>{bytes(user.traffic_used)}</strong>
+          <span className="userTrafficLimit">
+            {limited
+              ? ` / ${bytes(user.traffic_limit)}`
+              : ` · ${t("unlimited")}`}
+          </span>
+        </span>
+        <span className="userTrafficMeta">{percent}</span>
+      </div>
+      {limited && (
+        <TrafficBar
+          size="sm"
+          value={user.traffic_used}
+          max={user.traffic_limit}
+          label={t("quota")}
+        />
+      )}
+    </div>
+  );
+}
+function UserExpiryCell({
+  user,
+  stacked = false,
+}: { user: User; stacked?: boolean }) {
+  const { t } = useTranslation();
+  const seats = collectVisualSeats(user);
+  if (hasVisualSeats(user, seats)) {
+    const finite = seats
+      .map((x) => x.expireAt)
+      .filter((x) => x > 0)
+      .sort((x, y) => x - y);
+    if (!finite.length) return <span>{t("never")}</span>;
+    const earliest = finite[0];
+    const days = Math.ceil((earliest * 1000 - Date.now()) / 86400000);
+    const date = formatIsoDate(new Date(earliest * 1000));
+    return (
+      <div
+        className="userMultiExpiry"
+        title={seats
+          .map(
+            (x) =>
+              `${x.label}: ${x.expireAt ? formatIsoDate(new Date(x.expireAt * 1000)) : t("never")}`,
+          )
+          .join("\n")}
+      >
+        <time dateTime={new Date(earliest * 1000).toISOString()}>{date}</time>
+        <small className={days <= 14 ? "isSoon" : ""}>
+          {seats.some(
+            (seat) =>
+              !seat.expireAt ||
+              formatIsoDate(new Date(seat.expireAt * 1000)) !== date,
+          ) && `${t("nodeQuotas.earliest")} · `}
+          {days <= 0
+            ? t("expired")
+            : t("usersUI.display.daysLeft", { count: days })}
+        </small>
+      </div>
+    );
+  }
+  return (
+    <Expiry seconds={user.next_expire_at || user.expire_at} stacked={stacked} />
+  );
+}
+function UserPolicyCell({
+  user,
+  nodeNames,
+  inboundNames,
+  subNames,
+  expanded,
+  onToggle,
+}: { user: User } & PolicyNames & {
+    expanded?: boolean;
+    onToggle?: () => void;
+  }) {
+  const { t } = useTranslation();
+  const seats = collectVisualSeats(user);
+  if (hasVisualSeats(user, seats)) {
+    const bad = seats.some((x) =>
+      ["exhausted", "suspended", "expired"].includes(x.status),
+    );
+    const warn =
+      seats.some((x) => x.limit > 0 && x.used / x.limit >= 0.8) ||
+      seats.some(
+        (x) =>
+          x.expireAt > 0 && (x.expireAt * 1000 - Date.now()) / 86400000 <= 14,
+      );
+    const preview =
+      seats
+        .slice(0, 2)
+        .map((x) => x.label)
+        .join(" · ") + (seats.length > 2 ? ` +${seats.length - 2}` : "");
+    return (
+      <div className="userSeatPolicy">
+        <button
+          type="button"
+          className={`userSeatToggle${expanded ? " isOpen" : ""}`}
+          onClick={onToggle}
+          aria-expanded={expanded}
+        >
+          <i data-tone={bad ? "danger" : warn ? "warning" : "ok"} />
+          {t(
+            user.node_quotas?.length === seats.length
+              ? "nodeQuotas.independentHostCount"
+              : "nodeQuotas.seatCount",
+            { count: seats.length },
+          )}
+          <ChevronDown size={13} aria-hidden="true" />
+        </button>
+        {!expanded && (
+          <small title={seats.map((x) => x.label).join(" · ")}>{preview}</small>
+        )}
+      </div>
+    );
+  }
+  return (
+    <Policy
+      policy={user.policy}
+      nodeNames={nodeNames}
+      inboundNames={inboundNames}
+      subNames={subNames}
+    />
+  );
+}
 function Policy({
   policy,
   nodeNames,
@@ -606,43 +805,243 @@ export function UserTable({
 function UserRow(props: RowProps) {
   const { t } = useTranslation();
   const { user, onTraffic, onAudit } = props;
+  const [expanded, setExpanded] = useState(false);
+  const seats = collectVisualSeats(user);
+  const multi = hasVisualSeats(user, seats);
+  const open = multi && expanded;
   return (
-    <tr data-selected={props.checked}>
-      <td>
-        <div className="userAccount">
-          <UserCheckbox {...props} />
-          <Identity
+    <>
+      <tr
+        data-selected={props.checked}
+        className={
+          multi ? `userSeatParent${open ? " isExpanded" : ""}` : undefined
+        }
+      >
+        <td>
+          <div className="userAccount">
+            <UserCheckbox {...props} />
+            <Identity
+              user={user}
+              onTraffic={onTraffic}
+              leadingNode={<UserStatusDot user={user} />}
+              statusNode={<UserStatus user={user} compact />}
+            />
+          </div>
+        </td>
+        <td>
+          <UserTraffic
             user={user}
-            onTraffic={onTraffic}
-            leadingNode={<UserStatusDot user={user} />}
-            statusNode={<UserStatus user={user} compact />}
+            onToggle={() => setExpanded((v) => !v)}
+            expanded={open}
           />
-        </div>
-      </td>
-      <td>
-        <UserTraffic user={user} compact />
-      </td>
-      <td data-label={t("usersUI.display.expiry")}>
-        <Expiry seconds={user.next_expire_at || user.expire_at} stacked />
-      </td>
-      <td data-label={t("usersUI.display.policy")}>
-        <Policy
-          policy={user.policy}
-          nodeNames={props.nodeNames}
-          inboundNames={props.inboundNames}
-          subNames={props.subNames}
-        />
-      </td>
-      <td data-label={t("usersUI.display.audit")}>
-        <AuditSummary user={user} onAudit={onAudit} />
-      </td>
-      <td>
-        <UserActions placement="table" {...props} />
-      </td>
-    </tr>
+        </td>
+        <td data-label={t("usersUI.display.expiry")}>
+          <UserExpiryCell user={user} stacked />
+        </td>
+        <td data-label={t("usersUI.display.policy")}>
+          <UserPolicyCell
+            user={user}
+            nodeNames={props.nodeNames}
+            inboundNames={props.inboundNames}
+            subNames={props.subNames}
+            expanded={open}
+            onToggle={() => setExpanded((v) => !v)}
+          />
+        </td>
+        <td data-label={t("usersUI.display.audit")}>
+          <AuditSummary user={user} onAudit={onAudit} />
+        </td>
+        <td>
+          <UserActions placement="table" {...props} />
+        </td>
+      </tr>
+      {open && <SeatRows {...props} />}
+    </>
   );
 }
 
+function SeatRows(props: RowProps) {
+  const { t, i18n } = useTranslation();
+  const { user } = props;
+  const quotas = user.node_quotas ?? [];
+  const memberships = (user.memberships ?? []).filter(
+    (m) => m.status !== "left",
+  );
+  const total = quotas.length + memberships.length;
+  return (
+    <>
+      {quotas.map((q, index) => {
+        const last = index === total - 1;
+        const days = q.expire_at
+          ? Math.ceil((q.expire_at * 1000 - Date.now()) / 86400000)
+          : null;
+        const day =
+          q.effective_reset_day || q.reset_day || q.node_reset_day || 0;
+        const st = displaySeatStatus(
+          q.effective_status || (q.enabled ? "active" : "disabled"),
+          days,
+        );
+        return (
+          <tr
+            key={`sub-${q.node_id}`}
+            className="userSeatSubRow"
+            data-last={last}
+          >
+            <td>
+              <div className="treeSeat">
+                <span
+                  className={`treeGuide${last ? " last" : ""}`}
+                  aria-hidden="true"
+                />
+                <i
+                  className={
+                    props.nodeOnline?.get(q.node_id)
+                      ? "statusDot isOnline"
+                      : "statusDot"
+                  }
+                />
+                <strong>{q.node_name || `#${q.node_id}`}</strong>
+              </div>
+            </td>
+            <td>
+              <div className="seatQuota">
+                <span className="seatQuotaHead">
+                  <span>
+                    <strong>{bytes(q.traffic_used)}</strong> /{" "}
+                    {q.traffic_limit > 0
+                      ? bytes(q.traffic_limit)
+                      : t("unlimited")}
+                  </span>
+                  {q.traffic_limit > 0 && (
+                    <small>
+                      {(q.traffic_used / q.traffic_limit).toLocaleString(
+                        i18n.language,
+                        { style: "percent", maximumFractionDigits: 0 },
+                      )}
+                    </small>
+                  )}
+                </span>
+                {q.traffic_limit > 0 && (
+                  <TrafficBar
+                    size="sm"
+                    value={q.traffic_used}
+                    max={q.traffic_limit}
+                    label={q.node_name || `#${q.node_id}`}
+                  />
+                )}
+              </div>
+            </td>
+            <td>
+              <Expiry seconds={q.expire_at} stacked />
+            </td>
+            <td>
+              {day
+                ? t("usersUI.display.resetDay", { day })
+                : t("usersUI.display.noReset")}
+            </td>
+            <td>
+              <span className="seatStatus" data-state={st}>
+                <i data-state={st} />
+                {t(`usersUI.status.${st}`, st)}
+              </span>
+            </td>
+            <td>
+              <div className="seatActions">
+                <button
+                  type="button"
+                  title={t("nodeQuotas.renewByTerm")}
+                  disabled={!props.onRenewNodeQuotas}
+                  onClick={() => props.onRenewNodeQuotas?.(user, q.node_id)}
+                >
+                  {t("nodeQuotas.renewSeat")}
+                </button>
+                <button
+                  type="button"
+                  title={t("reset-traffic")}
+                  disabled={q.traffic_used <= 0 || !props.onResetNodeQuota}
+                  onClick={() => props.onResetNodeQuota?.(user, q)}
+                >
+                  {t("nodeQuotas.clearSeatTraffic")}
+                </button>
+              </div>
+            </td>
+          </tr>
+        );
+      })}
+      {memberships.map((m, index) => {
+        const last = quotas.length + index === total - 1;
+        const base = m.quota_unlimited ? 0 : m.traffic_limit || 0;
+        const limit = base > 0 ? base + (m.pack_remaining || 0) : 0;
+        const days = m.expire_at
+          ? Math.ceil((m.expire_at * 1000 - Date.now()) / 86400000)
+          : null;
+        const st = displaySeatStatus(m.effective_status || m.status, days);
+        return (
+          <tr key={`group-${m.id}`} className="userSeatSubRow" data-last={last}>
+            <td>
+              <div className="treeSeat">
+                <span
+                  className={`treeGuide${last ? " last" : ""}`}
+                  aria-hidden="true"
+                />
+                <i
+                  className="groupColorDot sm"
+                  style={{ backgroundColor: m.group_color || "var(--primary)" }}
+                />
+                <strong>{m.group_name || `#${m.group_id}`}</strong>
+              </div>
+            </td>
+            <td>
+              <div className="seatQuota">
+                <span className="seatQuotaHead">
+                  <span>
+                    <strong>{bytes(m.traffic_used)}</strong> /{" "}
+                    {limit > 0 ? bytes(limit) : t("unlimited")}
+                  </span>
+                  {limit > 0 && (
+                    <small>
+                      {(m.traffic_used / limit).toLocaleString(i18n.language, {
+                        style: "percent",
+                        maximumFractionDigits: 0,
+                      })}
+                    </small>
+                  )}
+                </span>
+                {limit > 0 && (
+                  <TrafficBar
+                    size="sm"
+                    value={m.traffic_used}
+                    max={limit}
+                    label={m.group_name || `#${m.group_id}`}
+                  />
+                )}
+              </div>
+            </td>
+            <td>
+              <Expiry seconds={m.expire_at} stacked />
+            </td>
+            <td>
+              <ResetCycle day={m.reset_day} />
+            </td>
+            <td>
+              <span className="seatStatus" data-state={st}>
+                <i data-state={st} />
+                {t(`usersUI.status.${st}`, st)}
+              </span>
+            </td>
+            <td>
+              <div className="seatActions">
+                <button type="button" onClick={() => props.onEdit(user)}>
+                  {t("edit")}
+                </button>
+              </div>
+            </td>
+          </tr>
+        );
+      })}
+    </>
+  );
+}
 export function UserCards({
   users,
   selected,
@@ -674,6 +1073,10 @@ export function UserCards({
 function UserCard(props: RowProps) {
   const { t } = useTranslation();
   const { user, onTraffic, onAudit } = props;
+  const [open, setOpen] = useState(false);
+  const toggle = () => setOpen((value) => !value);
+  const seats = collectVisualSeats(user);
+  const expanded = open && hasVisualSeats(user, seats);
   return (
     <Card className="userCard" data-selected={props.checked}>
       <header className="userCardHeader">
@@ -683,12 +1086,12 @@ function UserCard(props: RowProps) {
         <UserActions placement="cardMenu" {...props} />
       </header>
       <div className="userCardBody">
-        <UserTraffic user={user} />
+        <UserTraffic user={user} expanded={expanded} onToggle={toggle} />
         <div className="userCardMeta">
           <div>
             <CalendarDays size={14} aria-hidden="true" />
             <span className="sr-only">{t("expire_at")} </span>
-            <Expiry seconds={user.next_expire_at || user.expire_at} />
+            <UserExpiryCell user={user} />
           </div>
           <div>
             <RotateCcw size={13} aria-hidden="true" />
@@ -697,11 +1100,13 @@ function UserCard(props: RowProps) {
         </div>
         <div className="userCardProperties">
           <div className="userCardPropRow">
-            <Policy
-              policy={user.policy}
+            <UserPolicyCell
+              user={user}
               nodeNames={props.nodeNames}
               inboundNames={props.inboundNames}
               subNames={props.subNames}
+              expanded={expanded}
+              onToggle={toggle}
             />
           </div>
           <div className="userCardPropRow">
@@ -709,6 +1114,16 @@ function UserCard(props: RowProps) {
           </div>
         </div>
       </div>
+      {expanded && (
+        <table
+          className="userCardSeatTable"
+          aria-label={t("nodeQuotas.seatCount", { count: seats.length })}
+        >
+          <tbody>
+            <SeatRows {...props} />
+          </tbody>
+        </table>
+      )}
       <footer className="userCardFooter">
         <UserActions placement="cardFooter" {...props} />
       </footer>

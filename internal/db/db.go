@@ -28,7 +28,7 @@ var schema string
 //go:embed schema_v5.sql
 var schemaV5 string
 
-const SchemaVersion = 23
+const SchemaVersion = 25
 
 type Store struct {
 	DB          *sql.DB
@@ -352,6 +352,22 @@ func (s *Store) migrate() error {
 			}
 		}
 		if _, e = tx.Exec(`INSERT INTO schema_migrations VALUES(23)`); e != nil {
+			return e
+		}
+	}
+	if v < 24 {
+		if e = migrateSchemaV24(tx); e != nil {
+			return e
+		}
+		if _, e = tx.Exec(`INSERT INTO schema_migrations VALUES(24)`); e != nil {
+			return e
+		}
+	}
+	if v < 25 {
+		if e = ensureTableColumn(tx, "entitlement_intervals", "node_quota_id", "INTEGER"); e != nil {
+			return e
+		}
+		if _, e = tx.Exec(`INSERT INTO schema_migrations VALUES(25)`); e != nil {
 			return e
 		}
 	}

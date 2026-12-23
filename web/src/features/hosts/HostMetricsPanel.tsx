@@ -8,6 +8,7 @@ import {
   useResource,
 } from "../../api";
 import { Badge, Skeleton } from "../../components/ui";
+import { hasConnected } from "../dashboard/health";
 
 const RANGES = ["1h", "24h", "7d", "30d"] as const;
 
@@ -58,6 +59,9 @@ export function HostMetricsPanel({ node }: { node: Node }) {
   const memSeries = (m?.samples ?? []).map((s) => s.mem_pct);
   const events = eventsQ.data ?? [];
 
+  const hasSlaSample = Boolean(
+    hasConnected(node) && m?.sla.has_data && m.sla.coverage_pct > 0,
+  );
   const slaTone = (pct?: number) => {
     if (pct == null) return "";
     if (pct >= 99) return "success";
@@ -94,9 +98,9 @@ export function HostMetricsPanel({ node }: { node: Node }) {
             <div className="metricCell">
               <span className="metricLabel">{t("metrics.rawSla")}</span>
               <span
-                className={`metricValue ${m.sla.has_data ? slaTone(m.sla.raw_uptime_pct) : ""}`}
+                className={`metricValue ${hasSlaSample ? slaTone(m.sla.raw_uptime_pct) : ""}`}
               >
-                {m.sla.has_data
+                {hasSlaSample
                   ? `${m.sla.raw_uptime_pct.toFixed(2)}%`
                   : t("metrics.noData")}
               </span>
@@ -107,9 +111,9 @@ export function HostMetricsPanel({ node }: { node: Node }) {
             <div className="metricCell">
               <span className="metricLabel">{t("metrics.adjustedSla")}</span>
               <span
-                className={`metricValue ${m.sla.has_data ? slaTone(m.sla.adjusted_uptime_pct) : ""}`}
+                className={`metricValue ${hasSlaSample ? slaTone(m.sla.adjusted_uptime_pct) : ""}`}
               >
-                {m.sla.has_data
+                {hasSlaSample
                   ? `${m.sla.adjusted_uptime_pct.toFixed(2)}%`
                   : t("metrics.noData")}
               </span>

@@ -1736,6 +1736,42 @@ interface Quota {
   reset_day: number;
   expire_at: number;
 }
+export interface UserNodeQuota {
+  id: number;
+  user_id: number;
+  username?: string;
+  node_id: number;
+  node_name?: string;
+  node_reset_day?: number;
+  enabled: boolean;
+  traffic_limit: number;
+  traffic_used: number;
+  upload_used: number;
+  download_used: number;
+  reset_day: number;
+  effective_reset_day?: number;
+  last_reset_at?: string | null;
+  expire_at: number;
+  effective_status?: PublicSubInfo["status"] | string;
+  remark?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NodeAllocationsSummary {
+  node_id: number;
+  node_name: string;
+  node_traffic_limit: number;
+  node_traffic_used: number;
+  node_reset_day: number;
+  allocated_users: number;
+  active_users: number;
+  committed_bytes: number;
+  remaining_bytes: number;
+  unlimited_users: number;
+  items: UserNodeQuota[];
+}
+
 export interface User extends Quota {
   last_pull_ua?: string;
   last_pull_format?: string;
@@ -1747,6 +1783,7 @@ export interface User extends Quota {
   policy_group_id?: number | null;
   personal_access_disabled?: boolean;
   memberships?: GroupMembership[];
+  node_quotas?: UserNodeQuota[];
   effective_status?: PublicSubInfo["status"];
   next_expire_at?: number;
   attention_group_count?: number;

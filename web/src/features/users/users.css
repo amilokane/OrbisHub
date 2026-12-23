@@ -1044,7 +1044,7 @@ dialog.userModalDialog .omField select {
 .userFormChoices small {
   font-size: 11px;
 }
-.userForm input:not(.switch) {
+.userForm input:not([type="checkbox"]):not(.switch) {
   width: 100%;
 }
 .userForm .segmented {

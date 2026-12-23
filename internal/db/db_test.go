@@ -127,7 +127,7 @@ func TestCertificateRenewalMetadataMigrationFromV22(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := store.DB.Exec("DELETE FROM schema_migrations WHERE version=23"); err != nil {
+	if _, err := store.DB.Exec("DELETE FROM schema_migrations WHERE version>=22"); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Close(); err != nil {
@@ -140,6 +140,10 @@ func TestCertificateRenewalMetadataMigrationFromV22(t *testing.T) {
 	}
 	defer store.Close()
 	checkSchema(t, store)
+	var hasNodeQuotaInterval bool
+	if err := store.DB.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info("entitlement_intervals") WHERE name="node_quota_id")`).Scan(&hasNodeQuotaInterval); err != nil || !hasNodeQuotaInterval {
+		t.Fatalf("node quota interval migration missing: %v", err)
+	}
 	if _, err := store.CreateCertificate(model.Certificate{Name: "migrated", Domain: "migrated.example"}); err != nil {
 		t.Fatal(err)
 	}

@@ -1,10 +1,10 @@
-/* Unified 620px × 582px Inbound Creation/Edit Dialog (matching Host & User Modals) */
+/* Unified 620px × 584px Inbound Creation/Edit Dialog (matching Host & User Modals) */
 dialog.uiDialog:has(.inboundWizard) {
-  width: min(620px, 95vw);
+  width: min(var(--om-modal-width, 620px), 95vw);
   max-height: min(90dvh, 720px);
 }
 dialog.uiDialog:has(.inboundWizard) > .uiDialogHead {
-  height: 50px;
+  height: var(--om-modal-head-h, 50px);
   padding: 0 22px;
   display: flex;
   align-items: center;
@@ -20,6 +20,7 @@ dialog.uiDialog:has(.inboundWizard) > .uiDialogBody {
 .inboundWizard {
   display: flex;
   flex-direction: column;
+  gap: 0;
   min-width: 0;
   min-height: 0;
   flex: 1;
@@ -29,6 +30,7 @@ dialog.uiDialog:has(.inboundWizard) > .uiDialogBody {
   border: 0;
   padding: 0;
   margin: 0;
+  gap: 0;
   min-width: 0;
   min-height: 0;
   display: flex;
@@ -216,7 +218,7 @@ dialog.uiDialog:has(.inboundWizard) > .uiDialogBody {
 /* Unified 58px Footer matching Host & User Modals */
 .inboundWizard .formActions {
   flex: none;
-  height: 58px;
+  height: var(--om-modal-foot-h, 58px);
   display: flex;
   align-items: center;
   justify-content: space-between;

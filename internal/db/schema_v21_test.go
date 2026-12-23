@@ -225,7 +225,7 @@ func TestInboundAndPendingPublishStateCommitTogether(t *testing.T) {
 	}
 }
 
-func TestSchema20To23UpgradeMigration(t *testing.T) {
+func TestSchema20To25UpgradeMigration(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "upgrade20.db")
 

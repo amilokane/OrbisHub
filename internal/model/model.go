@@ -449,6 +449,7 @@ type User struct {
 	PolicyGroupID          *int64            `json:"policy_group_id,omitempty"`
 	PersonalAccessDisabled bool              `json:"personal_access_disabled,omitempty"`
 	Memberships            []GroupMembership `json:"memberships,omitempty"`
+	NodeQuotas             []UserNodeQuota   `json:"node_quotas,omitempty"`
 	EffectiveStatus        string            `json:"effective_status,omitempty"`
 	NextExpireAt           int64             `json:"next_expire_at,omitempty"`
 	AttentionGroupCount    int               `json:"attention_group_count,omitempty"`

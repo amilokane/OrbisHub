@@ -212,6 +212,8 @@ dialog.uiDialog.userTrafficModal {
   align-items: stretch;
   gap: 14px;
   overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
   min-width: 0;
 }
 
@@ -219,8 +221,8 @@ dialog.uiDialog.userTrafficModal {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 7px 1px 9px;
-  margin-bottom: -1px;
+  padding: 7px 1px 8px;
+  margin-bottom: 0;
   border: 0;
   border-bottom: 2px solid transparent;
   background: transparent;

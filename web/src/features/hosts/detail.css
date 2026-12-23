@@ -445,6 +445,8 @@
   gap: 8px;
 }
 .overviewQuotaBar small {
+  flex: none;
+  white-space: nowrap;
   font-size: 11px;
 }
 .overviewBilling time {

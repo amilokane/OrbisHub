@@ -1,10 +1,11 @@
 import { useMutation } from "@tanstack/react-query";
-import { Eye, EyeOff } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { CalendarPlus, Eye, EyeOff } from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import {
   type GroupMembership,
+  type Node,
   type PolicyGroup,
   type User,
   api,
@@ -22,8 +23,18 @@ import {
   Switch,
 } from "../../components/ui";
 import "../hosts/access.css";
+import "./user-modal-v3.css";
 import { useWrite } from "../subscription";
 import { EditMembershipModal } from "./GroupMembersModal";
+import {
+  type NodeQuotaDraft,
+  NodeQuotaEditor,
+  UserNodeRenewModal,
+  UserQuotaPresets,
+  addTermToLocalDate,
+  buildNodeQuotasPayload,
+  initialNodeQuotaDrafts,
+} from "./NodeQuotaEditor";
 import {
   AirportExclusions,
   PolicyFields,
@@ -31,13 +42,7 @@ import {
   useMatchedRoutePreview,
 } from "./PolicyFields";
 import { UserShareModal } from "./UserShareModal";
-import {
-  type RenewalTerm,
-  invalidateUserData,
-  renewalTerms,
-} from "./userOperations";
-
-const quotaPresets = [0, 200, 500, 1024] as const;
+import { invalidateUserData } from "./userOperations";
 
 function localDate(seconds: number) {
   if (!seconds) return "";
@@ -199,9 +204,24 @@ export default function UserForm({
   >("basic");
   const write = useWrite("users", () => {
     void invalidateUserData();
+    void client.invalidateQueries({
+      predicate: (q) =>
+        typeof q.queryKey[0] === "string" &&
+        q.queryKey[0].endsWith("/allocations"),
+    });
     onClose();
   });
   const groups = useResource<PolicyGroup[]>("policy-groups");
+  const nodesRes = useResource<Node[]>("nodes");
+  const proxyNodes = useMemo(
+    () => (nodesRes.data ?? []).filter((n) => !n.monitor_only),
+    [nodesRes.data],
+  );
+  const [liveUser, setLiveUser] = useState<User | undefined>(u);
+  useEffect(() => {
+    setLiveUser(u);
+  }, [u]);
+  const currentUser = liveUser ?? u;
   const [username, setUsername] = useState(u?.username ?? "");
   const [enabled, setEnabled] = useState(u?.enabled ?? true);
   const [remark, setRemark] = useState(u?.remark ?? "");
@@ -214,11 +234,36 @@ export default function UserForm({
   const [policyGroupId, setPolicyGroupId] = useState<string>(() =>
     u?.policy_group_id ? String(u.policy_group_id) : "",
   );
-  const memberships = u?.memberships?.filter((m) => m.status !== "left") ?? [];
+  const memberships =
+    currentUser?.memberships?.filter((m) => m.status !== "left") ?? [];
+  const existingNodeQuotas = currentUser?.node_quotas ?? [];
+  const [billingMode, setBillingMode] = useState<"per_node" | "pooled">(() => {
+    if (!u) return "pooled";
+    if ((u.node_quotas?.length ?? 0) > 0) return "per_node";
+    return "pooled";
+  });
+  const [defaultNodeGb, setDefaultNodeGb] = useState("200");
+  const [sharedNodeExpiry, setSharedNodeExpiry] = useState(() =>
+    addTermToLocalDate("", "plus30"),
+  );
+  const [nodeDrafts, setNodeDrafts] = useState<Record<number, NodeQuotaDraft>>(
+    () => initialNodeQuotaDrafts(u?.node_quotas),
+  );
+  const [renewingNodes, setRenewingNodes] = useState(false);
+
   const legacy =
     memberships.length === 1 && memberships[0].quota_source === "legacy_user";
-  const personal = !u?.personal_access_disabled;
-  const canEditQuota = personal || legacy;
+  const personal = !currentUser?.personal_access_disabled;
+  const hasGroupOnly =
+    memberships.length > 0 && !personal && existingNodeQuotas.length === 0;
+  const effectiveBillingMode: "per_node" | "pooled" = hasGroupOnly
+    ? "pooled"
+    : billingMode === "per_node" &&
+        (proxyNodes.length > 0 || existingNodeQuotas.length > 0)
+      ? "per_node"
+      : "pooled";
+  const isPerNodeMode = effectiveBillingMode === "per_node";
+  const canEditQuota = !isPerNodeMode && (personal || legacy);
   const [editing, setEditing] = useState<number>();
   const member = memberships.find((m) => m.id === editing);
   const [sharing, setSharing] = useState(false);
@@ -231,11 +276,98 @@ export default function UserForm({
   const preview = useMutation({
     mutationFn: (payload: object) =>
       api<{ before: string[]; after: string[] }>(
-        `users/${u?.id}/preview`,
+        `users/${currentUser?.id}/preview`,
         "POST",
         payload,
       ),
   });
+
+  function handleDefaultNodeGbChange(nextGb: string) {
+    setDefaultNodeGb(nextGb);
+    setNodeDrafts((prev) => {
+      const updated: Record<number, NodeQuotaDraft> = {};
+      for (const [id, d] of Object.entries(prev)) {
+        updated[Number(id)] = d.inheritsDefaultLimit
+          ? { ...d, limitGb: nextGb }
+          : d;
+      }
+      return updated;
+    });
+  }
+
+  function handleSharedNodeExpiryChange(nextDate: string) {
+    setSharedNodeExpiry(nextDate);
+    setNodeDrafts((prev) => {
+      const updated: Record<number, NodeQuotaDraft> = {};
+      for (const [id, d] of Object.entries(prev)) {
+        updated[Number(id)] = d.inheritsDefaultExpiry
+          ? { ...d, expiry: nextDate }
+          : d;
+      }
+      return updated;
+    });
+  }
+
+  function applySharedExpiryToAllNodes() {
+    setNodeDrafts((prev) => {
+      const updated: Record<number, NodeQuotaDraft> = {};
+      for (const [id, d] of Object.entries(prev)) {
+        updated[Number(id)] = {
+          ...d,
+          expiry: sharedNodeExpiry,
+          inheritsDefaultExpiry: true,
+        };
+      }
+      return updated;
+    });
+  }
+
+  function toggleNodeQuota(n: Pick<Node, "id">) {
+    preview.reset();
+    setNodeDrafts((prev) => {
+      const next = { ...prev };
+      if (next[n.id]) {
+        delete next[n.id];
+      } else {
+        const existing = existingNodeQuotas.find((q) => q.node_id === n.id);
+        next[n.id] = existing
+          ? {
+              enabled: existing.enabled,
+              limitGb:
+                existing.traffic_limit > 0
+                  ? String(
+                      Math.round((existing.traffic_limit / 1024 ** 3) * 100) /
+                        100,
+                    )
+                  : "0",
+              expiry: localDate(existing.expire_at),
+              resetDay: existing.reset_day ? String(existing.reset_day) : "",
+              resetTraffic: false,
+              usedBytes: existing.traffic_used,
+            }
+          : {
+              enabled: true,
+              limitGb: defaultNodeGb,
+              expiry: sharedNodeExpiry,
+              inheritsDefaultLimit: true,
+              inheritsDefaultExpiry: true,
+              resetDay: "",
+              resetTraffic: false,
+              usedBytes: 0,
+            };
+      }
+      return next;
+    });
+  }
+
+  function updateNodeDraft(nodeId: number, patch: Partial<NodeQuotaDraft>) {
+    preview.reset();
+    setNodeDrafts((prev) =>
+      prev[nodeId]
+        ? { ...prev, [nodeId]: { ...prev[nodeId], ...patch } }
+        : prev,
+    );
+  }
 
   useEffect(() => {
     if (!u) {
@@ -248,28 +380,56 @@ export default function UserForm({
     personal ? u?.id : undefined,
   );
 
-  function applyExpiry(preset: RenewalTerm) {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const draft = expiry ? new Date(`${expiry}T00:00:00`) : today;
-    const date = new Date(Math.max(today.getTime(), draft.getTime()));
-    if (preset === "plusYear") {
-      const month = date.getMonth();
-      date.setFullYear(date.getFullYear() + 1);
-      if (date.getMonth() !== month) date.setDate(0);
-    } else {
-      date.setDate(date.getDate() + (preset === "plus30" ? 30 : 90));
-    }
-    preview.reset();
-    setExpiry(localDate(date.getTime() / 1000));
-  }
-
   function draftBody() {
     const trimmedName = username.trim();
     if (!trimmedName) {
       setActiveTab("basic");
       toast.error(t("validation.username"));
       return;
+    }
+    if (isPerNodeMode) {
+      const maxLimitGb = Number.MAX_SAFE_INTEGER / 1024 ** 3;
+      const invalidNodeQuota = Object.values(nodeDrafts).some((draft) => {
+        const limit = Number(draft.limitGb.trim());
+        const day = Number(draft.resetDay.trim());
+        return (
+          draft.limitGb.trim() === "" ||
+          !Number.isFinite(limit) ||
+          limit < 0 ||
+          limit > maxLimitGb ||
+          (draft.resetDay.trim() !== "" &&
+            (!Number.isInteger(day) || day < 0 || day > 31))
+        );
+      });
+      if (invalidNodeQuota) {
+        setActiveTab("basic");
+        toast.error(t("invalid"));
+        return;
+      }
+      const nodeQuotas = buildNodeQuotasPayload(nodeDrafts);
+      if (nodeQuotas.length === 0) {
+        setActiveTab("basic");
+        toast.error(t("nodeQuotas.selectAtLeastOneHost"));
+        return;
+      }
+      return {
+        expected_updated_at: initialUpdate,
+        username:
+          trimmedName !== currentUser?.username ? trimmedName : undefined,
+        enabled: enabled !== currentUser?.enabled ? enabled : undefined,
+        remark:
+          !currentUser || remark !== (currentUser.remark ?? "")
+            ? remark
+            : undefined,
+        personal_access_disabled: true,
+        node_quotas: nodeQuotas,
+        account_controls: {
+          deny_external_subs: policy.deny_external_subs,
+          max_online_ips: policy.max_online_ips,
+          ip_burst_action: policy.ip_burst_action,
+          ip_burst_minutes: policy.ip_burst_minutes,
+        },
+      };
     }
     const limitNum = Number(limitGb);
     const dayNum = Number(resetDay);
@@ -294,19 +454,27 @@ export default function UserForm({
           )
         : 0;
     }
+    const switchingFromPerNode =
+      Boolean(currentUser) && existingNodeQuotas.length > 0;
     const policyChanged =
       !u ||
+      switchingFromPerNode ||
       JSON.stringify(policy) !== JSON.stringify(policyDraft(initialPolicy));
     return {
       expected_updated_at: initialUpdate,
       username: trimmedName !== u?.username ? trimmedName : undefined,
       enabled: enabled !== u?.enabled ? enabled : undefined,
       traffic_limit:
+        switchingFromPerNode ||
         Math.round(limitNum * 1024 ** 3) !== u?.traffic_limit
           ? Math.round(limitNum * 1024 ** 3)
           : undefined,
-      reset_day: dayNum !== u?.reset_day ? dayNum : undefined,
+      reset_day:
+        switchingFromPerNode || dayNum !== u?.reset_day ? dayNum : undefined,
       expire_at: expireAt,
+      ...(switchingFromPerNode
+        ? { personal_access_disabled: false, node_quotas: [] }
+        : {}),
       ...(!u || Number(policyGroupId) !== (u.policy_group_id ?? 0)
         ? {
             policy_group_id: Number(policyGroupId),
@@ -314,9 +482,12 @@ export default function UserForm({
           }
         : {}),
       remark: !u || remark !== (u.remark ?? "") ? remark : undefined,
-      policy: canEditQuota && policyChanged ? policy : undefined,
+      policy:
+        (canEditQuota || switchingFromPerNode) && policyChanged
+          ? policy
+          : undefined,
       account_controls:
-        !canEditQuota && policyChanged
+        !canEditQuota && !switchingFromPerNode && policyChanged
           ? {
               deny_external_subs: policy.deny_external_subs,
               max_online_ips: policy.max_online_ips,
@@ -357,6 +528,26 @@ export default function UserForm({
             : `${limitNumDisplay} GB`
       } · ${expiry || t("never")}`;
 
+  const selectedNodeDrafts = Object.values(nodeDrafts);
+  const perNodeTotalGb = selectedNodeDrafts.reduce(
+    (sum, draft) => sum + (Number(draft.limitGb.trim()) || 0),
+    0,
+  );
+  const perNodeHasUnlimited = selectedNodeDrafts.some(
+    (draft) => (Number(draft.limitGb.trim()) || 0) <= 0,
+  );
+  const perNodeFooterSummary =
+    selectedNodeDrafts.length === 0
+      ? t("nodeQuotas.footerSummaryPickHost")
+      : t("nodeQuotas.footerSummaryPerNode", {
+          count: selectedNodeDrafts.length,
+          total: perNodeHasUnlimited
+            ? t("nodeQuotas.footerSummaryUnlimited")
+            : perNodeTotalGb >= 1024 && perNodeTotalGb % 1024 === 0
+              ? `${perNodeTotalGb / 1024} TB`
+              : `${Math.round(perNodeTotalGb * 100) / 100} GB`,
+        });
+
   return (
     <Dialog
       variant="modal"
@@ -366,6 +557,9 @@ export default function UserForm({
       onClose={onClose}
       footer={
         <>
+          <span className="userModalFooterSummary">
+            {isPerNodeMode ? perNodeFooterSummary : quotaHeaderSummary}
+          </span>
           {u && (
             <Button
               disabled={preview.isPending}
@@ -405,7 +599,13 @@ export default function UserForm({
           onClick={() => setActiveTab("policy")}
         >
           {t("usersUI.form.tabs.policyGuard")}
-          <span className="omTabPill">{routeTabPill}</span>
+          <span className="omTabPill">
+            {isPerNodeMode
+              ? t("nodeQuotas.selectedHostsPill", {
+                  count: Object.keys(nodeDrafts).length,
+                })
+              : routeTabPill}
+          </span>
         </button>
         <button
           type="button"
@@ -417,7 +617,6 @@ export default function UserForm({
           <span className="omTabPill">{ipTabPill}</span>
         </button>
       </div>
-
       <form
         id={formId}
         onChange={() => preview.reset()}
@@ -434,28 +633,48 @@ export default function UserForm({
           });
         }}
       >
-        <div className="omModalBody">
-          {u && (
+        <div
+          className="omModalBody"
+          data-hosts={
+            activeTab === "basic" && isPerNodeMode && !diff && !preview.error
+              ? "true"
+              : undefined
+          }
+        >
+          {currentUser && (
             <div className="accountSummary">
               <Badge>
                 {t(
-                  `usersUI.status.${u.effective_status ?? (u.enabled ? "active" : "disabled")}`,
-                  u.effective_status ?? "",
+                  `usersUI.status.${currentUser.effective_status ?? (currentUser.enabled ? "active" : "disabled")}`,
+                  currentUser.effective_status ?? "",
                 )}
               </Badge>
               <span>
                 {[
                   personal ? t("policyGroups.personalSource") : "",
+                  ...existingNodeQuotas.map(
+                    (q) => q.node_name || `#${q.node_id}`,
+                  ),
                   ...memberships.map((m) => m.group_name),
                 ]
                   .filter(Boolean)
                   .join(" + ")}
               </span>
-              {u.next_expire_at ? (
+              {currentUser.next_expire_at ? (
                 <small>
-                  {t("expire_at")} {localDate(u.next_expire_at)}
+                  {t("expire_at")} {localDate(currentUser.next_expire_at)}
                 </small>
               ) : null}
+              {existingNodeQuotas.length > 0 && (
+                <Button
+                  type="button"
+                  className="sm subtle"
+                  onClick={() => setRenewingNodes(true)}
+                >
+                  <CalendarPlus size={13} aria-hidden="true" />
+                  {t("nodeQuotas.renewBtn")}
+                </Button>
+              )}
               <Select
                 aria-label={t("usersUI.form.previewFormat")}
                 className="omInlineSelect"
@@ -516,38 +735,19 @@ export default function UserForm({
             <section className="omSection userModalTightSection">
               <div className="omSectionHead">
                 <h3>{t("usersUI.form.basic")}</h3>
-                {(!memberships.length || legacy) &&
-                  (groups.data?.length ?? 0) > 0 && (
-                    <div className="row" style={{ gap: 6 }}>
-                      <span className="omFieldMeta">
-                        {t("policyGroups.assignShort")}
-                      </span>
-                      <Select
-                        aria-label={t("policyGroups.assignLabel")}
-                        className="omInlineSelect"
-                        value={policyGroupId}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          setPolicyGroupId(val);
-                          const pg = groups.data?.find(
-                            (g) => String(g.id) === val,
-                          );
-                          if (pg && !u) {
-                            setLimitGb(String(pg.traffic_limit / 1024 ** 3));
-                            setResetDay(String(pg.reset_day));
-                            set(policyDraft(pg.policy));
-                          }
-                        }}
-                      >
-                        <option value="">{t("policyGroups.none")}</option>
-                        {groups.data?.map((pg) => (
-                          <option key={pg.id} value={String(pg.id)}>
-                            {pg.name}
-                          </option>
-                        ))}
-                      </Select>
-                    </div>
-                  )}
+                <div className="userStatusSwitch">
+                  <span>
+                    {enabled
+                      ? t("usersUI.form.enabledNow")
+                      : t("usersUI.form.disabledNow")}
+                  </span>
+                  <Switch
+                    id={`${formId}-enabled`}
+                    name="enabled"
+                    checked={enabled}
+                    onChange={(e) => setEnabled(e.target.checked)}
+                  />
+                </div>
               </div>
 
               <div className="omGrid2">
@@ -586,208 +786,213 @@ export default function UserForm({
               </div>
             </section>
 
+            {!hasGroupOnly && (
+              <section
+                className={`omSection userModalTightSection${isPerNodeMode ? " isFlex" : ""}`}
+              >
+                <div className="omSectionHead">
+                  <h3>{t("usersUI.form.quota")}</h3>
+                  {(proxyNodes.length > 0 || existingNodeQuotas.length > 0) && (
+                    <fieldset
+                      className="userBillingSegment"
+                      aria-label={t("nodeQuotas.billingModeTitle")}
+                    >
+                      <button
+                        type="button"
+                        aria-pressed={!isPerNodeMode}
+                        onClick={() => setBillingMode("pooled")}
+                      >
+                        {t("nodeQuotas.modePooledShort")}
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={isPerNodeMode}
+                        onClick={() => setBillingMode("per_node")}
+                      >
+                        {t("nodeQuotas.modePerHostShort")}
+                      </button>
+                    </fieldset>
+                  )}
+                </div>
+                {isPerNodeMode ? (
+                  <NodeQuotaEditor
+                    nodes={proxyNodes}
+                    drafts={nodeDrafts}
+                    onToggleNode={toggleNodeQuota}
+                    onSelectAll={() => {
+                      setNodeDrafts((prev) => {
+                        const next = { ...prev };
+                        for (const node of proxyNodes) {
+                          if (next[node.id]) continue;
+                          const q = existingNodeQuotas.find(
+                            (item) => item.node_id === node.id,
+                          );
+                          next[node.id] = q
+                            ? initialNodeQuotaDrafts([q])[q.node_id]
+                            : {
+                                enabled: true,
+                                limitGb: defaultNodeGb,
+                                expiry: sharedNodeExpiry,
+                                inheritsDefaultLimit: true,
+                                inheritsDefaultExpiry: true,
+                                resetDay: "",
+                                resetTraffic: false,
+                                usedBytes: 0,
+                              };
+                        }
+                        return next;
+                      });
+                    }}
+                    onClear={() => setNodeDrafts({})}
+                    onUpdateDraft={updateNodeDraft}
+                    defaultLimitGb={defaultNodeGb}
+                    onDefaultLimitChange={handleDefaultNodeGbChange}
+                    sharedExpiry={sharedNodeExpiry}
+                    onSharedExpiryChange={handleSharedNodeExpiryChange}
+                    onApplySharedToAll={applySharedExpiryToAllNodes}
+                  />
+                ) : (
+                  <>
+                    <UserQuotaPresets
+                      limitGb={limitGb}
+                      onLimitChange={(value) => {
+                        preview.reset();
+                        setLimitGb(value);
+                      }}
+                      expiry={expiry}
+                      onExpiryChange={(value) => {
+                        preview.reset();
+                        setExpiry(value);
+                      }}
+                    />
+                    <div className="omGrid2">
+                      <div className="omField">
+                        <div className="omFieldLabel">
+                          <label htmlFor={`${formId}-reset`}>
+                            {t("usersUI.form.resetDay")}
+                          </label>
+                          <span className="omFieldMeta">
+                            {t("usersUI.form.resetHint")}
+                          </span>
+                        </div>
+                        <Input
+                          id={`${formId}-reset`}
+                          name="day"
+                          type="number"
+                          required
+                          min="0"
+                          max="31"
+                          value={resetDay}
+                          onChange={(e) => setResetDay(e.target.value)}
+                        />
+                      </div>
+                      {(!memberships.length || legacy) &&
+                        (groups.data?.length ?? 0) > 0 && (
+                          <div className="omField">
+                            <div className="omFieldLabel">
+                              <label htmlFor={`${formId}-group`}>
+                                {t("policyGroups.assignShort")}
+                              </label>
+                              <span className="omFieldMeta">
+                                {t("hostForm.optional")}
+                              </span>
+                            </div>
+                            <Select
+                              id={`${formId}-group`}
+                              aria-label={t("policyGroups.assignLabel")}
+                              value={policyGroupId}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setPolicyGroupId(val);
+                                const pg = groups.data?.find(
+                                  (g) => String(g.id) === val,
+                                );
+                                if (pg && !u) {
+                                  setLimitGb(
+                                    String(pg.traffic_limit / 1024 ** 3),
+                                  );
+                                  setResetDay(String(pg.reset_day));
+                                  set(policyDraft(pg.policy));
+                                }
+                              }}
+                            >
+                              <option value="">{t("policyGroups.none")}</option>
+                              {groups.data?.map((pg) => (
+                                <option key={pg.id} value={String(pg.id)}>
+                                  {pg.name}
+                                </option>
+                              ))}
+                            </Select>
+                          </div>
+                        )}
+                    </div>
+                  </>
+                )}
+              </section>
+            )}
+
             {memberships.length > 0 && (
               <MembershipRows memberships={memberships} edit={setEditing} />
             )}
 
-            {canEditQuota && (
-              <>
-                <section className="omSection userModalTightSection">
-                  <div className="omSectionHead">
-                    <h3>{t("usersUI.form.quota")}</h3>
-                    <span className="omSectionDesc">{quotaHeaderSummary}</span>
-                  </div>
+            {(canEditQuota ||
+              (!isPerNodeMode && existingNodeQuotas.length > 0)) && (
+              <section className="omSection userModalTightSection">
+                <div className="omSectionHead">
+                  <h3>{t("usersUI.form.routeAccessTitle")}</h3>
+                  <button
+                    type="button"
+                    className="omFieldMetaBtn"
+                    onClick={() => setActiveTab("policy")}
+                  >
+                    {t("usersUI.form.configureRoutesLink")} →
+                  </button>
+                </div>
 
-                  {/* Row 1: 月流量上限 (50%) | 到期日期 (50%) — symmetric 4-chip rows! */}
-                  <div className="omGrid2">
-                    <div className="omField">
-                      <div className="omFieldLabel">
-                        <label htmlFor={`${formId}-limit`}>
-                          {t("usersUI.form.limitShort")}
-                        </label>
-                        <span className="omFieldMeta">
-                          0 = {t("unlimited")}
-                        </span>
-                      </div>
-                      <div className="omInputGroup">
-                        <input
-                          id={`${formId}-limit`}
-                          name="limit"
-                          type="number"
-                          required
-                          min="0"
-                          step="any"
-                          value={limitGb}
-                          onChange={(e) => setLimitGb(e.target.value)}
-                        />
-                        <span className="omInputAddonTag">GB</span>
-                      </div>
-                      <div className="userChipRow4">
-                        {quotaPresets.map((gb) => (
-                          <button
-                            key={gb}
-                            type="button"
-                            className="omChip"
-                            aria-pressed={
-                              limitGb.trim() !== "" && Number(limitGb) === gb
-                            }
-                            onClick={() => {
-                              preview.reset();
-                              setLimitGb(String(gb));
-                            }}
-                          >
-                            {gb === 0
-                              ? t("unlimited")
-                              : gb === 1024
-                                ? "1 TB"
-                                : `${gb} GB`}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
+                <div className="omGrid2">
+                  <button
+                    type="button"
+                    className="omInitTile"
+                    aria-pressed={policy.mode === "all"}
+                    onClick={() => {
+                      preview.reset();
+                      set({ ...policy, mode: "all" });
+                    }}
+                  >
+                    <strong>{t("usersUI.form.allNodes")}</strong>
+                    <small>{t("usersUI.form.allRoutesTileSub")}</small>
+                  </button>
 
-                    <div className="omField">
-                      <div className="omFieldLabel">
-                        <label htmlFor={`${formId}-expiry`}>
-                          {t("expire_at")}
-                        </label>
-                        <span className="omFieldMeta">
-                          {t("usersUI.form.expiryOptionalHint")}
-                        </span>
-                      </div>
-                      <Input
-                        id={`${formId}-expiry`}
-                        name="expiry"
-                        type="date"
-                        value={expiry}
-                        onChange={(e) => setExpiry(e.target.value)}
-                      />
-                      <div className="userChipRow4">
-                        {renewalTerms.map((preset) => (
-                          <button
-                            key={preset}
-                            type="button"
-                            className="omChip"
-                            onClick={() => applyExpiry(preset)}
-                          >
-                            {t(`usersUI.form.${preset}`)}
-                          </button>
-                        ))}
-                        <button
-                          type="button"
-                          className="omChip"
-                          aria-pressed={!expiry}
-                          onClick={() => {
-                            preview.reset();
-                            setExpiry("");
-                          }}
-                        >
-                          {t("never")}
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Row 2: 每月重置日 (50%) | 账户状态 (50%) */}
-                  <div className="omGrid2">
-                    <div className="omField">
-                      <div className="omFieldLabel">
-                        <label htmlFor={`${formId}-reset`}>
-                          {t("usersUI.form.resetDay")}
-                        </label>
-                        <span className="omFieldMeta">
-                          {t("usersUI.form.resetHint")}
-                        </span>
-                      </div>
-                      <Input
-                        id={`${formId}-reset`}
-                        name="day"
-                        type="number"
-                        required
-                        min="0"
-                        max="31"
-                        value={resetDay}
-                        onChange={(e) => setResetDay(e.target.value)}
-                      />
-                    </div>
-
-                    <div className="omField">
-                      <div className="omFieldLabel">
-                        <label htmlFor={`${formId}-enabled`}>
-                          {t("usersUI.form.accountStatus")}
-                        </label>
-                        <span className="omFieldMeta">
-                          {t("usersUI.form.accountStatusHint")}
-                        </span>
-                      </div>
-                      <div className="userSwitchBox">
-                        <span>
-                          {enabled
-                            ? t("usersUI.form.enabledNow")
-                            : t("usersUI.form.disabledNow")}
-                        </span>
-                        <Switch
-                          id={`${formId}-enabled`}
-                          name="enabled"
-                          checked={enabled}
-                          onChange={(e) => setEnabled(e.target.checked)}
-                        />
-                      </div>
-                    </div>
-                  </div>
-                </section>
-
-                {/* Section 3: 线路权限快选 */}
-                <section className="omSection userModalTightSection">
-                  <div className="omSectionHead">
-                    <h3>{t("usersUI.form.routeAccessTitle")}</h3>
-                    <button
-                      type="button"
-                      className="omFieldMetaBtn"
-                      onClick={() => setActiveTab("policy")}
-                    >
-                      {t("usersUI.form.configureRoutesLink")} →
-                    </button>
-                  </div>
-
-                  <div className="omGrid2">
-                    <button
-                      type="button"
-                      className="omInitTile"
-                      aria-pressed={policy.mode === "all"}
-                      onClick={() => {
-                        preview.reset();
-                        set({ ...policy, mode: "all" });
-                      }}
-                    >
-                      <strong>{t("usersUI.form.allNodes")}</strong>
-                      <small>{t("usersUI.form.allRoutesTileSub")}</small>
-                    </button>
-
-                    <button
-                      type="button"
-                      className="omInitTile"
-                      aria-pressed={policy.mode === "filtered"}
-                      onClick={() => {
-                        preview.reset();
-                        set({ ...policy, mode: "filtered" });
-                      }}
-                    >
-                      <strong>{t("usersUI.form.filtered")}</strong>
-                      <small>{t("usersUI.form.filteredTileSub")}</small>
-                    </button>
-                  </div>
-                </section>
-              </>
+                  <button
+                    type="button"
+                    className="omInitTile"
+                    aria-pressed={policy.mode === "filtered"}
+                    onClick={() => {
+                      preview.reset();
+                      set({ ...policy, mode: "filtered" });
+                    }}
+                  >
+                    <strong>{t("usersUI.form.filtered")}</strong>
+                    <small>{t("usersUI.form.filteredTileSub")}</small>
+                  </button>
+                </div>
+              </section>
             )}
           </div>
 
           {/* TAB 2: 可用线路 */}
           <div className="omTabPane" hidden={activeTab !== "policy"}>
+            {isPerNodeMode && (
+              <section className="omSection userModalTightSection">
+                <p className="muted" style={{ margin: 0 }}>
+                  {t("nodeQuotas.routesManagedHint")}
+                </p>
+              </section>
+            )}
             {memberships.length > 0 && (
               <MembershipRows memberships={memberships} edit={setEditing} />
             )}
-            {!canEditQuota && (
+            {(!canEditQuota || isPerNodeMode) && (
               <section className="omSection userModalTightSection">
                 <AirportExclusions
                   compact
@@ -799,12 +1004,13 @@ export default function UserForm({
                 />
               </section>
             )}
-            {canEditQuota && (
+            {(canEditQuota ||
+              (!isPerNodeMode && existingNodeQuotas.length > 0)) && (
               <PolicyFields
                 layout="tabbed"
                 account
                 section="routes"
-                ownerId={personal ? u?.id : undefined}
+                ownerId={personal ? currentUser?.id : undefined}
                 policy={policy}
                 set={(p) => {
                   preview.reset();
@@ -819,17 +1025,17 @@ export default function UserForm({
             <PolicyFields
               layout="tabbed"
               section="subscription"
-              groupOnly={!canEditQuota}
+              groupOnly={isPerNodeMode || !canEditQuota}
               policy={policy}
               set={(p) => {
                 preview.reset();
                 set(p);
               }}
             />
-            {u && (
+            {currentUser && (
               <Credentials
-                key={u.id}
-                user={u}
+                key={currentUser.id}
+                user={currentUser}
                 onUpdated={setInitialUpdate}
                 onShare={() => setSharing(true)}
               />
@@ -837,16 +1043,28 @@ export default function UserForm({
           </div>
         </div>
       </form>
-      {member && u && (
+      {member && currentUser && (
         <EditMembershipModal
           key={member.id}
-          membership={{ ...member, username: u.username }}
+          membership={{ ...member, username: currentUser.username }}
           onClose={() => setEditing(undefined)}
           onSaved={() => preview.reset()}
         />
       )}
-      {sharing && u && (
-        <UserShareModal user={u} onClose={() => setSharing(false)} />
+      {renewingNodes && currentUser && (
+        <UserNodeRenewModal
+          user={currentUser}
+          onClose={() => setRenewingNodes(false)}
+          onRenewed={(fresh) => {
+            setLiveUser(fresh);
+            setInitialUpdate(fresh.updated_at);
+            setNodeDrafts(initialNodeQuotaDrafts(fresh.node_quotas));
+            preview.reset();
+          }}
+        />
+      )}
+      {sharing && currentUser && (
+        <UserShareModal user={currentUser} onClose={() => setSharing(false)} />
       )}
     </Dialog>
   );

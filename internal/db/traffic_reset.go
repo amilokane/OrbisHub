@@ -165,7 +165,15 @@ func (s *Store) ResetMonthlyTraffic(now time.Time) (bool, error) {
 		FROM nodes WHERE json_extract(config,'$.reset_day') BETWEEN 1 AND 31
 		UNION ALL
 		SELECT 2,id,reset_day,substr(created_at,1,10),coalesce(substr(last_reset_at,1,10),''),'' FROM group_memberships
-		WHERE status<>'left' AND quota_source='membership' AND reset_day BETWEEN 1 AND 31`)
+		WHERE status<>'left' AND quota_source='membership' AND reset_day BETWEEN 1 AND 31
+		UNION ALL
+		SELECT 3,unq.id,
+			CASE WHEN unq.reset_day BETWEEN 1 AND 31 THEN unq.reset_day
+			     WHEN CAST(coalesce(json_extract(n.config,'$.reset_day'),0) AS INTEGER) BETWEEN 1 AND 31 THEN CAST(json_extract(n.config,'$.reset_day') AS INTEGER)
+			     ELSE 1 END,
+			substr(unq.created_at,1,10),coalesce(substr(unq.last_reset_at,1,10),''),''
+		FROM user_node_quotas unq
+		JOIN nodes n ON n.id = unq.node_id`)
 	if err != nil {
 		return false, err
 	}
@@ -198,6 +206,12 @@ func (s *Store) ResetMonthlyTraffic(now time.Time) (bool, error) {
 	for _, r := range due {
 		if r.kind == 2 {
 			if _, err = resetMonthlyMembership(tx, r.id, r.cutoff); err != nil {
+				return false, err
+			}
+			continue
+		}
+		if r.kind == 3 {
+			if _, err = resetMonthlyNodeQuota(tx, r.id, r.cutoff); err != nil {
 				return false, err
 			}
 			continue

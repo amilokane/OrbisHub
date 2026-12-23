@@ -424,6 +424,7 @@ func NewServer(cfg config.HubConfig, store *db.Store, webFS fs.FS) *Server {
 	s.certRoutes(a)
 	s.userRoutes(a)
 	s.policyGroupRoutes(a)
+	s.nodeQuotaRoutes(a)
 	a.Get("/api/users/{id}/pull-logs", s.userPullLogs)
 	s.templateRoutes(a)
 	r.Get("/api/public/sub/{token}", s.publicSubscription)

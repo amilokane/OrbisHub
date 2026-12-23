@@ -59,6 +59,7 @@ type BackupData struct {
 	NodeDDNSSecrets       []backupNodeDDNSSecret       `json:"node_ddns_secrets"`
 	PolicyGroups          []BackupRow                  `json:"policy_groups"`
 	GroupMemberships      []BackupRow                  `json:"group_memberships"`
+	UserNodeQuotas        []BackupRow                  `json:"user_node_quotas"`
 	EntitlementIntervals  []BackupRow                  `json:"entitlement_intervals"`
 	Settings              map[string]string            `json:"settings"`
 	Certificates          []BackupRow                  `json:"certificates"`
@@ -78,7 +79,7 @@ type backupNodeDDNSSecret struct {
 	DNSConfigJSON string `json:"dns_config_json"`
 }
 
-const entitlementIntervalCols = `id,user_id,membership_id,group_id,node_id,inbound_id,priority,effective_from,effective_to,reason,created_at`
+const entitlementIntervalCols = `id,user_id,membership_id,group_id,node_quota_id,node_id,inbound_id,priority,effective_from,effective_to,reason,created_at`
 
 // Watermarks belong to the quota snapshot: an unacknowledged batch can be
 // replayed after restoring a backup on another Hub.
@@ -108,6 +109,7 @@ func (d *BackupData) tables() []backupTable {
 		{"external_nodes", externalNodeCols, &d.ExternalNodes, true},
 		{"relays", relayCols, &d.Relays, true},
 		{"group_memberships", membershipCols, &d.GroupMemberships, true},
+		{"user_node_quotas", "id,user_id,node_id,enabled,traffic_limit,traffic_used,upload_used,download_used,reset_day,last_reset_at,expire_at,remark,created_at,updated_at", &d.UserNodeQuotas, true},
 		{"entitlement_intervals", entitlementIntervalCols, &d.EntitlementIntervals, true},
 		{"traffic_ledger", "id,node_id,stream,sequence,entry_index,bucket_kind,user_id,membership_id,group_id,inbound_id,collected_at_ns,multiplier,raw_upload,raw_download,billed_upload,billed_download,switch_reason,reconcile_status,created_at", &d.TrafficLedger, true},
 		{"traffic_cycle_totals", "kind,account_id,day,upload,download", &d.CycleTotals, false},
@@ -288,7 +290,7 @@ func legacyOptionalTable(name string, schema int) bool {
 func validBackupValue(table, col string, value any) bool {
 	if value == nil {
 		switch col {
-		case "cert_id", "exit_inbound_id", "exit_external_id", "subscription_id", "last_seen_at", "last_reset_at", "policy_group_id", "membership_id", "group_id":
+		case "cert_id", "exit_inbound_id", "exit_external_id", "subscription_id", "last_seen_at", "last_reset_at", "policy_group_id", "membership_id", "group_id", "node_quota_id":
 			return true
 		default:
 			return false
@@ -467,6 +469,9 @@ func (b *Backup) Validate() error {
 		return invalidField("data", "collections")
 	}
 	for name, n := range b.Data.Counts() {
+		if b.SchemaVersion < 24 && name == "user_node_quotas" && b.Data.UserNodeQuotas == nil {
+			continue
+		}
 		if b.SchemaVersion < 19 && name == "external_snapshots" && b.Data.ExternalSnapshots == nil {
 			continue
 		}
@@ -513,6 +518,7 @@ func (b *Backup) Validate() error {
 	for _, table := range b.Data.tables() {
 		if *table.rows == nil {
 			if b.SchemaVersion < 19 && table.name == "external_snapshots" ||
+				b.SchemaVersion < 24 && table.name == "user_node_quotas" ||
 				b.SchemaVersion < 21 && table.name == "inbound_publish_states" ||
 				!strict && legacyOptionalTable(table.name, b.SchemaVersion) {
 				continue
@@ -525,6 +531,9 @@ func (b *Backup) Validate() error {
 			colSet[col] = true
 		}
 		isOptionalCol := func(tbl, col string) bool {
+			if b.SchemaVersion < 25 && tbl == "entitlement_intervals" && col == "node_quota_id" {
+				return true
+			}
 			if b.SchemaVersion < 23 && tbl == "certificates" && slices.Contains([]string{"last_renewal_attempt_at", "last_renewal_success_at", "next_renewal_at", "renewal_failures", "last_sync_at", "sync_status", "sync_error"}, col) {
 				return true
 			}
@@ -712,6 +721,9 @@ UPDATE external_nodes SET scope='paused',owner_id=0 WHERE owner_id>0 AND owner_i
 	return nil
 }
 func restoreRows(ctx context.Context, tx *sql.Tx, table backupTable) error {
+	if table.rows == nil || *table.rows == nil {
+		return nil
+	}
 	cols := strings.Split(table.columns, ",")
 	marks := strings.TrimSuffix(strings.Repeat("?,", len(cols)), ",")
 	stmt, err := tx.PrepareContext(ctx, "INSERT INTO "+table.name+"("+table.columns+") VALUES("+marks+")")
@@ -725,7 +737,7 @@ func restoreRows(ctx context.Context, tx *sql.Tx, table backupTable) error {
 			v, exists := row[col]
 			if !exists {
 				switch col {
-				case "favorite", "hidden", "owner_id", "suspended_until", "personal_access_disabled", "max_members", "grace_days", "archived", "last_renewal_attempt_at", "last_renewal_success_at", "next_renewal_at", "renewal_failures", "last_sync_at":
+				case "favorite", "hidden", "owner_id", "suspended_until", "personal_access_disabled", "max_members", "grace_days", "archived", "last_renewal_attempt_at", "last_renewal_success_at", "next_renewal_at", "renewal_failures", "last_sync_at", "node_quota_id":
 					v = int64(0)
 				case "sync_status":
 					v = "unknown"

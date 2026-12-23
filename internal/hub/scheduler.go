@@ -17,9 +17,10 @@ import (
 
 // Restore only grants that crossed a boundary on this tick for the comparison.
 type expiredGrants struct {
-	personal bool
-	members  map[int64]bool
-	packs    map[int64]int64
+	personal   bool
+	members    map[int64]bool
+	nodeQuotas map[int64]bool
+	packs      map[int64]int64
 }
 
 func (e expiredGrants) before(u model.User) model.User {
@@ -33,6 +34,13 @@ func (e expiredGrants) before(u model.User) model.User {
 			m.ExpireAt = 0
 		}
 		m.PackRemaining += e.packs[m.ID]
+	}
+	u.NodeQuotas = append([]model.UserNodeQuota(nil), u.NodeQuotas...)
+	for i := range u.NodeQuotas {
+		q := &u.NodeQuotas[i]
+		if e.nodeQuotas[q.ID] {
+			q.ExpireAt = 0
+		}
 	}
 	return u
 }
@@ -70,6 +78,7 @@ func (s *Server) StartScheduler(parent context.Context) func() {
 	}
 	users := map[int64]int64{}
 	expiredMembers := map[int64]int64{}
+	expiredNodeQuotas := map[int64]int64{}
 	nodes := map[int64]bool{}
 	lastEpoch := s.restoreEpoch.Load()
 	lastPackCheck := time.Now().Unix() - 1
@@ -86,6 +95,7 @@ func (s *Server) StartScheduler(parent context.Context) func() {
 			}
 			users = map[int64]int64{}
 			expiredMembers = map[int64]int64{}
+			expiredNodeQuotas = map[int64]int64{}
 			nodes = map[int64]bool{}
 			lastEpoch = curEpoch
 			lastPackCheck = now.Unix() - 1
@@ -132,6 +142,19 @@ func (s *Server) StartScheduler(parent context.Context) func() {
 			}
 		}
 
+		dueNodeQuotas, nqErr := s.store.ExpiredNodeQuotas(now.Unix())
+		if nqErr != nil {
+			return nqErr
+		}
+		nextNodeQuotas := map[int64]int64{}
+		var newlyExpiredNodeQuotas []db.ExpiredNodeQuotaRecord
+		for _, q := range dueNodeQuotas {
+			nextNodeQuotas[q.QuotaID] = q.ExpireAt
+			if expiredNodeQuotas[q.QuotaID] != q.ExpireAt {
+				newlyExpiredNodeQuotas = append(newlyExpiredNodeQuotas, q)
+			}
+		}
+
 		expiredPacks, err := s.store.ExpiredPackBalances(lastPackCheck, now.Unix())
 		if err != nil {
 			return err
@@ -145,7 +168,7 @@ func (s *Server) StartScheduler(parent context.Context) func() {
 		expiredByUser := make(map[int64]*expiredGrants)
 		grants := func(id int64) *expiredGrants {
 			if expiredByUser[id] == nil {
-				expiredByUser[id] = &expiredGrants{members: map[int64]bool{}, packs: map[int64]int64{}}
+				expiredByUser[id] = &expiredGrants{members: map[int64]bool{}, nodeQuotas: map[int64]bool{}, packs: map[int64]int64{}}
 			}
 			return expiredByUser[id]
 		}
@@ -184,6 +207,22 @@ func (s *Server) StartScheduler(parent context.Context) func() {
 		if len(dueMembers) > 0 {
 			_ = s.store.ReconcileMembershipSeatRelease(now.Unix())
 		}
+		for _, q := range newlyExpiredNodeQuotas {
+			detail := fmt.Sprintf("node %s quota expired (%s)", q.NodeName, formatExpirySummary(q.ExpireAt))
+			result, err := s.store.DB.Exec(`INSERT INTO user_activity_logs(user_id,username,category,action,actor,client_ip,detail,created_at)
+    SELECT u.id,u.username,'system','node_quota_expired','system','',?,? FROM users u
+    WHERE u.id=? AND u.enabled=1
+    AND NOT EXISTS(SELECT 1 FROM user_activity_logs WHERE user_id=? AND action='node_quota_expired' AND detail=? AND created_at>=?)`,
+				detail, now.Unix(), q.UserID, q.UserID, detail, q.ExpireAt)
+			if err != nil {
+				delete(nextNodeQuotas, q.QuotaID)
+				log.Printf("record node quota expiry %d: %v", q.QuotaID, err)
+				continue
+			}
+			if n, _ := result.RowsAffected(); n > 0 {
+				grants(q.UserID).nodeQuotas[q.QuotaID] = true
+			}
+		}
 		for _, pack := range expiredPacks {
 			grants(pack.UserID).packs[pack.MembershipID] = pack.RemainingBytes
 		}
@@ -197,6 +236,7 @@ func (s *Server) StartScheduler(parent context.Context) func() {
 		lastPackCheck = now.Unix()
 		users = next
 		expiredMembers = nextMembers
+		expiredNodeQuotas = nextNodeQuotas
 		unsuspended, clearErr := s.store.ClearExpiredSuspensions(now.Unix())
 		if clearErr != nil {
 			log.Printf("clear expired suspensions: %v", clearErr)

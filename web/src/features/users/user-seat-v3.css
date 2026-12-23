@@ -1,0 +1,371 @@
+/* v3 Multi-node user table: fixed 58px parent row + vector-rail column-aligned 40px sub-rows */
+.userTable tbody tr.userSeatParent {
+  height: 58px;
+}
+.userTable tbody tr.userSeatParent > td {
+  height: 58px;
+  padding-block: 7px;
+}
+.userTable tbody tr.userSeatParent.isExpanded {
+  background: color-mix(in oklch, var(--surface-2) 55%, var(--card));
+}
+.userTable tbody tr.userSeatParent.isExpanded > td {
+  border-bottom-color: color-mix(in oklch, var(--border) 62%, transparent);
+}
+.userTable tbody tr.userSeatParent.isExpanded > td:first-child,
+.userTable tbody tr.userSeatSubRow > td:first-child {
+  position: relative;
+}
+/* Flush 2.5px left group rail binding parent + sub-rows into one clear visual unit */
+.userTable tbody tr.userSeatParent.isExpanded > td:first-child::before,
+.userTable tbody tr.userSeatSubRow > td:first-child::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: 2.5px;
+  background: color-mix(in oklch, var(--foreground) 72%, transparent);
+}
+.userTable tbody tr.userSeatSubRow > td:first-child::before {
+  background: color-mix(in oklch, var(--foreground) 26%, transparent);
+}
+
+/* Column-aligned 40px sub-rows */
+.userTable tbody tr.userSeatSubRow {
+  height: 40px;
+  background: color-mix(in oklch, var(--muted) 42%, var(--background));
+  transition: background-color 120ms ease;
+}
+.userTable tbody tr.userSeatSubRow:hover {
+  background: color-mix(in oklch, var(--surface-hover) 72%, var(--background));
+}
+.userTable tbody tr.userSeatSubRow > td {
+  height: 40px;
+  padding-block: 0;
+  border-bottom: 1px solid color-mix(in oklch, var(--border) 55%, transparent);
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.userTable tbody tr.userSeatSubRow[data-last="true"] > td {
+  border-bottom: 1px solid var(--border);
+}
+
+/* Pure CSS vector tree connector (full 40px height, zero gaps, curved L-elbow on last row) */
+.treeSeat {
+  display: flex;
+  align-items: center;
+  height: 40px;
+  gap: 7px;
+  min-width: 0;
+  padding-inline-start: 22px;
+}
+.treeSeat strong {
+  color: var(--foreground);
+  font-size: 12.5px;
+  font-weight: 540;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.treeGuide {
+  position: relative;
+  flex: none;
+  width: 18px;
+  height: 40px;
+}
+.treeGuide::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 4px;
+  inset-block: 0;
+  width: 1px;
+  background: var(--border-strong);
+}
+.treeGuide::after {
+  content: "";
+  position: absolute;
+  inset-inline-start: 4px;
+  inset-block-start: 50%;
+  width: 12px;
+  height: 1px;
+  background: var(--border-strong);
+}
+.treeGuide.last::before {
+  display: none;
+}
+.treeGuide.last::after {
+  inset-block-start: 0;
+  height: 50%;
+  width: 12px;
+  background: transparent;
+  border-inline-start: 1px solid var(--border-strong);
+  border-block-end: 1px solid var(--border-strong);
+  border-end-start-radius: 5px;
+}
+
+.userSeatSubRow .statusDot {
+  flex: none;
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+.userSeatSubRow .statusDot.isOnline {
+  background: var(--success);
+  box-shadow: 0 0 0 2px color-mix(in oklch, var(--success) 16%, transparent);
+}
+
+/* Main row summary traffic button */
+.userSeatSummary {
+  display: grid;
+  width: 100%;
+  gap: 5px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: start;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+.userSeatSummaryTop {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  line-height: 1.25;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+.userSeatSummaryTop strong {
+  color: var(--foreground);
+  font-size: 12.5px;
+  font-weight: 620;
+}
+.userSeatSummaryTop small {
+  margin-inline-start: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+
+/* Main row 2-line expiry */
+.userMultiExpiry {
+  display: grid;
+  gap: 2px;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
+.userMultiExpiry time {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--foreground);
+}
+.userMultiExpiry small {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+.userMultiExpiry small.isSoon {
+  color: var(--warning);
+  font-weight: 560;
+}
+
+/* Main row policy column: crisp 6px Geist toggle pill + quiet host preview */
+.userSeatPolicy {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.userSeatToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  max-width: 100%;
+  height: 23px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--foreground);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 540;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+.userSeatToggle:hover,
+.userSeatToggle.isOpen {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+}
+.userSeatToggle svg {
+  color: var(--muted-foreground);
+  transition: transform 140ms ease, color 140ms ease;
+}
+.userSeatToggle.isOpen svg {
+  transform: rotate(180deg);
+  color: var(--foreground);
+}
+.userSeatToggle i,
+.seatStatus i {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success);
+}
+.userSeatToggle i[data-tone="warning"],
+.seatStatus i[data-state="expiring"],
+.seatStatus i[data-state="expired"] {
+  background: var(--warning);
+}
+.userSeatToggle i[data-tone="danger"],
+.seatStatus i[data-state="exhausted"],
+.seatStatus i[data-state="suspended"] {
+  background: var(--destructive);
+}
+.seatStatus i[data-state="disabled"] {
+  background: var(--text-3);
+}
+.userSeatPolicy small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 1.25;
+}
+
+/* Sub-row quota column */
+.seatQuota {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.seatQuotaHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+}
+.seatQuotaHead strong {
+  color: var(--foreground);
+  font-weight: 580;
+}
+.seatQuotaHead small {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--muted-foreground);
+}
+.seatQuota .trafficBar {
+  height: 3px;
+}
+
+/* Sub-row status & actions */
+.seatStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+.seatStatus[data-state="expiring"],
+.seatStatus[data-state="expired"] {
+  color: var(--warning);
+  font-weight: 540;
+}
+.seatStatus[data-state="exhausted"],
+.seatStatus[data-state="suspended"] {
+  color: var(--destructive);
+  font-weight: 540;
+}
+
+.seatActions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 4px;
+}
+.seatActions button {
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: all 120ms ease;
+}
+.userSeatSubRow:hover .seatActions button:not(:disabled) {
+  color: var(--foreground);
+}
+.seatActions button:hover:not(:disabled) {
+  border-color: var(--border);
+  background: var(--card);
+  color: var(--foreground);
+}
+.seatActions button:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+/* Card view inline seat table */
+.userCardSeatTable {
+  width: 100%;
+  border-collapse: collapse;
+  border-top: 1px solid var(--border);
+}
+.userCardSeatTable .userSeatSubRow > td {
+  padding: 4px 10px;
+}
+.userCardSeatTable .userSeatSubRow > td:nth-child(4),
+.userCardSeatTable .userSeatSubRow > td:nth-child(5) {
+  display: none;
+}
+.userCardSeatTable .treeSeat {
+  padding-inline-start: 2px;
+}
+
+@container user-list (max-width: 64rem) {
+  .userTable tbody tr.userSeatParent {
+    height: auto;
+  }
+  .userTable tbody tr.userSeatParent > td {
+    height: auto;
+    padding-block: 0;
+  }
+  .userTable tr.userSeatSubRow {
+    display: grid;
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) auto;
+    align-items: center;
+    height: auto;
+    padding: 7px 14px;
+    gap: 6px 10px;
+  }
+  .userTable tr.userSeatSubRow > td {
+    height: auto;
+    padding: 0;
+    border: 0;
+  }
+  .userTable tr.userSeatSubRow > td:nth-child(3),
+  .userTable tr.userSeatSubRow > td:nth-child(4),
+  .userTable tr.userSeatSubRow > td:nth-child(5) {
+    display: none;
+  }
+  .userTable tr.userSeatSubRow .treeSeat {
+    height: auto;
+    padding-inline-start: 8px;
+  }
+  .userTable tr.userSeatSubRow .treeGuide {
+    display: none;
+  }
+}

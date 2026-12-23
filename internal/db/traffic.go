@@ -81,6 +81,11 @@ func (s *Store) bookTraffic(node int64, stream string, sequence int64, entries [
 		deltaDown int64
 		packs     []model.TrafficPack
 	}
+	type nodeQuotaTrafficState struct {
+		q         *model.UserNodeQuota
+		deltaUp   int64
+		deltaDown int64
+	}
 	type userTrafficState struct {
 		user               model.User
 		used               int64
@@ -92,7 +97,9 @@ func (s *Store) bookTraffic(node int64, stream string, sequence int64, entries [
 		deltaDown          int64
 		memberships        []*membershipTrafficState
 		hasIndepMembership bool
+		hasLegacyCompat    bool
 		byID               map[int64]*membershipTrafficState
+		nodeQuota          *nodeQuotaTrafficState
 		before             model.User
 	}
 	type hourlyKey struct {
@@ -133,6 +140,8 @@ func (s *Store) bookTraffic(node int64, stream string, sequence int64, entries [
 	touchedSet := make(map[int64]bool)
 	var touchedMemberships []*membershipTrafficState
 	touchedMemSet := make(map[int64]bool)
+	var touchedNodeQuotas []*nodeQuotaTrafficState
+	touchedNQSet := make(map[int64]bool)
 	hourly := make(map[hourlyKey]hourlyDelta)
 	var ledgers []ledgerInsert
 	var exhaustions []exhaustionEvent
@@ -214,6 +223,9 @@ func (s *Store) bookTraffic(node int64, stream string, sequence int64, entries [
 			if gm.QuotaSource == model.QuotaSourceMembership {
 				st.hasIndepMembership = true
 			}
+			if gm.QuotaSource == model.QuotaSourceLegacyUser {
+				st.hasLegacyCompat = true
+			}
 			st.user.Memberships = append(st.user.Memberships, gm)
 		}
 		if err := mRows.Err(); err != nil {
@@ -275,8 +287,48 @@ func (s *Store) bookTraffic(node int64, stream string, sequence int64, entries [
 				return nil, err
 			}
 		}
+		// Load node quotas for this user so authorization snapshots and per-node accounting are exact.
+		nqRows, err := tx.Query(nodeQuotaSelect+` WHERE unq.user_id=? ORDER BY unq.node_id`, st.user.ID)
+		if err != nil {
+			return nil, err
+		}
+		for nqRows.Next() {
+			q, err := scanNodeQuota(nqRows)
+			if err != nil {
+				nqRows.Close()
+				return nil, err
+			}
+			st.user.NodeQuotas = append(st.user.NodeQuotas, q)
+		}
+		if err := nqRows.Err(); err != nil {
+			nqRows.Close()
+			return nil, err
+		}
+		nqRows.Close()
+		for i := range st.user.NodeQuotas {
+			q := &st.user.NodeQuotas[i]
+			if q.NodeID != node {
+				continue
+			}
+			effDay := model.NodeQuotaEffectiveResetDay(*q)
+			if boundary := monthlyBoundary(now, effDay); q.CreatedAt.Before(boundary) && (q.LastResetAt == nil || boundary.After(*q.LastResetAt)) {
+				usage, err := resetMonthlyNodeQuota(tx, q.ID, boundary)
+				if err != nil {
+					return nil, err
+				}
+				wasExhausted := q.TrafficLimit > 0 && q.TrafficUsed >= q.TrafficLimit
+				nextUsed := usage.up + usage.down
+				cross.QuotaRestored = cross.QuotaRestored || (wasExhausted && nextUsed < q.TrafficLimit)
+				q.UploadUsed, q.DownloadUsed, q.TrafficUsed = usage.up, usage.down, nextUsed
+				q.LastResetAt = &boundary
+			}
+			st.nodeQuota = &nodeQuotaTrafficState{q: q}
+			break
+		}
+
 		st.before = st.user
 		st.before.Memberships = append([]model.GroupMembership(nil), st.user.Memberships...)
+		st.before.NodeQuotas = append([]model.UserNodeQuota(nil), st.user.NodeQuotas...)
 		usersByID[st.user.ID] = &st
 		usersByName[st.user.Username] = &st
 		return &st, nil
@@ -334,7 +386,72 @@ func (s *Store) bookTraffic(node int64, stream string, sequence int64, entries [
 		var uid int64
 		if st != nil {
 			uid = st.user.ID
-			if !st.hasIndepMembership {
+			var historicalNodeQuota sql.NullInt64
+			historicalInterval := false
+			if inID > 0 {
+				err := tx.QueryRow(`SELECT node_quota_id FROM entitlement_intervals WHERE user_id=? AND node_id=? AND inbound_id=? AND effective_from<=? AND (effective_to=0 OR effective_to>?) ORDER BY effective_from DESC,id DESC LIMIT 1`, uid, node, inID, collectedNs, collectedNs).Scan(&historicalNodeQuota)
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return cross, err
+				}
+				historicalInterval = err == nil
+			}
+			useNodeQuota := st.nodeQuota != nil
+			if useNodeQuota && historicalInterval {
+				useNodeQuota = historicalNodeQuota.Valid && historicalNodeQuota.Int64 == st.nodeQuota.q.ID
+			} else if useNodeQuota {
+				q := st.nodeQuota.q
+				status := model.NodeQuotaEffectiveStatus(st.user, *q, collected.Unix())
+				useNodeQuota = status == model.MembershipStatusActive || status == model.MembershipStatusExhausted
+				if useNodeQuota && hasInbound {
+					matched := model.MatchingSourcesForInbound(st.user, st.user.Memberships, n, inObj, collected.Unix())
+					if status == model.MembershipStatusActive {
+						useNodeQuota = len(matched) > 0 && matched[0].NodeQuotaID == q.ID
+					} else {
+						useNodeQuota = len(matched) == 0
+					}
+				}
+			}
+			if useNodeQuota {
+				q := st.nodeQuota.q
+				if q.LastResetAt == nil || !collected.Before(*q.LastResetAt) {
+					if q.TrafficUsed > math.MaxInt64-(u+d) || st.nodeQuota.deltaUp > math.MaxInt64-u || st.nodeQuota.deltaDown > math.MaxInt64-d {
+						return cross, errors.New("node quota traffic overflow")
+					}
+					prevUsed := q.TrafficUsed
+					nextUsed := prevUsed + u + d
+					if q.Enabled && q.TrafficLimit > 0 && prevUsed < q.TrafficLimit && nextUsed >= q.TrafficLimit {
+						addCrossedUser(st.user.ID, st.user.Username)
+						exhaustions = append(exhaustions, exhaustionEvent{
+							userID: st.user.ID, username: st.user.Username,
+							groupName: n.Name, used: nextUsed, limit: q.TrafficLimit,
+						})
+					}
+					q.TrafficUsed = nextUsed
+					q.UploadUsed += u
+					q.DownloadUsed += d
+					st.nodeQuota.deltaUp += u
+					st.nodeQuota.deltaDown += d
+					if !touchedNQSet[q.ID] {
+						touchedNQSet[q.ID] = true
+						touchedNodeQuotas = append(touchedNodeQuotas, st.nodeQuota)
+					}
+					if st.user.PersonalAccessDisabled && st.used <= math.MaxInt64-(u+d) && st.deltaUp <= math.MaxInt64-u && st.deltaDown <= math.MaxInt64-d {
+						st.used += u + d
+						st.user.TrafficUsed = st.used
+						st.deltaUp += u
+						st.deltaDown += d
+						if !touchedSet[st.user.ID] {
+							touchedSet[st.user.ID] = true
+							touchedUsers = append(touchedUsers, st)
+						}
+					}
+				}
+				ledgers = append(ledgers, ledgerInsert{
+					entryIndex: entryIdx, bucketKind: "node_quota", userID: st.user.ID,
+					inboundID: inID, collectedNs: collectedNs, rawUp: v.Upload, rawDown: v.Download,
+					billedUp: u, billedDown: d, reconcileStatus: "attributed",
+				})
+			} else if !st.hasIndepMembership && (!st.user.PersonalAccessDisabled || st.hasLegacyCompat) && !(historicalInterval && historicalNodeQuota.Valid) {
 				// Pure personal or single legacy_compat user: single-source metering on users table.
 				if st.userReset == nil || !collected.Before(*st.userReset) {
 					if st.used > math.MaxInt64-(u+d) || st.deltaUp > math.MaxInt64-u || st.deltaDown > math.MaxInt64-d {
@@ -367,14 +484,16 @@ func (s *Store) bookTraffic(node int64, stream string, sequence int64, entries [
 				reconcileStatus := "attributed"
 				// Closed intervals own delayed reports even when the member has since left.
 				if inID > 0 {
-					var member sql.NullInt64
+					var member, nodeQuota sql.NullInt64
 					var end int64
-					err := tx.QueryRow(`SELECT membership_id,effective_to FROM entitlement_intervals WHERE user_id=? AND node_id=? AND inbound_id=? AND effective_from<=? AND (effective_to=0 OR effective_to>?) ORDER BY effective_from DESC,id DESC LIMIT 1`, uid, node, inID, collectedNs, collectedNs).Scan(&member, &end)
+					err := tx.QueryRow(`SELECT membership_id,effective_to,node_quota_id FROM entitlement_intervals WHERE user_id=? AND node_id=? AND inbound_id=? AND effective_from<=? AND (effective_to=0 OR effective_to>?) ORDER BY effective_from DESC,id DESC LIMIT 1`, uid, node, inID, collectedNs, collectedNs).Scan(&member, &end, &nodeQuota)
 					if err != nil && !errors.Is(err, sql.ErrNoRows) {
 						return cross, err
 					}
 					if err == nil {
-						if member.Valid {
+						if nodeQuota.Valid {
+							reconcileStatus = "pending_review"
+						} else if member.Valid {
 							chosenMS = msByID[member.Int64]
 							if chosenMS == nil {
 								reconcileStatus = "pending_review"
@@ -404,6 +523,9 @@ func (s *Store) bookTraffic(node int64, stream string, sequence int64, entries [
 						} else {
 							// Check all sources (even if exhausted) matching the policy so overage is recorded cleanly.
 							for _, src := range model.UserEntitlementSources(st.user, curMembers, collectedSec) {
+								if src.Kind == "node_quota" {
+									continue
+								}
 								if model.PolicyAllows(src.Policy, n, inObj) {
 									if src.MembershipID > 0 {
 										chosenMS = msByID[src.MembershipID]
@@ -591,6 +713,21 @@ func (s *Store) bookTraffic(node int64, stream string, sequence int64, entries [
 				continue
 			}
 			if _, e = memStmt.Exec(ms.deltaUp, ms.deltaDown, ms.deltaUp+ms.deltaDown, ms.m.ID); e != nil {
+				return cross, e
+			}
+		}
+	}
+	if len(touchedNodeQuotas) > 0 {
+		nqStmt, err := tx.Prepare(`UPDATE user_node_quotas SET upload_used=upload_used+?,download_used=download_used+?,traffic_used=traffic_used+? WHERE id=?`)
+		if err != nil {
+			return cross, err
+		}
+		defer nqStmt.Close()
+		for _, nqs := range touchedNodeQuotas {
+			if nqs.deltaUp == 0 && nqs.deltaDown == 0 {
+				continue
+			}
+			if _, e = nqStmt.Exec(nqs.deltaUp, nqs.deltaDown, nqs.deltaUp+nqs.deltaDown, nqs.q.ID); e != nil {
 				return cross, e
 			}
 		}

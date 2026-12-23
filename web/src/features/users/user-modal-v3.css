@@ -1,0 +1,388 @@
+/* Compact v3 user modal surface (strict 620x584 matching HostForm & InboundForm) */
+dialog.uiDialog.userModalDialog {
+  width: min(var(--om-modal-width, 620px), 95vw);
+  max-height: min(90dvh, 720px);
+}
+dialog.uiDialog.userModalDialog > .uiDialogHead {
+  height: var(--om-modal-head-h, 50px);
+}
+dialog.uiDialog.userModalDialog > .uiDialogBody {
+  min-height: 0;
+}
+dialog.uiDialog.userModalDialog > .uiDialogFoot {
+  height: var(--om-modal-foot-h, 58px);
+}
+dialog.uiDialog.userModalDialog .omModalBody {
+  height: var(--om-modal-body-h, 432px);
+  max-height: min(var(--om-modal-body-h, 432px), calc(88dvh - 156px));
+  padding: 0 22px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+dialog.userModalDialog .omTabPane:not([hidden]) {
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklch, var(--muted-foreground) 32%, transparent)
+    transparent;
+}
+dialog.userModalDialog .omTabPane:not([hidden])::-webkit-scrollbar {
+  width: 5px;
+}
+dialog.userModalDialog .omTabPane:not([hidden])::-webkit-scrollbar-track {
+  background: transparent;
+}
+dialog.userModalDialog .omTabPane:not([hidden])::-webkit-scrollbar-thumb {
+  background: color-mix(in oklch, var(--muted-foreground) 32%, transparent);
+  border-radius: 999px;
+}
+/* In per-node mode on basic tab, lock outer pane so ONLY hostPickList scrolls */
+dialog.userModalDialog
+  .omModalBody[data-hosts="true"]
+  > .omTabPane:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+dialog.userModalDialog .omTabPane[hidden] {
+  display: none;
+}
+
+/* Tighter 34px rhythm so pooled & per-node both fit cleanly inside 432px */
+dialog.userModalDialog .userModalTightSection {
+  padding: 10px 0 11px;
+  gap: 7px;
+  flex: none;
+}
+dialog.userModalDialog .userModalTightSection.isFlex {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 0 12px;
+}
+dialog.userModalDialog .omSectionHead {
+  flex-wrap: nowrap;
+  gap: 8px;
+  min-height: 24px;
+  flex: none;
+}
+dialog.userModalDialog .omFieldLabel {
+  height: 16px;
+}
+dialog.userModalDialog .omField input:not([type="checkbox"]):not(.switch),
+dialog.userModalDialog .omField select,
+dialog.userModalDialog .omInputGroup {
+  height: 34px;
+  min-height: 34px;
+}
+dialog.userModalDialog .userChipRow4 {
+  gap: 5px;
+  margin-top: 2px;
+}
+dialog.userModalDialog .userChipRow4 .omChip {
+  height: 24px;
+  font-size: 11.5px;
+}
+dialog.userModalDialog .omInitTile {
+  height: 46px;
+}
+
+/* Header inline enabled switch */
+dialog.userModalDialog .userStatusSwitch {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-inline-start: auto;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+
+/* Compact 26px billing mode segmented control */
+.userBillingSegment {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 2px;
+  height: 26px;
+  margin: 0;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--muted);
+}
+.userBillingSegment button {
+  height: 100%;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted-foreground);
+  padding: 0 9px;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+.userBillingSegment button:hover {
+  color: var(--foreground);
+}
+.userBillingSegment button[aria-pressed="true"] {
+  color: var(--foreground);
+  background: var(--card);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 12%);
+}
+
+/* Footer live summary (left side) */
+.userModalFooterSummary {
+  margin-inline-end: auto;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.userModalFooterSummary strong {
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+/* Flex-filling single-scroll host picker (0 scrollbars <=4 hosts, 1 thin 5px bar >4 hosts) */
+dialog.userModalDialog .hostPickWrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+dialog.userModalDialog .hostPickHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 18px;
+  flex: none;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+dialog.userModalDialog .hostPickHead strong {
+  font-weight: 550;
+  color: var(--muted-foreground);
+}
+dialog.userModalDialog .hostPickActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+dialog.userModalDialog .hostPickActions button:disabled {
+  opacity: 0.4;
+  cursor: default;
+  text-decoration: none;
+}
+
+dialog.userModalDialog .hostPickList {
+  flex: 1;
+  min-height: 114px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow-y: auto;
+  background: var(--card);
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklch, var(--muted-foreground) 32%, transparent)
+    transparent;
+}
+dialog.userModalDialog .hostPickList::-webkit-scrollbar {
+  width: 5px;
+}
+dialog.userModalDialog .hostPickList::-webkit-scrollbar-track {
+  background: transparent;
+}
+dialog.userModalDialog .hostPickList::-webkit-scrollbar-thumb {
+  background: color-mix(in oklch, var(--muted-foreground) 32%, transparent);
+  border-radius: 999px;
+}
+dialog.userModalDialog .hostPickList::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in oklch, var(--muted-foreground) 50%, transparent);
+}
+
+dialog.userModalDialog .hostPickEmpty {
+  margin: 0;
+  padding: 20px 14px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+
+dialog.userModalDialog .hostPickItem {
+  border-bottom: 1px solid color-mix(in oklch, var(--border) 72%, transparent);
+}
+dialog.userModalDialog .hostPickItem:last-child {
+  border-bottom: 0;
+}
+
+dialog.userModalDialog .hostPickRow {
+  height: 38px;
+  padding: 0 9px 0 11px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  transition: background-color 120ms ease;
+}
+dialog.userModalDialog .hostPickRow:hover {
+  background: var(--surface-hover);
+}
+dialog.userModalDialog .hostPickRow.selected {
+  background: color-mix(in oklch, var(--foreground) 3%, var(--card));
+}
+
+dialog.userModalDialog .hostPickLeft {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
+  height: 100%;
+  margin: 0;
+  cursor: pointer;
+}
+dialog.userModalDialog .hostPickName {
+  font-size: 12.5px;
+  font-weight: 560;
+  color: var(--foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+dialog.userModalDialog .hostPickRow:not(.selected) .hostPickName {
+  color: var(--muted-foreground);
+  font-weight: 450;
+}
+dialog.userModalDialog .hostQuietCap {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--text-3);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Unified inline value pills on checked rows */
+dialog.userModalDialog .hostInlineControls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+dialog.userModalDialog .hostInlinePill {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--foreground);
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+dialog.userModalDialog .hostInlinePill:hover,
+dialog.userModalDialog .hostInlinePill:focus-within {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+}
+dialog.userModalDialog .hostInlinePill input {
+  width: auto;
+  height: 24px !important;
+  min-height: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  outline: none !important;
+  color: inherit;
+  font: inherit;
+}
+dialog.userModalDialog .hostInlinePill input[type="number"] {
+  width: 42px;
+  text-align: right;
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+dialog.userModalDialog
+  .hostInlinePill
+  input[type="number"]::-webkit-inner-spin-button,
+dialog.userModalDialog
+  .hostInlinePill
+  input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+dialog.userModalDialog .hostInlinePill input[type="date"] {
+  width: 116px;
+  cursor: pointer;
+}
+dialog.userModalDialog .hostInlinePill > span {
+  margin-inline-start: 3px;
+  font-size: 10.5px;
+  color: var(--muted-foreground);
+}
+
+/* Optional edit-only reset-used-traffic toggle button (shown only when usedBytes > 0) */
+dialog.userModalDialog .hostResetUsedBtn {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  min-height: 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition: all 120ms ease;
+}
+dialog.userModalDialog .hostResetUsedBtn:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+  color: var(--foreground);
+}
+dialog.userModalDialog .hostResetUsedBtn[aria-pressed="true"] {
+  border-color: color-mix(in oklch, var(--warning) 55%, var(--border));
+  background: color-mix(in oklch, var(--warning) 14%, var(--card));
+  color: var(--warning);
+}
+
+dialog.userModalDialog .userQuotaPresets {
+  gap: 12px;
+}
+
+@media (max-width: 560px) {
+  dialog.userModalDialog .omModalBody {
+    height: min(432px, calc(100dvh - 170px));
+    padding: 0 15px;
+  }
+  dialog.userModalDialog .omSectionHead {
+    flex-wrap: wrap;
+  }
+  dialog.userModalDialog .userQuotaPresets {
+    grid-template-columns: 1fr;
+  }
+  dialog.userModalDialog .hostPickRow {
+    flex-wrap: wrap;
+    height: auto;
+    padding: 8px 10px;
+  }
+  .userModalFooterSummary {
+    display: none;
+  }
+}

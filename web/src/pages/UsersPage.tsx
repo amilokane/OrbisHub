@@ -42,6 +42,7 @@ import { Button, Skeleton } from "../components/ui";
 import { MULTI_IP_ALERT_THRESHOLD } from "../features/clientDetect";
 import type { Inbound } from "../features/kernels/types";
 import { status } from "../features/subscription";
+import { UserNodeRenewModal } from "../features/users/NodeQuotaEditor";
 import { PolicyGroupsTab } from "../features/users/PolicyGroupsTab";
 import type { UserConfirmAction } from "../features/users/UserActions";
 import { type BatchChange, UserBatchBar } from "../features/users/UserBatchBar";
@@ -160,6 +161,30 @@ export default function UsersPage() {
   const narrow = useNarrowViewport();
   const effectiveView: ListView = narrow ? "cards" : view;
   const [shareUser, setShareUser] = useState<User>();
+  const [renewNodeUser, setRenewNodeUser] = useState<User>();
+  const [renewNodeId, setRenewNodeId] = useState<number>();
+  const nodeOnline = useMemo(
+    () => new Map(nodes.data?.map((node) => [node.id, node.online])),
+    [nodes.data],
+  );
+  const resetNodeQuota = useMutation({
+    mutationFn: ({
+      user,
+      quota,
+    }: { user: User; quota: import("../api").UserNodeQuota }) =>
+      api(`nodes/${quota.node_id}/allocations/${user.id}`, "PUT", {
+        enabled: quota.enabled,
+        traffic_limit: quota.traffic_limit,
+        reset_day: quota.reset_day,
+        expire_at: quota.expire_at,
+        reset_traffic: true,
+      }),
+    onSuccess: async () => {
+      await invalidateUserData();
+      toast.success(t("nodeQuotas.resetNodeSuccess"));
+    },
+    onError: (error) => toast.error(error.message),
+  });
   const [selected, setSelected] = useState<Set<number>>(() => new Set());
   useEffect(() => {
     if (!users.data) return;
@@ -425,6 +450,13 @@ export default function UsersPage() {
     onTraffic: (user: User) => setLinkedView("user", user),
     onQuickChange: (user: User, change: QuickChange) =>
       quick.mutate({ user, change }),
+    nodeOnline,
+    onResetNodeQuota: (user: User, quota: import("../api").UserNodeQuota) =>
+      resetNodeQuota.mutate({ user, quota }),
+    onRenewNodeQuotas: (user: User, nodeId?: number) => {
+      setRenewNodeUser(user);
+      setRenewNodeId(nodeId);
+    },
     selected,
     onSelect: (id: number) =>
       setSelected((current) => {
@@ -707,6 +739,17 @@ export default function UsersPage() {
         <UserShareModal
           user={shareUser}
           onClose={() => setShareUser(undefined)}
+        />
+      )}
+      {renewNodeUser && (
+        <UserNodeRenewModal
+          key={`${renewNodeUser.id}-${renewNodeId ?? "all"}`}
+          user={renewNodeUser}
+          initialNodeId={renewNodeId}
+          onClose={() => {
+            setRenewNodeUser(undefined);
+            setRenewNodeId(undefined);
+          }}
         />
       )}
       {modal === "user" && target && (

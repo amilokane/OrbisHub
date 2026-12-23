@@ -172,9 +172,21 @@ func (s *Server) user(w http.ResponseWriter, r *http.Request) {
 			fail(w, 409, "account changed, reload and preview again")
 			return
 		}
+		if req.NodeQuotas != nil {
+			if err := validateNodeQuotaInputs(*req.NodeQuotas); err != nil {
+				fail(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			for _, nq := range *req.NodeQuotas {
+				if _, err := s.store.GetNode(nq.NodeID); err != nil {
+					fail(w, http.StatusBadRequest, "node not found")
+					return
+				}
+			}
+		}
 		if u.ID == 0 {
 			u.UUID, u.Password = req.UUID, req.Password
-			if req.PolicyGroupID != nil && *req.PolicyGroupID > 0 {
+			if (req.NodeQuotas == nil || len(*req.NodeQuotas) == 0) && req.PolicyGroupID != nil && *req.PolicyGroupID > 0 {
 				pg, err := s.store.GetPolicyGroup(*req.PolicyGroupID)
 				if err != nil {
 					fail(w, http.StatusBadRequest, "policy group not found")
@@ -199,7 +211,7 @@ func (s *Server) user(w http.ResponseWriter, r *http.Request) {
 		// Guard against ambiguous legacy single-group / quota / expiry mutations on multi-group users.
 		if u.ID != 0 {
 			ambiguousField := req.ClearGroup || req.PolicyGroupID != nil || req.ExpireAt != nil || req.TrafficLimit != nil || req.ResetDay != nil || req.Policy != nil
-			if ambiguousField && old.PersonalAccessDisabled && ambiguousAccountTarget(old) && (req.PersonalAccessDisabled == nil || *req.PersonalAccessDisabled) {
+			if ambiguousField && req.NodeQuotas == nil && old.PersonalAccessDisabled && ambiguousAccountTarget(old) && (req.PersonalAccessDisabled == nil || *req.PersonalAccessDisabled) {
 				mapMembershipError(w, db.ErrMultiGroupAmbiguous)
 				return
 			}
@@ -226,7 +238,11 @@ func (s *Server) user(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if u.ID == 0 {
-			u, e = s.store.CreateUser(u)
+			if req.NodeQuotas != nil && len(*req.NodeQuotas) > 0 {
+				u, e = s.store.CreateUserWithNodeQuotas(u, *req.NodeQuotas)
+			} else {
+				u, e = s.store.CreateUser(u)
+			}
 			if e == nil {
 				s.recordUserActivity(r, u.ID, u.Username, "admin", "create", describeUserCreate(u))
 			}
@@ -249,7 +265,7 @@ func (s *Server) user(w http.ResponseWriter, r *http.Request) {
 	identityChanged := old.Username != u.Username || old.UUID != u.UUID || old.Password != u.Password
 	oldStatus := model.UserEffectiveStatus(old, old.Memberships, now)
 	newStatus := model.UserEffectiveStatus(u, u.Memberships, now)
-	if old.ID == 0 || identityChanged || oldStatus != newStatus || old.Status(now) != u.Status(now) || !reflect.DeepEqual(old.Policy, u.Policy) || !reflect.DeepEqual(old.Memberships, u.Memberships) || old.PersonalAccessDisabled != u.PersonalAccessDisabled {
+	if old.ID == 0 || identityChanged || oldStatus != newStatus || old.Status(now) != u.Status(now) || !reflect.DeepEqual(old.Policy, u.Policy) || !reflect.DeepEqual(old.Memberships, u.Memberships) || !reflect.DeepEqual(old.NodeQuotas, u.NodeQuotas) || old.PersonalAccessDisabled != u.PersonalAccessDisabled {
 		kick := newStatus != model.MembershipStatusActive || identityChanged
 		s.goBackground(func() { s.syncUser(old, u, kick, epoch) })
 	}
@@ -334,7 +350,7 @@ func (req *batchUsersRequest) validate() error {
 }
 
 func ambiguousAccountTarget(u model.User) bool {
-	return len(u.Memberships) > 1 || len(u.Memberships) == 1 && !u.PersonalAccessDisabled && u.Memberships[0].QuotaSource == model.QuotaSourceMembership
+	return len(u.NodeQuotas) > 0 || len(u.Memberships) > 1 || len(u.Memberships) == 1 && !u.PersonalAccessDisabled && u.Memberships[0].QuotaSource == model.QuotaSourceMembership
 }
 func resetAccountTraffic(store *db.Store, u model.User) (model.User, error) {
 	if ambiguousAccountTarget(u) {

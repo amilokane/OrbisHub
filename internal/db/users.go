@@ -138,6 +138,11 @@ func (s *Store) AlertUsers() ([]model.User, error) {
 				WHERE gm.user_id = users.id AND gm.status <> 'left'
 				  AND (gm.quota_unlimited = 0 OR gm.expire_at > 0)
 			)
+			OR EXISTS(
+				SELECT 1 FROM user_node_quotas unq
+				WHERE unq.user_id = users.id AND unq.enabled = 1
+				  AND (unq.traffic_limit > 0 OR unq.expire_at > 0)
+			)
 		)
 		ORDER BY id`)
 	if err != nil {
@@ -208,6 +213,7 @@ type UserPatch struct {
 	ClearGroup             bool                `json:"clear_policy_group,omitempty"`
 	PersonalAccessDisabled *bool               `json:"personal_access_disabled,omitempty"`
 	Policy                 *model.AccessPolicy `json:"policy"`
+	NodeQuotas             *[]NodeQuotaInput   `json:"node_quotas,omitempty"`
 	Remark                 *string             `json:"remark"`
 }
 
@@ -450,6 +456,12 @@ func (s *Store) WriteUserPatch(id int64, p UserPatch) error {
 		}
 	}
 
+	if p.NodeQuotas != nil {
+		if err := replaceUserNodeQuotasTx(tx, id, *p.NodeQuotas, nowTime); err != nil {
+			return err
+		}
+	}
+
 	if err := syncUserEntitlementIntervalsTx(tx, id, nowTime.UnixNano(), "user_updated"); err != nil {
 		return err
 	}
@@ -559,6 +571,50 @@ func (s *Store) CreateUser(u model.User) (model.User, error) {
 			int64(1), int64(0), now, now); err != nil {
 			return u, err
 		}
+	}
+	if err := syncUserEntitlementIntervalsTx(tx, u.ID, now.UnixNano(), "user_created"); err != nil {
+		return u, err
+	}
+	if err := tx.Commit(); err != nil {
+		return u, err
+	}
+	return s.GetUser(u.ID)
+}
+
+func (s *Store) CreateUserWithNodeQuotas(u model.User, quotas []NodeQuotaInput) (model.User, error) {
+	if len(quotas) == 0 {
+		return s.CreateUser(u)
+	}
+	p, e := json.Marshal(u.Policy)
+	if e != nil {
+		return u, e
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return u, err
+	}
+	defer tx.Rollback()
+
+	now := time.Now().UTC()
+	u.PolicyGroupID = nil
+	u.PersonalAccessDisabled = true
+	if u.UUID == "" {
+		u.UUID = uuid.NewString()
+	}
+	if u.Password == "" {
+		u.Password = crypto.RandomHex(16)
+	}
+	r, e := tx.Exec(`INSERT INTO users(username,sub_token,uuid,password,enabled,traffic_limit,reset_day,expire_at,suspended_until,policy_group_id,personal_access_disabled,policy_json,remark,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		u.Username, crypto.RandomHex(32), u.UUID, u.Password, u.Enabled, int64(0), u.ResetDay, int64(0), u.SuspendedUntil, nil, true, string(p), u.Remark, now, now)
+	if e != nil {
+		return u, e
+	}
+	u.ID, e = r.LastInsertId()
+	if e != nil {
+		return u, e
+	}
+	if err := replaceUserNodeQuotasTx(tx, u.ID, quotas, now); err != nil {
+		return u, err
 	}
 	if err := syncUserEntitlementIntervalsTx(tx, u.ID, now.UnixNano(), "user_created"); err != nil {
 		return u, err

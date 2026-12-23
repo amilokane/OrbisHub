@@ -42,6 +42,7 @@ export type UserActionsProps = {
   onShare: (user: User) => void;
   onTraffic: (user: User) => void;
   onQuickChange: (user: User, change: QuickChange) => void;
+  onRenewNodeQuotas?: (user: User, nodeId?: number) => void;
   onToggle: (user: User) => void;
   onConfirm: (user: User, action: UserConfirmAction) => void;
 };
@@ -93,30 +94,46 @@ export function UserActions({
   onShare,
   onTraffic,
   onQuickChange,
+  onRenewNodeQuotas,
   onToggle,
   onConfirm,
 }: UserActionsProps & { placement: "table" | "cardMenu" | "cardFooter" }) {
   const { t } = useTranslation();
   const path = settings && localSubscriptionPath(settings, user);
   const portalLabel = t("usersUI.actions.portal");
+  const nodeQuotas = user.node_quotas ?? [];
   const chooseTarget =
+    nodeQuotas.length > 0 ||
     (user.memberships?.length ?? 0) + (user.personal_access_disabled ? 0 : 1) >
-    1;
+      1;
   const quickItems = [
-    ...(user.expire_at
+    ...(nodeQuotas.length > 0 && onRenewNodeQuotas
       ? [
           {
-            id: "plus30",
-            label: t("usersUI.actions.renew", {
-              term: t("usersUI.form.plus30"),
-            }),
+            id: "renew-node-quotas",
+            label:
+              nodeQuotas.length > 1
+                ? t("nodeQuotas.renewHostsAction", { count: nodeQuotas.length })
+                : t("nodeQuotas.renewHostAction"),
             icon: <CalendarPlus size={15} />,
             disabled: busy,
-            onSelect: () =>
-              chooseTarget ? onEdit(user) : onQuickChange(user, "plus30"),
+            onSelect: () => onRenewNodeQuotas(user),
           },
         ]
-      : []),
+      : user.expire_at
+        ? [
+            {
+              id: "plus30",
+              label: t("usersUI.actions.renew", {
+                term: t("usersUI.form.plus30"),
+              }),
+              icon: <CalendarPlus size={15} />,
+              disabled: busy,
+              onSelect: () =>
+                chooseTarget ? onEdit(user) : onQuickChange(user, "plus30"),
+            },
+          ]
+        : []),
     ...(user.traffic_limit
       ? [
           {

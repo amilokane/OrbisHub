@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS entitlement_intervals (
 	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 	membership_id INTEGER REFERENCES group_memberships(id) ON DELETE SET NULL,
 	group_id INTEGER REFERENCES policy_groups(id) ON DELETE SET NULL,
+	node_quota_id INTEGER,
 	node_id INTEGER NOT NULL DEFAULT 0,
 	inbound_id INTEGER NOT NULL DEFAULT 0,
 	priority INTEGER NOT NULL DEFAULT 100,
@@ -402,12 +403,21 @@ func (s *Store) attachMemberships(users []model.User) error {
 	if err != nil {
 		return err
 	}
+	quotasByUser, err := loadNodeQuotasByUserIDs(s.Reader(), ids)
+	if err != nil {
+		return err
+	}
 	now := time.Now().Unix()
 	for i := range users {
 		if ms := byUser[users[i].ID]; len(ms) > 0 {
 			users[i].Memberships = ms
 		} else {
 			users[i].Memberships = nil
+		}
+		if qs := quotasByUser[users[i].ID]; len(qs) > 0 {
+			users[i].NodeQuotas = qs
+		} else {
+			users[i].NodeQuotas = nil
 		}
 		model.SummarizeUserMemberships(&users[i], now)
 	}
@@ -1001,10 +1011,15 @@ func syncUserEntitlementIntervalsTx(tx *sql.Tx, userID int64, nowNs int64, reaso
 		return err
 	}
 	mRows.Close()
+	quotasByUser, err := loadNodeQuotasByUserIDs(tx, []int64{userID})
+	if err != nil {
+		return err
+	}
+	u.NodeQuotas = quotasByUser[userID]
 
 	// Pure personal accounts with no group memberships do not need interval rows;
 	// close any open intervals if the user previously belonged to a group.
-	if len(memberships) == 0 {
+	if len(memberships) == 0 && len(u.NodeQuotas) == 0 {
 		_, err := tx.Exec(`UPDATE entitlement_intervals SET effective_to=? WHERE user_id=? AND effective_to=0`, nowNs, userID)
 		return err
 	}
@@ -1040,6 +1055,7 @@ func syncUserEntitlementIntervalsTx(tx *sql.Tx, userID int64, nowNs int64, reaso
 		nodeID       int64
 		membershipID int64 // 0 for personal
 		groupID      int64
+		nodeQuotaID  int64
 		priority     int
 	}
 	desired := make(map[desiredKey]desiredVal)
@@ -1057,22 +1073,23 @@ func syncUserEntitlementIntervalsTx(tx *sql.Tx, userID int64, nowNs int64, reaso
 			nodeID:       n.ID,
 			membershipID: win.MembershipID,
 			groupID:      win.GroupID,
+			nodeQuotaID:  win.NodeQuotaID,
 			priority:     win.Priority,
 		}
 	}
 
-	openRows, err := tx.Query(`SELECT id, COALESCE(membership_id,0), COALESCE(group_id,0), inbound_id, priority FROM entitlement_intervals WHERE user_id=? AND effective_to=0`, userID)
+	openRows, err := tx.Query(`SELECT id, COALESCE(membership_id,0), COALESCE(group_id,0), COALESCE(node_quota_id,0), inbound_id, priority FROM entitlement_intervals WHERE user_id=? AND effective_to=0`, userID)
 	if err != nil {
 		return err
 	}
 	type openInterval struct {
-		id, membershipID, groupID, inboundID int64
-		priority                             int
+		id, membershipID, groupID, nodeQuotaID, inboundID int64
+		priority                                          int
 	}
 	var opens []openInterval
 	for openRows.Next() {
 		var oi openInterval
-		if err := openRows.Scan(&oi.id, &oi.membershipID, &oi.groupID, &oi.inboundID, &oi.priority); err != nil {
+		if err := openRows.Scan(&oi.id, &oi.membershipID, &oi.groupID, &oi.nodeQuotaID, &oi.inboundID, &oi.priority); err != nil {
 			openRows.Close()
 			return err
 		}
@@ -1087,7 +1104,7 @@ func syncUserEntitlementIntervalsTx(tx *sql.Tx, userID int64, nowNs int64, reaso
 	keep := make(map[int64]bool)
 	for _, oi := range opens {
 		d, ok := desired[desiredKey{inboundID: oi.inboundID}]
-		if ok && d.membershipID == oi.membershipID && d.groupID == oi.groupID && d.priority == oi.priority {
+		if ok && d.membershipID == oi.membershipID && d.groupID == oi.groupID && d.nodeQuotaID == oi.nodeQuotaID && d.priority == oi.priority {
 			keep[oi.inboundID] = true
 			continue
 		}
@@ -1107,10 +1124,14 @@ func syncUserEntitlementIntervalsTx(tx *sql.Tx, userID int64, nowNs int64, reaso
 		if d.groupID > 0 {
 			gid = d.groupID
 		}
+		var quotaID any
+		if d.nodeQuotaID > 0 {
+			quotaID = d.nodeQuotaID
+		}
 		if _, err := tx.Exec(`
-			INSERT INTO entitlement_intervals(user_id,membership_id,group_id,node_id,inbound_id,priority,effective_from,effective_to,reason,created_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?)`,
-			userID, mid, gid, d.nodeID, k.inboundID, d.priority, nowNs, int64(0), reason, nowUTC); err != nil {
+			INSERT INTO entitlement_intervals(user_id,membership_id,group_id,node_quota_id,node_id,inbound_id,priority,effective_from,effective_to,reason,created_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+			userID, mid, gid, quotaID, d.nodeID, k.inboundID, d.priority, nowNs, int64(0), reason, nowUTC); err != nil {
 			return err
 		}
 	}

@@ -70,7 +70,10 @@ type EntitlementSource struct {
 	MembershipID   int64        `json:"membership_id"`
 	GroupID        int64        `json:"group_id"`
 	GroupName      string       `json:"group_name,omitempty"`
-	Kind           string       `json:"kind"` // "personal" | "group"
+	NodeQuotaID    int64        `json:"node_quota_id,omitempty"`
+	NodeID         int64        `json:"node_id,omitempty"`
+	NodeName       string       `json:"node_name,omitempty"`
+	Kind           string       `json:"kind"` // "personal" | "group" | "node_quota"
 	Source         string       `json:"source"`
 	Status         string       `json:"status"`
 	Usable         bool         `json:"usable"`
@@ -268,7 +271,7 @@ func membershipUsableStatus(status string) bool {
 // UserEntitlementSources returns all non-left entitlement sources (personal + groups)
 // sorted deterministically by (Priority ASC, finite ExpireAt ASC with permanent last, MembershipID ASC).
 func UserEntitlementSources(u User, memberships []GroupMembership, now int64) []EntitlementSource {
-	out := make([]EntitlementSource, 0, len(memberships)+1)
+	out := make([]EntitlementSource, 0, len(memberships)+len(u.NodeQuotas)+1)
 	if u.HasPersonalAccess() {
 		st := u.Status(now)
 		out = append(out, EntitlementSource{
@@ -288,6 +291,32 @@ func UserEntitlementSources(u User, memberships []GroupMembership, now int64) []
 			DownloadUsed:   u.DownloadUsed,
 			ResetDay:       u.ResetDay,
 			Policy:         u.Policy,
+		})
+	}
+	for _, q := range u.NodeQuotas {
+		st := NodeQuotaEffectiveStatus(u, q, now)
+		out = append(out, EntitlementSource{
+			NodeQuotaID:    q.ID,
+			NodeID:         q.NodeID,
+			NodeName:       q.NodeName,
+			Kind:           "node_quota",
+			Source:         "node_quota",
+			Status:         st,
+			Usable:         st == MembershipStatusActive,
+			Priority:       50,
+			ExpireAt:       q.ExpireAt,
+			QuotaSource:    "node_quota",
+			QuotaUnlimited: q.TrafficLimit == 0,
+			TrafficLimit:   q.TrafficLimit,
+			TrafficUsed:    q.TrafficUsed,
+			UploadUsed:     q.UploadUsed,
+			DownloadUsed:   q.DownloadUsed,
+			ResetDay:       NodeQuotaEffectiveResetDay(q),
+			Policy: AccessPolicy{
+				Mode:          "filtered",
+				NodeIDs:       []int64{q.NodeID},
+				RequireNodeID: true,
+			},
 		})
 	}
 	for _, m := range memberships {
@@ -540,13 +569,25 @@ func SummarizeUserMemberships(u *User, now int64) {
 	if u == nil {
 		return
 	}
-	if u.PersonalAccessDisabled && len(u.Memberships) == 1 && u.Memberships[0].QuotaSource == QuotaSourceMembership {
+	if u.PersonalAccessDisabled && len(u.Memberships) == 1 && len(u.NodeQuotas) == 0 && u.Memberships[0].QuotaSource == QuotaSourceMembership {
 		m := u.Memberships[0]
 		u.TrafficUsed, u.UploadUsed, u.DownloadUsed = m.TrafficUsed, m.UploadUsed, m.DownloadUsed
 		u.ResetDay, u.LastResetAt, u.ExpireAt, u.TrafficLimit = m.ResetDay, m.LastResetAt, m.ExpireAt, m.TrafficLimit
 	}
 	var nextExpire int64
 	attention := 0
+	for i := range u.NodeQuotas {
+		q := &u.NodeQuotas[i]
+		q.EffectiveResetDay = NodeQuotaEffectiveResetDay(*q)
+		q.EffectiveStatus = NodeQuotaEffectiveStatus(*u, *q, now)
+		if q.EffectiveStatus == MembershipStatusActive {
+			if q.ExpireAt > 0 && (nextExpire == 0 || q.ExpireAt < nextExpire) {
+				nextExpire = q.ExpireAt
+			}
+		} else {
+			attention++
+		}
+	}
 	for i := range u.Memberships {
 		m := &u.Memberships[i]
 		m.EffectiveStatus = MembershipEffectiveStatus(*u, *m, now)

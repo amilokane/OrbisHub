@@ -64,7 +64,7 @@ type peer struct {
 	lastSeenAt              time.Time                      // latest heartbeat time in memory, guarded by WSManager.mu
 	lastSeenSavedAt         time.Time                      // last time last_seen_at was persisted to SQLite, guarded by WSManager.mu
 	configs                 map[string]kernelSyncState     // desired state for this session, guarded by WSManager.mu
-	pendingRuntimes         map[string]*pendingKernelRuntime
+	pendingRuntimes         map[string]*model.RuntimeAuthSnapshot
 	checkingConfigs         bool
 	nextDiscovery           time.Time
 	supportsStop            bool
@@ -373,9 +373,10 @@ func (m *WSManager) merge(n *model.Node) {
 		mergeRouteLabels(latest.Points, route)
 		n.Latency = &latest
 	}
-	n.AccessLogs, n.SyncResults = nil, nil
+	n.AccessLogs, n.SyncResults, n.TrafficOutbox = nil, nil, nil
 	if q := m.peers[n.ID]; q != nil {
 		n.AccessLogs = q.metrics.AccessLogs
+		n.TrafficOutbox = q.metrics.TrafficOutbox
 		n.SyncResults = make(map[string]model.SyncResult, len(q.configs)+1)
 		for kind, state := range q.configs {
 			n.SyncResults[kind] = state.result
@@ -593,6 +594,14 @@ func (s *Server) receive(id int64, q *peer, env p.Envelope) bool {
 		if json.Unmarshal(env.Payload, &h) != nil {
 			return false
 		}
+		// Older agents sent raw database errors, which can contain local paths.
+		if st := h.TrafficOutbox; st != nil {
+			switch st.LastPersistError {
+			case "", "full", "readonly", "busy", "io":
+			default:
+				st.LastPersistError = "write"
+			}
+		}
 		metrics = &h
 		kernels = h.Kernels
 	}
@@ -628,7 +637,7 @@ func (s *Server) receive(id int64, q *peer, env p.Envelope) bool {
 	var peerStartupID string
 	var peerSessionID string
 	var peerAgentVer string
-	var readySnapshots []model.RuntimeAuthSnapshot
+	var readySnapshots []*model.RuntimeAuthSnapshot
 	switch env.Type {
 	case p.Heartbeat:
 		q.metrics = *metrics
@@ -646,18 +655,8 @@ func (s *Server) receive(id int64, q *peer, env p.Envelope) bool {
 				if !rt.Running || rt.ConfigHash == "" {
 					continue
 				}
-				pr := q.pendingRuntimes[kind]
-				if pr != nil && pr.acked && pr.expectedHash == rt.ConfigHash {
-					readySnapshots = append(readySnapshots, model.RuntimeAuthSnapshot{
-						NodeID:        id,
-						KernelType:    kind,
-						ConfirmedHash: rt.ConfigHash,
-						SessionID:     q.sessionID,
-						ConfirmedAt:   q.lastHeartbeatAt.Unix(),
-						InboundIDs:    slices.Clone(pr.inboundIDs),
-						Grants:        cloneGrantMap(pr.grants),
-					})
-					delete(q.pendingRuntimes, kind)
+				if snap := q.pendingRuntimes[kind]; snap != nil && snap.ConfirmedHash == rt.ConfigHash {
+					readySnapshots = append(readySnapshots, snap)
 				}
 			}
 		}
@@ -819,9 +818,15 @@ func (s *Server) receive(id int64, q *peer, env p.Envelope) bool {
 		}
 	}
 	for _, snap := range readySnapshots {
-		if err := s.store.ConfirmKernelRuntimeSnapshot(snap); err != nil {
+		if err := s.confirmRuntime(q, *snap); err != nil {
+			// Retain the snapshot for retry on the next matching heartbeat.
 			continue
 		}
+		m.mu.Lock()
+		if q.pendingRuntimes[snap.KernelType] == snap {
+			delete(q.pendingRuntimes, snap.KernelType)
+		}
+		m.mu.Unlock()
 	}
 	if becomeReady {
 		_ = s.store.RecordEnrollmentHeartbeatReady(id, activeEnrollID, peerSessionID, peerAgentVer)

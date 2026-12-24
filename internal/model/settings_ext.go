@@ -25,13 +25,22 @@ type BackupScheduleConfig struct {
 }
 
 type BackupRunState struct {
-	LastSuccessAt     int64  `json:"last_success_at,omitempty"`
-	LastFullAttemptAt int64  `json:"last_full_attempt_at,omitempty"`
-	NextRetryAt       int64  `json:"next_retry_at,omitempty"`
-	RetryTargets      string `json:"retry_targets,omitempty"`
-	LastRunAt         int64  `json:"last_run_at,omitempty"`
-	LastStatus        string `json:"last_status,omitempty"`
-	LastError         string `json:"last_error,omitempty"`
+	LastCapacity      BackupCapacity `json:"last_capacity,omitzero"`
+	LastSuccessAt     int64          `json:"last_success_at,omitempty"`
+	LastFullAttemptAt int64          `json:"last_full_attempt_at,omitempty"`
+	NextRetryAt       int64          `json:"next_retry_at,omitempty"`
+	RetryTargets      string         `json:"retry_targets,omitempty"`
+	LastRunAt         int64          `json:"last_run_at,omitempty"`
+	LastStatus        string         `json:"last_status,omitempty"`
+	LastError         string         `json:"last_error,omitempty"`
+}
+
+// BackupCapacity measures the JSON before encryption and base64 expansion.
+type BackupCapacity struct {
+	JSONBytes         int64  `json:"json_bytes,omitempty"`
+	LargestTable      string `json:"largest_table,omitempty"`
+	LargestTableBytes int64  `json:"largest_table_bytes,omitempty"`
+	LimitExceeded     bool   `json:"limit_exceeded,omitempty"`
 }
 
 func DefaultBackupScheduleConfig() BackupScheduleConfig {

@@ -15,6 +15,8 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import {
+  ApiError,
+  type BackupCapacity,
   type BackupScheduleConfig,
   type BackupSnapshot,
   type Settings,
@@ -51,24 +53,46 @@ interface BackupPreview {
   overwritten?: Record<string, number>;
 }
 
-function defaultSchedule(cfg?: BackupScheduleConfig): BackupScheduleConfig {
+type ScheduleDraft = Pick<
+  BackupScheduleConfig,
+  | "enabled"
+  | "interval"
+  | "retention"
+  | "passphrase"
+  | "target_local"
+  | "target_telegram"
+>;
+
+function defaultSchedule(cfg?: BackupScheduleConfig): ScheduleDraft {
   return {
     enabled: cfg?.enabled ?? false,
     interval: cfg?.interval === "weekly" ? "weekly" : "daily",
     retention: cfg?.retention || 7,
     passphrase: "",
-    passphrase_configured: cfg?.passphrase_configured,
     target_local: cfg?.target_local ?? true,
     target_telegram: cfg?.target_telegram ?? false,
-    target_webdav: false,
-    webdav_url: "",
-    webdav_username: "",
-    webdav_password: "",
-    webdav_password_configured: false,
-    last_run_at: cfg?.last_run_at,
-    last_status: cfg?.last_status,
-    last_error: cfg?.last_error,
   };
+}
+
+function CapacityNotice({ capacity }: { capacity?: BackupCapacity }) {
+  const { t } = useTranslation();
+  const size = capacity?.json_bytes ?? 0;
+  if (!capacity?.limit_exceeded && size < 48 * 1024 * 1024) return null;
+  const table = capacity?.largest_table ?? "";
+  return (
+    <div className="backupDetails" aria-live="polite">
+      <strong>
+        {capacity?.limit_exceeded
+          ? t("backupSettings.tooLarge")
+          : t("backupSettings.nearLimit", {
+              size: (size / 1024 ** 2).toFixed(1),
+              table: t(`backupSettings.tables.${table}`, table),
+              tableSize: bytes(capacity?.largest_table_bytes ?? 0),
+            })}
+      </strong>
+      <p className="backupNotice">{t("backupSettings.sqliteSnapshot")}</p>
+    </div>
+  );
 }
 
 export function BackupSettingsTab({
@@ -90,15 +114,14 @@ export function BackupSettingsTab({
   const [exportPassphrase, setExportPassphrase] = useState("");
   const [restorePassphrase, setRestorePassphrase] = useState("");
   const [exporting, setExporting] = useState(false);
+  const [exportCapacity, setExportCapacity] = useState<BackupCapacity>();
   const [restoring, setRestoring] = useState(false);
 
-  const [schedDraft, setSchedDraft] = useState<BackupScheduleConfig | null>(
-    null,
-  );
+  const [schedDraft, setSchedDraft] = useState<ScheduleDraft | null>(null);
   const [retentionText, setRetentionText] = useState<string | null>(null);
   const schedule = schedDraft ?? defaultSchedule(settings?.backup_schedule);
   const schedDirty = schedDraft !== null || retentionText !== null;
-  const patchSchedule = (p: Partial<BackupScheduleConfig>) =>
+  const patchSchedule = (p: Partial<ScheduleDraft>) =>
     setSchedDraft((cur) => ({ ...(cur ?? schedule), ...p }));
 
   useEffect(() => {
@@ -119,7 +142,7 @@ export function BackupSettingsTab({
         ? Math.min(90, Math.max(1, parsed))
         : schedule.retention;
       return api<Settings>("settings", "PUT", {
-        backup_schedule: { ...schedule, target_webdav: false, retention },
+        backup_schedule: { ...schedule, retention },
       });
     },
     onSuccess: (updated) => {
@@ -216,12 +239,18 @@ export function BackupSettingsTab({
 
   async function exportFile() {
     setExporting(true);
+    setExportCapacity(undefined);
     try {
-      await downloadBackup(
+      const capacity = await downloadBackup(
         exportPassphrase,
         settings?.backup_passphrase_base64,
       );
+      setExportCapacity(capacity);
     } catch (err) {
+      if (err instanceof ApiError && err.code === "backup_too_large") {
+        setExportCapacity({ limit_exceeded: true });
+        return;
+      }
       toast.error(err instanceof Error ? err.message : t("failed"));
     } finally {
       setExporting(false);
@@ -247,6 +276,7 @@ export function BackupSettingsTab({
       if (nextURL !== undefined && followPublicMount(hubPublicURL, nextURL))
         return;
       selectedFile.current = null;
+      setExportCapacity(undefined);
       setFilename("");
       setPreview(null);
       setConfirmed(false);
@@ -289,6 +319,7 @@ export function BackupSettingsTab({
               disabled={exporting || restoring}
             />
           </div>
+          <CapacityNotice capacity={exportCapacity} />
           <div className="backupCardFoot">
             <Button
               className="primary sm"
@@ -505,7 +536,9 @@ export function BackupSettingsTab({
             {schedule.enabled && (
               <Button
                 className="subtle sm"
-                disabled={runNow.isPending || saveSchedule.isPending}
+                disabled={
+                  runNow.isPending || saveSchedule.isPending || schedDirty
+                }
                 onClick={() => runNow.mutate()}
               >
                 <Play size={13} aria-hidden="true" />
@@ -524,6 +557,7 @@ export function BackupSettingsTab({
           </div>
         }
       >
+        <CapacityNotice capacity={savedStatus?.last_capacity} />
         {showScheduleBody || snapshotItems.length > 0 ? (
           <>
             {showScheduleBody && (
@@ -534,11 +568,12 @@ export function BackupSettingsTab({
                   saveSchedule.mutate();
                 }}
               >
-                {savedStatus?.last_error && (
-                  <p className="settingsFieldError" role="alert">
-                    {savedStatus.last_error}
-                  </p>
-                )}
+                {savedStatus?.last_error &&
+                  !savedStatus.last_capacity?.limit_exceeded && (
+                    <p className="settingsFieldError" role="alert">
+                      {savedStatus.last_error}
+                    </p>
+                  )}
 
                 <div className="backupScheduleGrid">
                   <div className="settingsFieldBlock">
@@ -595,7 +630,7 @@ export function BackupSettingsTab({
                       <Label htmlFor="backup-sched-pass">
                         {t("backupSettings.schedule.passphrase")}
                       </Label>
-                      {schedule.passphrase_configured && (
+                      {savedStatus?.passphrase_configured && (
                         <Badge className="success">
                           <Lock size={11} aria-hidden="true" />
                           {t("backupSettings.schedule.encrypted")}
@@ -608,7 +643,7 @@ export function BackupSettingsTab({
                       autoComplete="new-password"
                       value={schedule.passphrase}
                       placeholder={
-                        schedule.passphrase_configured
+                        savedStatus?.passphrase_configured
                           ? t("backupSettings.schedule.passphraseKeep")
                           : t("backupSettings.exportPassphrasePlaceholder")
                       }
@@ -638,11 +673,16 @@ export function BackupSettingsTab({
                     />
                     <span>{t("backupSettings.schedule.targetTelegram")}</span>
                   </Label>
+                  {savedStatus?.target_webdav && (
+                    <Badge className="info">
+                      {t("backupSettings.schedule.targetWebdav")}
+                    </Badge>
+                  )}
                 </div>
 
                 {schedule.target_telegram &&
                   !schedule.passphrase.trim() &&
-                  !schedule.passphrase_configured && (
+                  !savedStatus?.passphrase_configured && (
                     <p role="alert" className="settingsFieldError">
                       {t("backupSettings.telegramEncryption")}
                     </p>

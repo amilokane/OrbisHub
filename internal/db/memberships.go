@@ -986,6 +986,16 @@ func (s *Store) LeaveGroupMembership(id int64, expectedRevision *int64, activity
 // syncUserEntitlementIntervalsTx maintains effective attribution intervals [effective_from, effective_to)
 // for each (user, inbound) so delayed traffic reports can resolve historical attribution accurately.
 func syncUserEntitlementIntervalsTx(tx *sql.Tx, userID int64, nowNs int64, reason string) error {
+	return syncGrantIntervalsTx(tx, userID, nowNs, reason, nil)
+}
+
+// Both IDs are zero for the user's personal allowance.
+type grantID struct {
+	nodeQuotaID  int64
+	membershipID int64
+}
+
+func syncGrantIntervalsTx(tx *sql.Tx, userID int64, nowNs int64, reason string, exhaustedAt map[grantID]int64) error {
 	u, err := scanUser(tx.QueryRow(`SELECT `+userCols+`,0,0,NULL FROM users WHERE id=?`, userID), false)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -1020,7 +1030,7 @@ func syncUserEntitlementIntervalsTx(tx *sql.Tx, userID int64, nowNs int64, reaso
 	// Pure personal accounts with no group memberships do not need interval rows;
 	// close any open intervals if the user previously belonged to a group.
 	if len(memberships) == 0 && len(u.NodeQuotas) == 0 {
-		_, err := tx.Exec(`UPDATE entitlement_intervals SET effective_to=? WHERE user_id=? AND effective_to=0`, nowNs, userID)
+		_, err := tx.Exec(`UPDATE entitlement_intervals SET effective_to=CASE WHEN effective_from>? THEN effective_from ELSE ? END WHERE user_id=? AND effective_to=0`, nowNs, nowNs, userID)
 		return err
 	}
 
@@ -1052,6 +1062,7 @@ func syncUserEntitlementIntervalsTx(tx *sql.Tx, userID int64, nowNs int64, reaso
 		inboundID int64
 	}
 	type desiredVal struct {
+		createdAt    time.Time
 		nodeID       int64
 		membershipID int64 // 0 for personal
 		groupID      int64
@@ -1070,6 +1081,7 @@ func syncUserEntitlementIntervalsTx(tx *sql.Tx, userID int64, nowNs int64, reaso
 		}
 		win := matched[0]
 		desired[desiredKey{inboundID: in.ID}] = desiredVal{
+			createdAt:    win.CreatedAt,
 			nodeID:       n.ID,
 			membershipID: win.MembershipID,
 			groupID:      win.GroupID,
@@ -1078,18 +1090,18 @@ func syncUserEntitlementIntervalsTx(tx *sql.Tx, userID int64, nowNs int64, reaso
 		}
 	}
 
-	openRows, err := tx.Query(`SELECT id, COALESCE(membership_id,0), COALESCE(group_id,0), COALESCE(node_quota_id,0), inbound_id, priority FROM entitlement_intervals WHERE user_id=? AND effective_to=0`, userID)
+	openRows, err := tx.Query(`SELECT id, COALESCE(membership_id,0), COALESCE(group_id,0), COALESCE(node_quota_id,0), inbound_id, priority, effective_from FROM entitlement_intervals WHERE user_id=? AND effective_to=0`, userID)
 	if err != nil {
 		return err
 	}
 	type openInterval struct {
-		id, membershipID, groupID, nodeQuotaID, inboundID int64
-		priority                                          int
+		id, membershipID, groupID, nodeQuotaID, inboundID, effectiveFrom int64
+		priority                                                         int
 	}
 	var opens []openInterval
 	for openRows.Next() {
 		var oi openInterval
-		if err := openRows.Scan(&oi.id, &oi.membershipID, &oi.groupID, &oi.nodeQuotaID, &oi.inboundID, &oi.priority); err != nil {
+		if err := openRows.Scan(&oi.id, &oi.membershipID, &oi.groupID, &oi.nodeQuotaID, &oi.inboundID, &oi.priority, &oi.effectiveFrom); err != nil {
 			openRows.Close()
 			return err
 		}
@@ -1102,21 +1114,48 @@ func syncUserEntitlementIntervalsTx(tx *sql.Tx, userID int64, nowNs int64, reaso
 	openRows.Close()
 
 	keep := make(map[int64]bool)
+	nextFrom := make(map[int64]int64)
 	for _, oi := range opens {
 		d, ok := desired[desiredKey{inboundID: oi.inboundID}]
 		if ok && d.membershipID == oi.membershipID && d.groupID == oi.groupID && d.nodeQuotaID == oi.nodeQuotaID && d.priority == oi.priority {
 			keep[oi.inboundID] = true
 			continue
 		}
-		if _, err := tx.Exec(`UPDATE entitlement_intervals SET effective_to=? WHERE id=?`, nowNs, oi.id); err != nil {
-			return err
+		closeAt := nowNs
+		// A backlog spans multiple committed batches. The exhausting sample
+		// belongs to the old grant, subsequent samples to its successor. Only
+		// adjust an interval that actually contained the exhausting sample.
+		grant := grantID{nodeQuotaID: oi.nodeQuotaID, membershipID: oi.membershipID}
+		if at, ok := exhaustedAt[grant]; ok && at >= oi.effectiveFrom && at < nowNs {
+			closeAt = at + 1
+			// A newly added fallback cannot be charged for older samples.
+			if !d.createdAt.IsZero() {
+				closeAt = max(closeAt, min(d.createdAt.UnixNano(), nowNs))
+			}
+		}
+		if oi.effectiveFrom >= closeAt {
+			closeAt = oi.effectiveFrom
+			if _, err := tx.Exec(`DELETE FROM entitlement_intervals WHERE id=?`, oi.id); err != nil {
+				return err
+			}
+		} else {
+			if _, err := tx.Exec(`UPDATE entitlement_intervals SET effective_to=? WHERE id=?`, closeAt, oi.id); err != nil {
+				return err
+			}
+		}
+		if closeAt > nextFrom[oi.inboundID] {
+			nextFrom[oi.inboundID] = closeAt
 		}
 	}
-	nowUTC := time.Unix(0, nowNs).UTC()
 	for k, d := range desired {
 		if keep[k.inboundID] {
 			continue
 		}
+		startNs := nowNs
+		if boundary, ok := nextFrom[k.inboundID]; ok {
+			startNs = boundary
+		}
+		startUTC := time.Unix(0, startNs).UTC()
 		var mid, gid any
 		if d.membershipID > 0 {
 			mid = d.membershipID
@@ -1131,7 +1170,7 @@ func syncUserEntitlementIntervalsTx(tx *sql.Tx, userID int64, nowNs int64, reaso
 		if _, err := tx.Exec(`
 			INSERT INTO entitlement_intervals(user_id,membership_id,group_id,node_quota_id,node_id,inbound_id,priority,effective_from,effective_to,reason,created_at)
 			VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-			userID, mid, gid, quotaID, d.nodeID, k.inboundID, d.priority, nowNs, int64(0), reason, nowUTC); err != nil {
+			userID, mid, gid, quotaID, d.nodeID, k.inboundID, d.priority, startNs, int64(0), reason, startUTC); err != nil {
 			return err
 		}
 	}
@@ -1253,6 +1292,7 @@ func patchMemberQuotaTx(tx *sql.Tx, u model.User, m model.GroupMembership, p Use
 // Reconcile current grants after restoring a snapshot while preserving closed history.
 func rebuildEntitlements(ctx context.Context, tx *sql.Tx) error {
 	rows, err := tx.QueryContext(ctx, `SELECT user_id FROM group_memberships WHERE status<>'left'
+        UNION SELECT user_id FROM user_node_quotas
         UNION SELECT user_id FROM entitlement_intervals WHERE effective_to=0`)
 	if err != nil {
 		return err

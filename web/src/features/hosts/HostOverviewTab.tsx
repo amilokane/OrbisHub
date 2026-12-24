@@ -1,5 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
-import { Globe, Loader2, Sparkles, TriangleAlert } from "lucide-react";
+import { Globe, Info, Loader2, Sparkles, TriangleAlert } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -8,6 +8,7 @@ import {
   type Node,
   type Settings,
   api,
+  bytes,
   client,
 } from "../../api";
 import { ErrorState } from "../../components/common";
@@ -138,6 +139,73 @@ function HostAddressDetectCard({ node }: { node: Node }) {
   );
 }
 
+function TrafficStatus({ node }: { node: Node }) {
+  const { t, i18n } = useTranslation();
+  const stats = node.traffic_outbox;
+  if (!node.online || !stats) return null;
+
+  const error = stats.last_persist_error;
+  const loss = !!stats.dropped_samples || !!stats.overflow_batches;
+  const queued = stats.queued_batches ?? 0;
+  // Each of the two kernels can have one fresh batch in a normal report cycle.
+  if (!error && !loss && queued <= 2) return null;
+
+  const lastLoss = (seconds?: number) =>
+    seconds
+      ? t("hostDetail.outbox.lastLoss", {
+          time: new Date(seconds * 1000).toLocaleString(i18n.language),
+        })
+      : "";
+  return (
+    <div
+      className="overviewSyncWarnings"
+      data-tone={loss ? "loss" : error ? "warning" : "info"}
+      role={error ? "alert" : "status"}
+    >
+      {loss || error ? (
+        <TriangleAlert size={15} aria-hidden="true" />
+      ) : (
+        <Info size={15} aria-hidden="true" />
+      )}
+      <div>
+        {error && (
+          <span>
+            <strong>{t("hostDetail.outbox.failed")}</strong>
+            {" · "}
+            {t(`hostDetail.outbox.${error}`)}
+            {" · "}
+            {t("hostDetail.outbox.pending", {
+              samples: stats.pending_samples ?? 0,
+              failures: stats.persist_failures ?? 0,
+            })}
+          </span>
+        )}
+        {queued > 0 && <span>{t("hostDetail.outbox.queued", { queued })}</span>}
+        {!!stats.dropped_samples && (
+          <span>
+            {t("hostDetail.outbox.dropped", {
+              samples: stats.dropped_samples,
+              up: bytes(stats.dropped_upload ?? 0),
+              down: bytes(stats.dropped_download ?? 0),
+            })}
+            {lastLoss(stats.last_dropped_at)}
+          </span>
+        )}
+        {!!stats.overflow_batches && (
+          <span>
+            {t("hostDetail.outbox.overflow", {
+              batches: stats.overflow_batches,
+              up: bytes(stats.overflow_upload ?? 0),
+              down: bytes(stats.overflow_download ?? 0),
+            })}
+            {lastLoss(stats.last_overflow_at)}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function SyncWarnings({ node }: { node: Node }) {
   const { t, i18n } = useTranslation();
   const warnings = Object.entries(node.sync_results ?? {}).flatMap(
@@ -185,6 +253,7 @@ export function HostOverviewTab({
   return (
     <div className="overviewLayout">
       <SyncWarnings node={node} />
+      <TrafficStatus node={node} />
       <HostAddressDetectCard node={node} />
       <HostOverviewKpis node={node} />
       <div className="overviewDiagGrid">

@@ -78,10 +78,6 @@ func (s *Server) listKernelReleases(w http.ResponseWriter, r *http.Request) {
 
 var defaultKernelReleaseClient = notify.SafeHTTPClient()
 
-func fetchKernelReleases(ctx context.Context, client *http.Client, repo, minVersion string) ([]KernelRelease, error) {
-	return fetchKernelReleasesWithProxy(ctx, client, repo, minVersion, "")
-}
-
 func fetchKernelReleasesWithProxy(ctx context.Context, client *http.Client, repo, minVersion, githubProxy string) ([]KernelRelease, error) {
 	if client == nil {
 		client = defaultKernelReleaseClient

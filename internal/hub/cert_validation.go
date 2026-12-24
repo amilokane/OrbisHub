@@ -1,10 +1,8 @@
 package hub
 
 import (
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -137,13 +135,5 @@ func EnrichCertificateStatus(c *model.Certificate, now time.Time) {
 // CertificateFingerprint returns a deterministic SHA-256 fingerprint of a certificate's
 // leaf material so runtime verification can detect certificate rotations.
 func CertificateFingerprint(c model.Certificate) string {
-	h := sha256.New()
-	if leaf, err := ParseCertificateLeaf(c); err == nil {
-		_, _ = h.Write(leaf.Raw)
-		return hex.EncodeToString(h.Sum(nil))[:24]
-	}
-	_, _ = h.Write([]byte(c.CertPEM))
-	_, _ = h.Write([]byte("|"))
-	_, _ = h.Write([]byte(c.KeyPEM))
-	return hex.EncodeToString(h.Sum(nil))[:24]
+	return model.CertificateFingerprint(c)
 }

@@ -100,19 +100,23 @@ type process struct {
 	done chan struct{}
 	err  error
 }
+
+const maxRestartFailures = 5
+
 type managed struct {
-	opMu      sync.Mutex
-	mu        sync.Mutex
-	kind      string
-	collector TrafficCollector
-	access    AccessLogCollector
-	driver    KernelDriver
-	dir, bin  string
-	proc      *process
-	retry     *time.Timer
-	failures  int
-	logs      ring
-	state     p.KernelRuntimeInfo
+	opMu        sync.Mutex
+	mu          sync.Mutex
+	kind        string
+	collector   TrafficCollector
+	access      AccessLogCollector
+	driver      KernelDriver
+	dir, bin    string
+	proc        *process
+	retry       *time.Timer
+	failures    int
+	failureHash string
+	logs        ring
+	state       p.KernelRuntimeInfo
 }
 type MultiKernelSupervisor struct {
 	clearPortHops func(context.Context) error
@@ -221,6 +225,10 @@ func (k *managed) start() error {
 		if k.proc == q {
 			if time.Since(started) >= time.Minute {
 				k.failures = 0
+				k.failureHash = ""
+			}
+			if k.state.ConfigHash != "" {
+				k.failureHash = k.state.ConfigHash
 			}
 			k.state.LastError = fmt.Sprintf("kernel exited: %v", q.err)
 			k.scheduleRestart(q)
@@ -232,7 +240,8 @@ func (k *managed) start() error {
 // Caller holds mu. A stop, config replacement, or explicit restart invalidates
 // the process pointer before a scheduled retry can run.
 func (k *managed) scheduleRestart(q *process) {
-	if k.failures >= 5 {
+	if k.failures >= maxRestartFailures {
+		k.state.LastError = fmt.Sprintf("kernel restart limit reached (%d crashes): %v", k.failures, q.err)
 		return
 	}
 	delay := time.Second << k.failures
@@ -252,17 +261,24 @@ func (k *managed) scheduleRestart(q *process) {
 		}
 	})
 }
-func (k *managed) stop() {
+func (k *managed) stopProcessOnly() {
 	if k.retry != nil {
 		k.retry.Stop()
 		k.retry = nil
 	}
-	k.failures = 0
 	if k.proc != nil {
 		k.collector.sampleBeforeStop()
 		stopProcess(k.proc.cmd.Process, k.proc.done)
 		k.proc = nil
 	}
+}
+func (k *managed) resetRestartBudget() {
+	k.failures = 0
+	k.failureHash = ""
+}
+func (k *managed) stop() {
+	k.stopProcessOnly()
+	k.resetRestartBudget()
 }
 
 // Pull counters while the stats endpoint is still reachable. Streaming
@@ -339,10 +355,10 @@ func (k *managed) launch(ctx context.Context, window time.Duration) error {
 	select {
 	case <-k.proc.done:
 		err := fmt.Errorf("kernel exited: %v: %s", k.proc.err, strings.Join(k.logs.tail(4), "\n"))
-		k.stop()
+		k.stopProcessOnly()
 		return err
 	case <-ctx.Done():
-		k.stop()
+		k.stopProcessOnly()
 		return ctx.Err()
 	case <-time.After(window):
 		return nil
@@ -356,12 +372,26 @@ func (s *MultiKernelSupervisor) ApplyConfig(ctx context.Context, v p.PushKernelC
 	k.opMu.Lock()
 	defer k.opMu.Unlock()
 	k.mu.Lock()
-	if k.proc != nil && v.ConfigHash != "" && k.state.ConfigHash == v.ConfigHash {
+	sameHash := v.ConfigHash != "" && k.state.ConfigHash == v.ConfigHash
+	if k.proc != nil && sameHash {
 		select {
 		case <-k.proc.done:
 		default:
 			k.mu.Unlock()
 			return nil
+		}
+	}
+	if sameHash && k.failureHash == v.ConfigHash {
+		if k.failures >= maxRestartFailures {
+			msg := fmt.Errorf("restart limit reached (%d crashes) for unchanged config; update config or manually restart kernel", k.failures)
+			k.state.LastError = msg.Error()
+			k.mu.Unlock()
+			return msg
+		}
+		if k.retry != nil {
+			msg := fmt.Errorf("kernel crash backoff in progress (attempt %d/%d)", k.failures, maxRestartFailures)
+			k.mu.Unlock()
+			return msg
 		}
 	}
 	version := k.state.Version
@@ -440,7 +470,22 @@ func (s *MultiKernelSupervisor) ApplyConfig(ctx context.Context, v p.PushKernelC
 	}
 	live := filepath.Join(k.dir, "certs")
 	old := filepath.Join(stage, "old-certs")
-	k.stop()
+	if sameHash {
+		if k.failureHash == v.ConfigHash {
+			if k.failures >= maxRestartFailures {
+				return fmt.Errorf("restart limit reached (%d crashes) for unchanged config; update config or manually restart kernel", k.failures)
+			}
+			if k.retry != nil {
+				return fmt.Errorf("kernel crash backoff in progress (attempt %d/%d)", k.failures, maxRestartFailures)
+			}
+		}
+		// Keep crash budget across Hub-driven re-pushes of the exact same config.
+		k.stopProcessOnly()
+		k.failureHash = v.ConfigHash
+		k.failures++
+	} else {
+		k.stop()
+	}
 	saved := false
 	swapped := false
 	changed := false
@@ -448,7 +493,7 @@ func (s *MultiKernelSupervisor) ApplyConfig(ctx context.Context, v p.PushKernelC
 		if err == nil {
 			return
 		}
-		k.stop()
+		k.stopProcessOnly()
 		var rb error
 		if changed {
 			if had {
@@ -463,7 +508,7 @@ func (s *MultiKernelSupervisor) ApplyConfig(ctx context.Context, v p.PushKernelC
 		if saved {
 			rb = errors.Join(rb, os.Rename(old, live))
 		}
-		if had && rb == nil {
+		if had && rb == nil && !sameHash {
 			rb = k.start()
 		}
 		err = errors.Join(err, rb)

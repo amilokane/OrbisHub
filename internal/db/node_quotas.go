@@ -42,13 +42,44 @@ func migrateSchemaV24(tx *sql.Tx) error {
 }
 
 type NodeQuotaInput struct {
-	NodeID       int64  `json:"node_id"`
-	Enabled      *bool  `json:"enabled,omitempty"`
-	TrafficLimit int64  `json:"traffic_limit"`
-	ResetDay     int    `json:"reset_day"`
-	ExpireAt     int64  `json:"expire_at"`
-	Remark       string `json:"remark,omitempty"`
-	ResetTraffic bool   `json:"reset_traffic,omitempty"`
+	NodeID       int64   `json:"node_id"`
+	Enabled      *bool   `json:"enabled,omitempty"`
+	TrafficLimit int64   `json:"traffic_limit"`
+	ResetDay     int     `json:"reset_day"`
+	ExpireAt     int64   `json:"expire_at"`
+	Remark       *string `json:"remark,omitempty"`
+	ResetTraffic bool    `json:"reset_traffic,omitempty"`
+}
+
+// NodeQuotaTargets loads just the node metadata used to validate and preview
+// a quota edit, without fetching kernel inventory for each selected node.
+func (s *Store) NodeQuotaTargets(items []NodeQuotaInput) (map[int64]model.UserNodeQuota, error) {
+	if len(items) == 0 {
+		return nil, nil
+	}
+	ids := make([]int64, len(items))
+	for i, item := range items {
+		ids[i] = item.NodeID
+	}
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.Reader().Query(`SELECT id, COALESCE(json_extract(config,'$.name'),''),
+		COALESCE(json_extract(config,'$.reset_day'),0) FROM nodes WHERE id IN (SELECT value FROM json_each(?))`, string(raw))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	targets := make(map[int64]model.UserNodeQuota, len(items))
+	for rows.Next() {
+		var q model.UserNodeQuota
+		if err := rows.Scan(&q.NodeID, &q.NodeName, &q.NodeResetDay); err != nil {
+			return nil, err
+		}
+		targets[q.NodeID] = q
+	}
+	return targets, rows.Err()
 }
 
 const nodeQuotaSelect = `SELECT unq.id, unq.user_id, COALESCE(u.username,''), unq.node_id,
@@ -168,18 +199,23 @@ func (s *Store) NodeAllocations(nodeID int64) (model.NodeAllocationsSummary, err
 }
 
 func replaceUserNodeQuotasTx(tx *sql.Tx, userID int64, inputs []NodeQuotaInput, nowTime time.Time) error {
-	existingRows, err := tx.Query(`SELECT id, node_id FROM user_node_quotas WHERE user_id=?`, userID)
+	existingRows, err := tx.Query(`SELECT id, node_id, remark FROM user_node_quotas WHERE user_id=?`, userID)
 	if err != nil {
 		return err
 	}
-	existing := make(map[int64]int64)
+	type existingQuota struct {
+		id     int64
+		remark string
+	}
+	existing := make(map[int64]existingQuota)
 	for existingRows.Next() {
 		var id, nodeID int64
-		if err := existingRows.Scan(&id, &nodeID); err != nil {
+		var remark string
+		if err := existingRows.Scan(&id, &nodeID, &remark); err != nil {
 			existingRows.Close()
 			return err
 		}
-		existing[nodeID] = id
+		existing[nodeID] = existingQuota{id: id, remark: remark}
 	}
 	if err := existingRows.Err(); err != nil {
 		existingRows.Close()
@@ -194,29 +230,36 @@ func replaceUserNodeQuotasTx(tx *sql.Tx, userID int64, inputs []NodeQuotaInput, 
 		if in.Enabled != nil {
 			enabled = *in.Enabled
 		}
-		remark := strings.TrimSpace(in.Remark)
-		if id, ok := existing[in.NodeID]; ok {
+		if cur, ok := existing[in.NodeID]; ok {
+			remark := cur.remark
+			if in.Remark != nil {
+				remark = strings.TrimSpace(*in.Remark)
+			}
 			if in.ResetTraffic {
 				if _, err := tx.Exec(`UPDATE user_node_quotas SET enabled=?, traffic_limit=?, reset_day=?, expire_at=?, remark=?, traffic_used=0, upload_used=0, download_used=0, last_reset_at=?, updated_at=? WHERE id=?`,
-					enabled, in.TrafficLimit, in.ResetDay, in.ExpireAt, remark, nowTime, nowTime, id); err != nil {
+					enabled, in.TrafficLimit, in.ResetDay, in.ExpireAt, remark, nowTime, nowTime, cur.id); err != nil {
 					return err
 				}
 			} else {
 				if _, err := tx.Exec(`UPDATE user_node_quotas SET enabled=?, traffic_limit=?, reset_day=?, expire_at=?, remark=?, updated_at=? WHERE id=?`,
-					enabled, in.TrafficLimit, in.ResetDay, in.ExpireAt, remark, nowTime, id); err != nil {
+					enabled, in.TrafficLimit, in.ResetDay, in.ExpireAt, remark, nowTime, cur.id); err != nil {
 					return err
 				}
 			}
 		} else {
+			remark := ""
+			if in.Remark != nil {
+				remark = strings.TrimSpace(*in.Remark)
+			}
 			if _, err := tx.Exec(`INSERT INTO user_node_quotas(user_id,node_id,enabled,traffic_limit,traffic_used,upload_used,download_used,reset_day,last_reset_at,expire_at,remark,created_at,updated_at) VALUES(?,?,?,?,0,0,0,?,NULL,?,?,?,?)`,
 				userID, in.NodeID, enabled, in.TrafficLimit, in.ResetDay, in.ExpireAt, remark, nowTime, nowTime); err != nil {
 				return err
 			}
 		}
 	}
-	for nodeID, id := range existing {
+	for nodeID, cur := range existing {
 		if !keep[nodeID] {
-			if _, err := tx.Exec(`DELETE FROM user_node_quotas WHERE id=?`, id); err != nil {
+			if _, err := tx.Exec(`DELETE FROM user_node_quotas WHERE id=?`, cur.id); err != nil {
 				return err
 			}
 		}
@@ -246,10 +289,14 @@ func (s *Store) UpsertUserNodeQuota(userID, nodeID int64, in NodeQuotaInput, act
 	if in.Enabled != nil {
 		enabled = *in.Enabled
 	}
-	remark := strings.TrimSpace(in.Remark)
 	var existingID int64
-	err = tx.QueryRow(`SELECT id FROM user_node_quotas WHERE user_id=? AND node_id=?`, userID, nodeID).Scan(&existingID)
+	var existingRemark string
+	err = tx.QueryRow(`SELECT id, remark FROM user_node_quotas WHERE user_id=? AND node_id=?`, userID, nodeID).Scan(&existingID, &existingRemark)
 	if errors.Is(err, sql.ErrNoRows) {
+		remark := ""
+		if in.Remark != nil {
+			remark = strings.TrimSpace(*in.Remark)
+		}
 		res, ierr := tx.Exec(`INSERT INTO user_node_quotas(user_id,node_id,enabled,traffic_limit,traffic_used,upload_used,download_used,reset_day,last_reset_at,expire_at,remark,created_at,updated_at) VALUES(?,?,?,?,0,0,0,?,NULL,?,?,?,?)`,
 			userID, nodeID, enabled, in.TrafficLimit, in.ResetDay, in.ExpireAt, remark, nowTime, nowTime)
 		if ierr != nil {
@@ -263,16 +310,20 @@ func (s *Store) UpsertUserNodeQuota(userID, nodeID int64, in NodeQuotaInput, act
 		// switch them to per-node quota mode so they only access assigned nodes.
 		if !u.PersonalAccessDisabled {
 			var memCount int
-			_ = tx.QueryRow(`SELECT COUNT(*) FROM group_memberships WHERE user_id=? AND status<>'left'`, userID).Scan(&memCount)
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM group_memberships WHERE user_id=? AND status<>'left'`, userID).Scan(&memCount); err != nil {
+				return model.UserNodeQuota{}, err
+			}
 			if memCount == 0 && (u.Policy.Mode == "" || u.Policy.Mode == "all") && u.TrafficLimit == 0 {
-				if _, err := tx.Exec(`UPDATE users SET personal_access_disabled=1, updated_at=? WHERE id=?`, nowTime, userID); err != nil {
-					return model.UserNodeQuota{}, err
-				}
+				u.PersonalAccessDisabled = true
 			}
 		}
 	} else if err != nil {
 		return model.UserNodeQuota{}, err
 	} else {
+		remark := existingRemark
+		if in.Remark != nil {
+			remark = strings.TrimSpace(*in.Remark)
+		}
 		if in.ResetTraffic {
 			if _, err := tx.Exec(`UPDATE user_node_quotas SET enabled=?, traffic_limit=?, reset_day=?, expire_at=?, remark=?, traffic_used=0, upload_used=0, download_used=0, last_reset_at=?, updated_at=? WHERE id=?`,
 				enabled, in.TrafficLimit, in.ResetDay, in.ExpireAt, remark, nowTime, nowTime, existingID); err != nil {
@@ -296,7 +347,7 @@ func (s *Store) UpsertUserNodeQuota(userID, nodeID int64, in NodeQuotaInput, act
 			return model.UserNodeQuota{}, err
 		}
 	}
-	if _, err := tx.Exec(`UPDATE users SET updated_at=? WHERE id=?`, nowTime, userID); err != nil {
+	if _, err := tx.Exec(`UPDATE users SET personal_access_disabled=?, updated_at=? WHERE id=?`, u.PersonalAccessDisabled, nextUpdatedAt(u.UpdatedAt), userID); err != nil {
 		return model.UserNodeQuota{}, err
 	}
 	if err := syncUserEntitlementIntervalsTx(tx, userID, time.Now().UTC().UnixNano(), "node_quota_updated"); err != nil {
@@ -321,8 +372,11 @@ func (s *Store) DeleteUserNodeQuota(userID, nodeID int64, activity model.UserAct
 
 	now := time.Now().Unix()
 	var username, nodeName string
-	_ = tx.QueryRow(`SELECT username FROM users WHERE id=?`, userID).Scan(&username)
-	_ = tx.QueryRow(`SELECT COALESCE(json_extract(config,'$.name'),'') FROM nodes WHERE id=?`, nodeID).Scan(&nodeName)
+	var updatedAt time.Time
+	if err := tx.QueryRow(`SELECT u.username, u.updated_at, COALESCE(json_extract(n.config,'$.name'),'')
+		FROM users u JOIN nodes n ON n.id=? WHERE u.id=?`, nodeID, userID).Scan(&username, &updatedAt, &nodeName); err != nil {
+		return err
+	}
 	if err := affected(tx.Exec(`DELETE FROM user_node_quotas WHERE user_id=? AND node_id=?`, userID, nodeID)); err != nil {
 		return err
 	}
@@ -336,7 +390,7 @@ func (s *Store) DeleteUserNodeQuota(userID, nodeID int64, activity model.UserAct
 			return err
 		}
 	}
-	if _, err := tx.Exec(`UPDATE users SET updated_at=? WHERE id=?`, time.Now().UTC(), userID); err != nil {
+	if _, err := tx.Exec(`UPDATE users SET updated_at=? WHERE id=?`, nextUpdatedAt(updatedAt), userID); err != nil {
 		return err
 	}
 	if err := syncUserEntitlementIntervalsTx(tx, userID, time.Now().UTC().UnixNano(), "node_quota_removed"); err != nil {
@@ -461,7 +515,7 @@ func (s *Store) RenewUserNodeQuotas(
 		}
 	}
 	if updatedCount > 0 {
-		if _, err := tx.Exec(`UPDATE users SET updated_at=? WHERE id=?`, nowTime, userID); err != nil {
+		if _, err := tx.Exec(`UPDATE users SET updated_at=? WHERE id=?`, nextUpdatedAt(u.UpdatedAt), userID); err != nil {
 			return 0, err
 		}
 	}

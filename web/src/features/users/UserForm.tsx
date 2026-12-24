@@ -27,13 +27,10 @@ import "./user-modal-v3.css";
 import { useWrite } from "../subscription";
 import { EditMembershipModal } from "./GroupMembersModal";
 import {
-  type NodeQuotaDraft,
   NodeQuotaEditor,
   UserNodeRenewModal,
   UserQuotaPresets,
   addTermToLocalDate,
-  buildNodeQuotasPayload,
-  initialNodeQuotaDrafts,
 } from "./NodeQuotaEditor";
 import {
   AirportExclusions,
@@ -42,15 +39,15 @@ import {
   useMatchedRoutePreview,
 } from "./PolicyFields";
 import { UserShareModal } from "./UserShareModal";
+import {
+  type NodeQuotaDraft,
+  buildPerNodeUserBody,
+  fromLocalDateString,
+  initialNodeQuotaDrafts,
+  mergeRenewedNodeQuotas,
+  toLocalDateString,
+} from "./nodeQuotaDraft";
 import { invalidateUserData } from "./userOperations";
-
-function localDate(seconds: number) {
-  if (!seconds) return "";
-  const date = new Date(seconds * 1000);
-  return new Date(date.getTime() - date.getTimezoneOffset() * 60000)
-    .toISOString()
-    .slice(0, 10);
-}
 
 function Credentials({
   user,
@@ -204,11 +201,6 @@ export default function UserForm({
   >("basic");
   const write = useWrite("users", () => {
     void invalidateUserData();
-    void client.invalidateQueries({
-      predicate: (q) =>
-        typeof q.queryKey[0] === "string" &&
-        q.queryKey[0].endsWith("/allocations"),
-    });
     onClose();
   });
   const groups = useResource<PolicyGroup[]>("policy-groups");
@@ -225,7 +217,7 @@ export default function UserForm({
   const [username, setUsername] = useState(u?.username ?? "");
   const [enabled, setEnabled] = useState(u?.enabled ?? true);
   const [remark, setRemark] = useState(u?.remark ?? "");
-  const [initialDate] = useState(() => localDate(u?.expire_at ?? 0));
+  const [initialDate] = useState(() => toLocalDateString(u?.expire_at ?? 0));
   const [expiry, setExpiry] = useState(initialDate);
   const [limitGb, setLimitGb] = useState(() =>
     String((u?.traffic_limit ?? 0) / 1024 ** 3),
@@ -246,9 +238,11 @@ export default function UserForm({
   const [sharedNodeExpiry, setSharedNodeExpiry] = useState(() =>
     addTermToLocalDate("", "plus30"),
   );
-  const [nodeDrafts, setNodeDrafts] = useState<Record<number, NodeQuotaDraft>>(
-    () => initialNodeQuotaDrafts(u?.node_quotas),
+  const initialDrafts = useMemo(
+    () => initialNodeQuotaDrafts(currentUser?.node_quotas),
+    [currentUser?.node_quotas],
   );
+  const [nodeDrafts, setNodeDrafts] = useState(initialDrafts);
   const [renewingNodes, setRenewingNodes] = useState(false);
 
   const legacy =
@@ -267,11 +261,9 @@ export default function UserForm({
   const [editing, setEditing] = useState<number>();
   const member = memberships.find((m) => m.id === editing);
   const [sharing, setSharing] = useState(false);
-  const [initialPolicy] = useState(u?.policy);
+  const [initialPolicy] = useState(() => policyDraft(u?.policy));
   const [initialUpdate, setInitialUpdate] = useState(u?.updated_at);
-  const [policy, set] = useState(() =>
-    u ? policyDraft(initialPolicy) : { ...policyDraft(), mode: "all" as const },
-  );
+  const [policy, set] = useState(initialPolicy);
   const [format, setFormat] = useState("mihomo");
   const preview = useMutation({
     mutationFn: (payload: object) =>
@@ -283,6 +275,7 @@ export default function UserForm({
   });
 
   function handleDefaultNodeGbChange(nextGb: string) {
+    preview.reset();
     setDefaultNodeGb(nextGb);
     setNodeDrafts((prev) => {
       const updated: Record<number, NodeQuotaDraft> = {};
@@ -296,6 +289,7 @@ export default function UserForm({
   }
 
   function handleSharedNodeExpiryChange(nextDate: string) {
+    preview.reset();
     setSharedNodeExpiry(nextDate);
     setNodeDrafts((prev) => {
       const updated: Record<number, NodeQuotaDraft> = {};
@@ -309,6 +303,7 @@ export default function UserForm({
   }
 
   function applySharedExpiryToAllNodes() {
+    preview.reset();
     setNodeDrafts((prev) => {
       const updated: Record<number, NodeQuotaDraft> = {};
       for (const [id, d] of Object.entries(prev)) {
@@ -322,39 +317,37 @@ export default function UserForm({
     });
   }
 
+  function draftForNode(nodeId: number): NodeQuotaDraft {
+    return (
+      initialDrafts[nodeId] ?? {
+        enabled: true,
+        limitGb: defaultNodeGb,
+        expiry: sharedNodeExpiry,
+        inheritsDefaultLimit: true,
+        inheritsDefaultExpiry: true,
+        resetDay: "",
+        resetTraffic: false,
+        usedBytes: 0,
+      }
+    );
+  }
+
   function toggleNodeQuota(n: Pick<Node, "id">) {
     preview.reset();
     setNodeDrafts((prev) => {
       const next = { ...prev };
-      if (next[n.id]) {
-        delete next[n.id];
-      } else {
-        const existing = existingNodeQuotas.find((q) => q.node_id === n.id);
-        next[n.id] = existing
-          ? {
-              enabled: existing.enabled,
-              limitGb:
-                existing.traffic_limit > 0
-                  ? String(
-                      Math.round((existing.traffic_limit / 1024 ** 3) * 100) /
-                        100,
-                    )
-                  : "0",
-              expiry: localDate(existing.expire_at),
-              resetDay: existing.reset_day ? String(existing.reset_day) : "",
-              resetTraffic: false,
-              usedBytes: existing.traffic_used,
-            }
-          : {
-              enabled: true,
-              limitGb: defaultNodeGb,
-              expiry: sharedNodeExpiry,
-              inheritsDefaultLimit: true,
-              inheritsDefaultExpiry: true,
-              resetDay: "",
-              resetTraffic: false,
-              usedBytes: 0,
-            };
+      if (next[n.id]) delete next[n.id];
+      else next[n.id] = draftForNode(n.id);
+      return next;
+    });
+  }
+
+  function selectAllNodes() {
+    preview.reset();
+    setNodeDrafts((prev) => {
+      const next = { ...prev };
+      for (const node of proxyNodes) {
+        next[node.id] ??= draftForNode(node.id);
       }
       return next;
     });
@@ -389,7 +382,7 @@ export default function UserForm({
     }
     if (isPerNodeMode) {
       const maxLimitGb = Number.MAX_SAFE_INTEGER / 1024 ** 3;
-      const invalidNodeQuota = Object.values(nodeDrafts).some((draft) => {
+      const invalidNodeQuota = selectedNodeDrafts.some((draft) => {
         const limit = Number(draft.limitGb.trim());
         const day = Number(draft.resetDay.trim());
         return (
@@ -406,30 +399,21 @@ export default function UserForm({
         toast.error(t("invalid"));
         return;
       }
-      const nodeQuotas = buildNodeQuotasPayload(nodeDrafts);
-      if (nodeQuotas.length === 0) {
+      if (selectedNodeDrafts.length === 0) {
         setActiveTab("basic");
         toast.error(t("nodeQuotas.selectAtLeastOneHost"));
         return;
       }
-      return {
-        expected_updated_at: initialUpdate,
-        username:
-          trimmedName !== currentUser?.username ? trimmedName : undefined,
-        enabled: enabled !== currentUser?.enabled ? enabled : undefined,
-        remark:
-          !currentUser || remark !== (currentUser.remark ?? "")
-            ? remark
-            : undefined,
-        personal_access_disabled: true,
-        node_quotas: nodeQuotas,
-        account_controls: {
-          deny_external_subs: policy.deny_external_subs,
-          max_online_ips: policy.max_online_ips,
-          ip_burst_action: policy.ip_burst_action,
-          ip_burst_minutes: policy.ip_burst_minutes,
-        },
-      };
+      return buildPerNodeUserBody({
+        currentUser,
+        initialUpdate,
+        trimmedName,
+        enabled,
+        remark,
+        nodeDrafts,
+        policy,
+        initialPolicy,
+      });
     }
     const limitNum = Number(limitGb);
     const dayNum = Number(resetDay);
@@ -445,21 +429,14 @@ export default function UserForm({
       toast.error(t("invalid"));
       return;
     }
-    let expireAt = u ? undefined : 0;
-    if (expiry !== initialDate) {
-      const [year, month, day] = expiry.split("-").map(Number);
-      expireAt = expiry
-        ? Math.floor(
-            new Date(year, month - 1, day, 23, 59, 59).getTime() / 1000,
-          )
-        : 0;
-    }
+    const expireAt =
+      u && expiry === initialDate ? undefined : fromLocalDateString(expiry);
     const switchingFromPerNode =
       Boolean(currentUser) && existingNodeQuotas.length > 0;
     const policyChanged =
       !u ||
       switchingFromPerNode ||
-      JSON.stringify(policy) !== JSON.stringify(policyDraft(initialPolicy));
+      JSON.stringify(policy) !== JSON.stringify(initialPolicy);
     return {
       expected_updated_at: initialUpdate,
       username: trimmedName !== u?.username ? trimmedName : undefined,
@@ -662,7 +639,8 @@ export default function UserForm({
               </span>
               {currentUser.next_expire_at ? (
                 <small>
-                  {t("expire_at")} {localDate(currentUser.next_expire_at)}
+                  {t("expire_at")}{" "}
+                  {toLocalDateString(currentUser.next_expire_at)}
                 </small>
               ) : null}
               {existingNodeQuotas.length > 0 && (
@@ -800,14 +778,20 @@ export default function UserForm({
                       <button
                         type="button"
                         aria-pressed={!isPerNodeMode}
-                        onClick={() => setBillingMode("pooled")}
+                        onClick={() => {
+                          preview.reset();
+                          setBillingMode("pooled");
+                        }}
                       >
                         {t("nodeQuotas.modePooledShort")}
                       </button>
                       <button
                         type="button"
                         aria-pressed={isPerNodeMode}
-                        onClick={() => setBillingMode("per_node")}
+                        onClick={() => {
+                          preview.reset();
+                          setBillingMode("per_node");
+                        }}
                       >
                         {t("nodeQuotas.modePerHostShort")}
                       </button>
@@ -819,31 +803,11 @@ export default function UserForm({
                     nodes={proxyNodes}
                     drafts={nodeDrafts}
                     onToggleNode={toggleNodeQuota}
-                    onSelectAll={() => {
-                      setNodeDrafts((prev) => {
-                        const next = { ...prev };
-                        for (const node of proxyNodes) {
-                          if (next[node.id]) continue;
-                          const q = existingNodeQuotas.find(
-                            (item) => item.node_id === node.id,
-                          );
-                          next[node.id] = q
-                            ? initialNodeQuotaDrafts([q])[q.node_id]
-                            : {
-                                enabled: true,
-                                limitGb: defaultNodeGb,
-                                expiry: sharedNodeExpiry,
-                                inheritsDefaultLimit: true,
-                                inheritsDefaultExpiry: true,
-                                resetDay: "",
-                                resetTraffic: false,
-                                usedBytes: 0,
-                              };
-                        }
-                        return next;
-                      });
+                    onSelectAll={selectAllNodes}
+                    onClear={() => {
+                      preview.reset();
+                      setNodeDrafts({});
                     }}
-                    onClear={() => setNodeDrafts({})}
                     onUpdateDraft={updateNodeDraft}
                     defaultLimitGb={defaultNodeGb}
                     onDefaultLimitChange={handleDefaultNodeGbChange}
@@ -1054,11 +1018,14 @@ export default function UserForm({
       {renewingNodes && currentUser && (
         <UserNodeRenewModal
           user={currentUser}
+          expectedUpdatedAt={initialUpdate}
           onClose={() => setRenewingNodes(false)}
           onRenewed={(fresh) => {
             setLiveUser(fresh);
             setInitialUpdate(fresh.updated_at);
-            setNodeDrafts(initialNodeQuotaDrafts(fresh.node_quotas));
+            setNodeDrafts((prev) =>
+              mergeRenewedNodeQuotas(prev, fresh.node_quotas),
+            );
             preview.reset();
           }}
         />
@@ -1086,7 +1053,7 @@ function MembershipRows({
               {m.quota_source === "legacy_user"
                 ? t("usersUI.form.legacyQuota")
                 : `${bytes(m.traffic_used)} / ${m.quota_unlimited ? "∞" : bytes(m.traffic_limit)}`}{" "}
-              · {m.expire_at ? localDate(m.expire_at) : t("never")} ·{" "}
+              · {m.expire_at ? toLocalDateString(m.expire_at) : t("never")} ·{" "}
               {t(
                 m.policy_customized || m.quota_customized
                   ? "usersUI.form.custom"

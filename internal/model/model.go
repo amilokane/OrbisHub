@@ -279,6 +279,23 @@ type AccessLogStats struct {
 	Dropped        uint64 `json:"dropped"`
 }
 
+// TrafficOutboxStats separates process-local losses from the durable overflow
+// counters in traffic.db. Queued batches include the one awaiting confirmation.
+type TrafficOutboxStats struct {
+	QueuedBatches    int64  `json:"queued_batches,omitempty"`
+	PendingSamples   int    `json:"pending_samples,omitempty"`
+	PersistFailures  int64  `json:"persist_failures,omitempty"`
+	LastPersistError string `json:"last_persist_error,omitempty"`
+	DroppedSamples   int64  `json:"dropped_samples,omitempty"`
+	DroppedUpload    int64  `json:"dropped_upload,omitempty"`
+	DroppedDownload  int64  `json:"dropped_download,omitempty"`
+	LastDroppedAt    int64  `json:"last_dropped_at,omitempty"`
+	OverflowBatches  int64  `json:"overflow_batches,omitempty"`
+	OverflowUpload   int64  `json:"overflow_upload,omitempty"`
+	OverflowDownload int64  `json:"overflow_download,omitempty"`
+	LastOverflowAt   int64  `json:"last_overflow_at,omitempty"`
+}
+
 type SyncResult struct {
 	AttemptedAt int64  `json:"attempted_at"`
 	Pending     bool   `json:"pending,omitempty"`
@@ -299,6 +316,7 @@ type Node struct {
 	TCPAlgorithm           string                    `json:"tcp_algorithm,omitempty"`
 	TCPSampledAt           int64                     `json:"tcp_sampled_at,omitempty"`
 	AccessLogs             map[string]AccessLogStats `json:"access_logs,omitempty"`
+	TrafficOutbox          *TrafficOutboxStats       `json:"traffic_outbox,omitempty"`
 	SyncResults            map[string]SyncResult     `json:"sync_results,omitempty"`
 	NodeRole               string                    `json:"node_role,omitempty"`
 	AccessMode             string                    `json:"access_mode,omitempty"`
@@ -381,6 +399,7 @@ type Inbound struct {
 	Enabled               bool      `json:"enabled"`
 	SortOrder             int       `json:"sort_order"`
 	PublishStatus         string    `json:"publish_status,omitempty"`
+	DesiredRevision       int64     `json:"-"`
 	Isolated              bool      `json:"isolated,omitempty"`
 	DeploymentID          int64     `json:"deployment_id,omitempty"`
 	DeployError           string    `json:"deploy_error,omitempty"`

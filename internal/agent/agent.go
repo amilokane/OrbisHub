@@ -554,6 +554,9 @@ func (c *Client) sessionWithIdentity(parent context.Context, conn *websocket.Con
 			c.accessDelivery.report(h.AccessLogs)
 			h.ConnectionsUnavailable = h.Kernels["xray"].Running
 			h.UpRate, h.DownRate, h.ActiveConnections = m.UpRate, m.DownRate, m.ActiveConnections
+			if outbox != nil {
+				h.TrafficOutbox = outbox.stats(c.Supervisor)
+			}
 		}
 		env, _ := p.NewEnvelope(p.Heartbeat, "", h)
 		return send(env)

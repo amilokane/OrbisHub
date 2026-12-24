@@ -12,6 +12,11 @@ import {
 } from "../../api";
 import { Badge, Button, Dialog, Input } from "../../components/ui";
 import {
+  type NodeQuotaDraft,
+  fromLocalDateString,
+  toLocalDateString,
+} from "./nodeQuotaDraft";
+import {
   type RenewalTerm,
   invalidateUserData,
   renewalTerms,
@@ -19,33 +24,8 @@ import {
 
 const seatQuotaPresets = [100, 200, 500, 0] as const;
 
-export interface NodeQuotaDraft {
-  enabled: boolean;
-  limitGb: string;
-  expiry: string;
-  resetDay: string;
-  resetTraffic: boolean;
-  usedBytes: number;
-  inheritsDefaultLimit?: boolean;
-  inheritsDefaultExpiry?: boolean;
-}
-
 export type NodeQuotaHost = Pick<Node, "id" | "name" | "online"> &
   Partial<Pick<Node, "traffic_limit" | "reset_day">>;
-
-export function toLocalDateString(seconds: number): string {
-  if (!seconds) return "";
-  const d = new Date(seconds * 1000);
-  return new Date(d.getTime() - d.getTimezoneOffset() * 60000)
-    .toISOString()
-    .slice(0, 10);
-}
-
-export function fromLocalDateString(value: string): number {
-  if (!value) return 0;
-  const [y, m, d] = value.split("-").map(Number);
-  return Math.floor(new Date(y, m - 1, d, 23, 59, 59).getTime() / 1000);
-}
 
 export function addTermToLocalDate(
   current: string,
@@ -63,49 +43,6 @@ export function addTermToLocalDate(
     date.setDate(date.getDate() + (preset === "plus30" ? 30 : 90));
   }
   return toLocalDateString(date.getTime() / 1000);
-}
-
-export function initialNodeQuotaDrafts(
-  quotas: UserNodeQuota[] | undefined,
-): Record<number, NodeQuotaDraft> {
-  const out: Record<number, NodeQuotaDraft> = {};
-  for (const q of quotas ?? []) {
-    out[q.node_id] = {
-      enabled: q.enabled,
-      limitGb: String(q.traffic_limit / 1024 ** 3),
-      expiry: toLocalDateString(q.expire_at),
-      resetDay: q.reset_day ? String(q.reset_day) : "",
-      resetTraffic: false,
-      usedBytes: q.traffic_used,
-    };
-  }
-  return out;
-}
-
-export function buildNodeQuotasPayload(drafts: Record<number, NodeQuotaDraft>) {
-  return Object.entries(drafts).map(([idStr, d]) => {
-    const limitNum = Number(d.limitGb.trim());
-    const validLimit =
-      d.limitGb.trim() !== "" && Number.isFinite(limitNum) && limitNum >= 0
-        ? limitNum
-        : 0;
-    const dayNum = Number(d.resetDay.trim());
-    const validReset =
-      d.resetDay.trim() !== "" &&
-      Number.isInteger(dayNum) &&
-      dayNum >= 0 &&
-      dayNum <= 31
-        ? dayNum
-        : 0;
-    return {
-      node_id: Number(idStr),
-      enabled: d.enabled,
-      traffic_limit: Math.round(validLimit * 1024 ** 3),
-      reset_day: validReset,
-      expire_at: fromLocalDateString(d.expiry),
-      reset_traffic: d.resetTraffic || undefined,
-    };
-  });
 }
 
 export function UserQuotaPresets({
@@ -406,11 +343,13 @@ function quotaStatusTone(st?: string): string {
 
 export function UserNodeRenewModal({
   user,
+  expectedUpdatedAt = user.updated_at,
   onClose,
   onRenewed,
   initialNodeId,
 }: {
   user: User;
+  expectedUpdatedAt?: string;
   onClose: () => void;
   onRenewed?: (updated: User) => void;
   initialNodeId?: number;
@@ -457,6 +396,7 @@ export function UserNodeRenewModal({
         `users/${user.id}/node-quotas/renew`,
         "POST",
         {
+          expected_updated_at: expectedUpdatedAt,
           node_ids: Array.from(selectedNodeIds),
           ...(mode === "term"
             ? { term }

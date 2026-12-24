@@ -173,15 +173,8 @@ func (s *Server) user(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if req.NodeQuotas != nil {
-			if err := validateNodeQuotaInputs(*req.NodeQuotas); err != nil {
-				fail(w, http.StatusBadRequest, err.Error())
+			if _, ok := s.nodeQuotaTargets(w, *req.NodeQuotas); !ok {
 				return
-			}
-			for _, nq := range *req.NodeQuotas {
-				if _, err := s.store.GetNode(nq.NodeID); err != nil {
-					fail(w, http.StatusBadRequest, "node not found")
-					return
-				}
 			}
 		}
 		if u.ID == 0 {

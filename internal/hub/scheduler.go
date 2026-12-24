@@ -442,10 +442,13 @@ func (s *Server) pruneHistory(now time.Time) error {
 	if e != nil {
 		return e
 	}
-	if settings.TrafficRetentionDays > 0 {
-		if _, e = s.store.DB.Exec(`DELETE FROM traffic_hourly WHERE bucket_hour<?`, now.AddDate(0, 0, -settings.TrafficRetentionDays).Truncate(time.Hour).Unix()); e != nil {
+	if cutoff := db.TrafficRetentionCutoff(now, settings.TrafficRetentionDays, 0); !cutoff.IsZero() {
+		if _, e = s.store.DB.Exec(`DELETE FROM traffic_hourly WHERE bucket_hour<?`, cutoff.Truncate(time.Hour).Unix()); e != nil {
 			return e
 		}
+	}
+	if _, e = s.store.CompactAndPruneTrafficLedger(now, settings.TrafficRetentionDays); e != nil {
+		return e
 	}
 	_, _ = s.store.DB.Exec(`PRAGMA optimize`)
 	return nil

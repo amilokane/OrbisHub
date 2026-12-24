@@ -23,13 +23,15 @@ func (s *Server) ConfirmRuntimeForTest(nodeID int64, kernelType string) error {
 		return err
 	}
 	return s.store.ConfirmKernelRuntimeSnapshot(model.RuntimeAuthSnapshot{
-		NodeID:        nodeID,
-		KernelType:    kernelType,
-		ConfirmedHash: v.ConfigHash,
-		SessionID:     "test-session",
-		ConfirmedAt:   time.Now().Unix(),
-		InboundIDs:    plan.inboundIDs,
-		Grants:        plan.grants,
+		NodeID:           nodeID,
+		KernelType:       kernelType,
+		ConfirmedHash:    v.ConfigHash,
+		SessionID:        "test-session",
+		ConfirmedAt:      time.Now().Unix(),
+		InboundIDs:       plan.inboundIDs,
+		Grants:           plan.grants,
+		InboundRevisions: plan.inboundRevisions,
+		CertFingerprints: plan.certFingerprints,
 	})
 }
 

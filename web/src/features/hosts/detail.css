@@ -302,12 +302,19 @@
   gap: 4px 10px;
 }
 .overviewSyncWarnings {
+  --notice-tone: var(--warning);
   padding: 8px 12px;
-  border: 1px solid color-mix(in oklch, var(--warning) 40%, var(--border));
+  border: 1px solid color-mix(in oklch, var(--notice-tone) 40%, var(--border));
   border-radius: var(--radius-md, 9px);
-  color: color-mix(in oklch, var(--warning) 52%, var(--foreground));
-  background: color-mix(in oklch, var(--warning) 9%, var(--card));
+  color: color-mix(in oklch, var(--notice-tone) 52%, var(--foreground));
+  background: color-mix(in oklch, var(--notice-tone) 9%, var(--card));
   font-size: 12px;
+}
+.overviewSyncWarnings[data-tone="loss"] {
+  --notice-tone: var(--destructive);
+}
+.overviewSyncWarnings[data-tone="info"] {
+  --notice-tone: var(--info);
 }
 .overviewSyncWarnings > div {
   flex-wrap: wrap;

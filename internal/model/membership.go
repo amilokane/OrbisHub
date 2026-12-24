@@ -67,6 +67,7 @@ type GroupMembership struct {
 // EntitlementSource represents one evaluated authorization/quota source for a user:
 // either the personal account grant (MembershipID == 0) or a specific GroupMembership.
 type EntitlementSource struct {
+	CreatedAt      time.Time    `json:"-"` // Bound delayed attribution to the lifetime of the grant.
 	MembershipID   int64        `json:"membership_id"`
 	GroupID        int64        `json:"group_id"`
 	GroupName      string       `json:"group_name,omitempty"`
@@ -275,6 +276,7 @@ func UserEntitlementSources(u User, memberships []GroupMembership, now int64) []
 	if u.HasPersonalAccess() {
 		st := u.Status(now)
 		out = append(out, EntitlementSource{
+			CreatedAt:      u.CreatedAt,
 			MembershipID:   0,
 			GroupID:        0,
 			Kind:           "personal",
@@ -296,6 +298,7 @@ func UserEntitlementSources(u User, memberships []GroupMembership, now int64) []
 	for _, q := range u.NodeQuotas {
 		st := NodeQuotaEffectiveStatus(u, q, now)
 		out = append(out, EntitlementSource{
+			CreatedAt:      q.CreatedAt,
 			NodeQuotaID:    q.ID,
 			NodeID:         q.NodeID,
 			NodeName:       q.NodeName,
@@ -330,6 +333,7 @@ func UserEntitlementSources(u User, memberships []GroupMembership, now int64) []
 			prio = 100
 		}
 		out = append(out, EntitlementSource{
+			CreatedAt:      m.CreatedAt,
 			MembershipID:   m.ID,
 			GroupID:        m.GroupID,
 			GroupName:      m.GroupName,

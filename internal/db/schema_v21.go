@@ -179,9 +179,7 @@ func (s *Store) CreateNodeIdempotent(adminID int64, key, requestHash string, n m
 	if err := n.ValidateAccess(); err != nil {
 		return n, false, err
 	}
-	n.Latency, n.Route, n.UnlockProbe, n.DiskUsed, n.DiskTotal = nil, nil, nil, 0, 0
-	n.SyncResults, n.AccessLogs, n.Lifecycle, n.DeploymentSummary, n.Initialization = nil, nil, nil, nil, nil
-	n.TrafficMultiplier = model.EffectiveTrafficMultiplier(n.TrafficMultiplier)
+	prepareNodeConfig(&n)
 	n.Tags = model.NormalizeTags(n.Tags)
 	b, err := json.Marshal(n)
 	if err != nil {
@@ -332,26 +330,56 @@ func upsertInboundPublishState(q inboundPublishStateWriter, st model.InboundPubl
 	if st.PublishStatus == "" {
 		st.PublishStatus = model.PublishStatusPending
 	}
+	rev := st.DesiredRevision
+	if rev <= 0 {
+		rev = 1
+	}
 	isolated := 0
 	if st.Isolated {
 		isolated = 1
 	}
 	_, err := q.Exec(`INSERT INTO inbound_publish_states
-		(inbound_id,node_id,kernel_type,publish_status,isolated,deployment_id,expected_hash,confirmed_hash,cert_fingerprint,last_error,updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?)
+		(inbound_id,node_id,kernel_type,publish_status,isolated,deployment_id,desired_revision,expected_hash,confirmed_hash,cert_fingerprint,last_error,updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(inbound_id) DO UPDATE SET
 			node_id=excluded.node_id,
 			kernel_type=excluded.kernel_type,
 			publish_status=excluded.publish_status,
 			isolated=excluded.isolated,
 			deployment_id=CASE WHEN excluded.deployment_id>0 THEN excluded.deployment_id ELSE inbound_publish_states.deployment_id END,
+			desired_revision=CASE WHEN ?>0 THEN ? ELSE inbound_publish_states.desired_revision END,
 			expected_hash=excluded.expected_hash,
 			confirmed_hash=CASE WHEN excluded.confirmed_hash<>'' THEN excluded.confirmed_hash ELSE inbound_publish_states.confirmed_hash END,
 			cert_fingerprint=CASE WHEN excluded.cert_fingerprint<>'' THEN excluded.cert_fingerprint ELSE inbound_publish_states.cert_fingerprint END,
 			last_error=excluded.last_error,
 			updated_at=excluded.updated_at`,
-		st.InboundID, st.NodeID, st.KernelType, st.PublishStatus, isolated, st.DeploymentID,
-		st.ExpectedHash, st.ConfirmedHash, st.CertFingerprint, st.LastError, st.UpdatedAt)
+		st.InboundID, st.NodeID, st.KernelType, st.PublishStatus, isolated, st.DeploymentID, rev,
+		st.ExpectedHash, st.ConfirmedHash, st.CertFingerprint, st.LastError, st.UpdatedAt,
+		st.DesiredRevision, st.DesiredRevision)
+	return err
+}
+
+func bumpInboundPublishStatePendingTx(q inboundPublishStateWriter, st model.InboundPublishState) error {
+	if st.UpdatedAt == 0 {
+		st.UpdatedAt = time.Now().Unix()
+	}
+	if st.PublishStatus == "" {
+		st.PublishStatus = model.PublishStatusPending
+	}
+	_, err := q.Exec(`INSERT INTO inbound_publish_states
+		(inbound_id,node_id,kernel_type,publish_status,isolated,deployment_id,desired_revision,expected_hash,confirmed_hash,cert_fingerprint,last_error,updated_at)
+		VALUES(?,?,?,?,0,?,2,'','',?,'',?)
+		ON CONFLICT(inbound_id) DO UPDATE SET
+			node_id=excluded.node_id,
+			kernel_type=excluded.kernel_type,
+			publish_status=excluded.publish_status,
+			isolated=0,
+			deployment_id=CASE WHEN excluded.deployment_id>0 THEN excluded.deployment_id ELSE inbound_publish_states.deployment_id END,
+			desired_revision=inbound_publish_states.desired_revision+1,
+			expected_hash='',
+			last_error='',
+			updated_at=excluded.updated_at`,
+		st.InboundID, st.NodeID, st.KernelType, st.PublishStatus, st.DeploymentID, st.CertFingerprint, st.UpdatedAt)
 	return err
 }
 
@@ -362,9 +390,9 @@ func (s *Store) UpsertInboundPublishState(st model.InboundPublishState) error {
 func (s *Store) GetInboundPublishState(inboundID int64) (*model.InboundPublishState, error) {
 	var st model.InboundPublishState
 	var iso int
-	err := s.Reader().QueryRow(`SELECT inbound_id,node_id,kernel_type,publish_status,isolated,deployment_id,expected_hash,confirmed_hash,cert_fingerprint,last_error,updated_at
+	err := s.Reader().QueryRow(`SELECT inbound_id,node_id,kernel_type,publish_status,isolated,deployment_id,desired_revision,expected_hash,confirmed_hash,cert_fingerprint,last_error,updated_at
 		FROM inbound_publish_states WHERE inbound_id=?`, inboundID).Scan(
-		&st.InboundID, &st.NodeID, &st.KernelType, &st.PublishStatus, &iso, &st.DeploymentID,
+		&st.InboundID, &st.NodeID, &st.KernelType, &st.PublishStatus, &iso, &st.DeploymentID, &st.DesiredRevision,
 		&st.ExpectedHash, &st.ConfirmedHash, &st.CertFingerprint, &st.LastError, &st.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -377,7 +405,7 @@ func (s *Store) GetInboundPublishState(inboundID int64) (*model.InboundPublishSt
 }
 
 func (s *Store) ListInboundPublishStatesByNode(nodeID int64) (map[int64]model.InboundPublishState, error) {
-	rows, err := s.Reader().Query(`SELECT inbound_id,node_id,kernel_type,publish_status,isolated,deployment_id,expected_hash,confirmed_hash,cert_fingerprint,last_error,updated_at
+	rows, err := s.Reader().Query(`SELECT inbound_id,node_id,kernel_type,publish_status,isolated,deployment_id,desired_revision,expected_hash,confirmed_hash,cert_fingerprint,last_error,updated_at
 		FROM inbound_publish_states WHERE node_id=?`, nodeID)
 	if err != nil {
 		return nil, err
@@ -387,7 +415,7 @@ func (s *Store) ListInboundPublishStatesByNode(nodeID int64) (map[int64]model.In
 	for rows.Next() {
 		var st model.InboundPublishState
 		var iso int
-		if err := rows.Scan(&st.InboundID, &st.NodeID, &st.KernelType, &st.PublishStatus, &iso, &st.DeploymentID,
+		if err := rows.Scan(&st.InboundID, &st.NodeID, &st.KernelType, &st.PublishStatus, &iso, &st.DeploymentID, &st.DesiredRevision,
 			&st.ExpectedHash, &st.ConfirmedHash, &st.CertFingerprint, &st.LastError, &st.UpdatedAt); err != nil {
 			return nil, err
 		}
@@ -398,7 +426,7 @@ func (s *Store) ListInboundPublishStatesByNode(nodeID int64) (map[int64]model.In
 }
 
 func (s *Store) ListAllInboundPublishStates() (map[int64]model.InboundPublishState, error) {
-	rows, err := s.Reader().Query(`SELECT inbound_id,node_id,kernel_type,publish_status,isolated,deployment_id,expected_hash,confirmed_hash,cert_fingerprint,last_error,updated_at
+	rows, err := s.Reader().Query(`SELECT inbound_id,node_id,kernel_type,publish_status,isolated,deployment_id,desired_revision,expected_hash,confirmed_hash,cert_fingerprint,last_error,updated_at
 		FROM inbound_publish_states`)
 	if err != nil {
 		return nil, err
@@ -408,7 +436,7 @@ func (s *Store) ListAllInboundPublishStates() (map[int64]model.InboundPublishSta
 	for rows.Next() {
 		var st model.InboundPublishState
 		var iso int
-		if err := rows.Scan(&st.InboundID, &st.NodeID, &st.KernelType, &st.PublishStatus, &iso, &st.DeploymentID,
+		if err := rows.Scan(&st.InboundID, &st.NodeID, &st.KernelType, &st.PublishStatus, &iso, &st.DeploymentID, &st.DesiredRevision,
 			&st.ExpectedHash, &st.ConfirmedHash, &st.CertFingerprint, &st.LastError, &st.UpdatedAt); err != nil {
 			return nil, err
 		}
@@ -418,13 +446,115 @@ func (s *Store) ListAllInboundPublishStates() (map[int64]model.InboundPublishSta
 	return out, rows.Err()
 }
 
-// ConfirmKernelRuntimeSnapshot atomically commits the confirmed running
-// authorization snapshot AND promotes all inbounds present in that confirmed
-// config hash to publish_status='published'.
-func (s *Store) ConfirmKernelRuntimeSnapshot(snap model.RuntimeAuthSnapshot) error {
+// MarkPlanInboundsSyncing conditionally transitions planned inbounds to syncing
+// only when each inbound's desired_revision still matches the rendered plan.
+func (s *Store) MarkPlanInboundsSyncing(nodeID int64, kernelType string, revisions map[int64]int64, expectedHash string) (bool, error) {
 	tx, err := s.DB.Begin()
 	if err != nil {
-		return err
+		return false, err
+	}
+	defer tx.Rollback()
+	nowUnix := time.Now().Unix()
+	allFresh := true
+	for inID, rev := range revisions {
+		if rev <= 0 {
+			rev = 1
+		}
+		var curRev int64
+		var isolated int
+		err := tx.QueryRow(`SELECT desired_revision, isolated FROM inbound_publish_states WHERE inbound_id=? AND node_id=? AND kernel_type=?`,
+			inID, nodeID, kernelType).Scan(&curRev, &isolated)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if isolated != 0 || curRev != rev {
+			allFresh = false
+			continue
+		}
+		if _, err := tx.Exec(`UPDATE inbound_publish_states
+			SET publish_status=CASE WHEN publish_status IN ('pending','unverified','syncing') THEN 'syncing' ELSE publish_status END,
+			    expected_hash=?, updated_at=?
+			WHERE inbound_id=? AND node_id=? AND kernel_type=? AND isolated=0 AND desired_revision=?`,
+			expectedHash, nowUnix, inID, nodeID, kernelType, rev); err != nil {
+			return false, err
+		}
+		if _, err := tx.Exec(`UPDATE inbound_deployment_items
+			SET status=CASE WHEN status IN ('saved','waiting','syncing','unverified') THEN 'syncing' ELSE status END,
+			    expected_hash=?, expected_revision=?, updated_at=?
+			WHERE inbound_id=? AND status IN ('saved','waiting','syncing','unverified')
+			  AND (expected_revision=0 OR expected_revision=?)`,
+			expectedHash, rev, nowUnix, inID, rev); err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return allFresh, nil
+}
+
+// MarkPlanInboundsVerifying conditionally transitions planned deployment items
+// to verifying only when desired_revision and expected_hash still match.
+func (s *Store) MarkPlanInboundsVerifying(nodeID int64, kernelType string, revisions map[int64]int64, expectedHash string) (bool, error) {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	nowUnix := time.Now().Unix()
+	allFresh := true
+	for inID, rev := range revisions {
+		if rev <= 0 {
+			rev = 1
+		}
+		var curRev int64
+		var curExpected string
+		var isolated int
+		err := tx.QueryRow(`SELECT desired_revision, expected_hash, isolated FROM inbound_publish_states WHERE inbound_id=? AND node_id=? AND kernel_type=?`,
+			inID, nodeID, kernelType).Scan(&curRev, &curExpected, &isolated)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if isolated != 0 || curRev != rev || (curExpected != "" && curExpected != expectedHash) {
+			allFresh = false
+			continue
+		}
+		if _, err := tx.Exec(`UPDATE inbound_deployment_items
+			SET status=CASE WHEN status IN ('saved','waiting','syncing','unverified') THEN 'verifying' ELSE status END,
+			    expected_hash=?, expected_revision=?, updated_at=?
+			WHERE inbound_id=? AND status IN ('saved','waiting','syncing','unverified')
+			  AND (expected_hash='' OR expected_hash=?)
+			  AND (expected_revision=0 OR expected_revision=?)`,
+			expectedHash, rev, nowUnix, inID, expectedHash, rev); err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return allFresh, nil
+}
+
+// ConfirmKernelRuntimeSnapshot atomically commits the confirmed running
+// authorization snapshot AND promotes all non-stale inbounds whose revision and
+// expected hash still match to publish_status='published'.
+func (s *Store) ConfirmKernelRuntimeSnapshot(snap model.RuntimeAuthSnapshot) error {
+	_, err := s.ConfirmKernelRuntimePlan(snap)
+	return err
+}
+
+// ConfirmKernelRuntimePlan reports whether every inbound still matches the
+// rendered plan. The caller can refresh a superseded plan immediately.
+func (s *Store) ConfirmKernelRuntimePlan(snap model.RuntimeAuthSnapshot) (bool, error) {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return false, err
 	}
 	defer tx.Rollback()
 
@@ -432,55 +562,126 @@ func (s *Store) ConfirmKernelRuntimeSnapshot(snap model.RuntimeAuthSnapshot) err
 	if nowUnix == 0 {
 		nowUnix = time.Now().Unix()
 	}
-	inbJSON, err := json.Marshal(snap.InboundIDs)
-	if err != nil {
-		return err
-	}
 	if snap.Grants == nil {
 		snap.Grants = map[int64]map[int64]string{}
 	}
-	grantsJSON, err := json.Marshal(snap.Grants)
-	if err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`INSERT INTO runtime_auth_snapshots(node_id,kernel_type,confirmed_hash,session_id,confirmed_at,inbounds_json,grants_json)
-		VALUES(?,?,?,?,?,?,?)
-		ON CONFLICT(node_id,kernel_type) DO UPDATE SET
-			confirmed_hash=excluded.confirmed_hash,
-			session_id=excluded.session_id,
-			confirmed_at=excluded.confirmed_at,
-			inbounds_json=excluded.inbounds_json,
-			grants_json=excluded.grants_json`,
-		snap.NodeID, snap.KernelType, snap.ConfirmedHash, snap.SessionID, nowUnix, string(inbJSON), string(grantsJSON)); err != nil {
-		return err
-	}
+
+	confirmedInbounds := make([]int64, 0, len(snap.InboundIDs))
+	confirmedGrants := make(map[int64]map[int64]string, len(snap.Grants))
+	touchedCertIDs := make(map[int64]bool)
 
 	for _, inID := range snap.InboundIDs {
-		if _, err := tx.Exec(`INSERT INTO inbound_publish_states
-			(inbound_id,node_id,kernel_type,publish_status,isolated,expected_hash,confirmed_hash,last_error,updated_at)
-			VALUES(?,?,?,'published',0,?,?,'',?)
-			ON CONFLICT(inbound_id) DO UPDATE SET
-				publish_status='published',
-				isolated=0,
-				confirmed_hash=excluded.confirmed_hash,
-				last_error='',
-				updated_at=excluded.updated_at
-			WHERE isolated=0`,
-			inID, snap.NodeID, snap.KernelType, snap.ConfirmedHash, snap.ConfirmedHash, nowUnix); err != nil {
-			return err
+		var curRev int64
+		var curExpected string
+		var isolated bool
+		var certID sql.NullInt64
+		err := tx.QueryRow(`SELECT COALESCE(ps.desired_revision,0), COALESCE(ps.expected_hash,''),
+			COALESCE(ps.isolated,0), i.cert_id
+			FROM inbounds i LEFT JOIN inbound_publish_states ps ON ps.inbound_id=i.id
+			WHERE i.id=? AND i.node_id=? AND i.kernel_type=? AND i.enabled=1`,
+			inID, snap.NodeID, snap.KernelType).Scan(&curRev, &curExpected, &isolated, &certID)
+		if errors.Is(err, sql.ErrNoRows) {
+			// Deleted, disabled or moved to another kernel while in flight.
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		wantRev := snap.InboundRevisions[inID]
+		hasRow := curRev > 0
+		if isolated || (hasRow && wantRev > 0 && curRev != wantRev) || (curExpected != "" && curExpected != snap.ConfirmedHash) {
+			continue
+		}
+
+		certFP := ""
+		if snap.CertFingerprints != nil {
+			certFP = snap.CertFingerprints[inID]
+		}
+		if hasRow {
+			if _, err := tx.Exec(`UPDATE inbound_publish_states
+				SET publish_status='published',
+				    isolated=0,
+				    confirmed_hash=?,
+				    cert_fingerprint=CASE WHEN ?<>'' THEN ? ELSE cert_fingerprint END,
+				    last_error='',
+				    updated_at=?
+				WHERE inbound_id=? AND node_id=? AND kernel_type=? AND isolated=0
+				  AND desired_revision=? AND (expected_hash='' OR expected_hash=?)`,
+				snap.ConfirmedHash, certFP, certFP, nowUnix, inID, snap.NodeID, snap.KernelType, curRev, snap.ConfirmedHash); err != nil {
+				return false, err
+			}
+		} else {
+			insertRev := int64(1)
+			if wantRev > 0 {
+				insertRev = wantRev
+			}
+			if _, err := tx.Exec(`INSERT INTO inbound_publish_states
+				(inbound_id,node_id,kernel_type,publish_status,isolated,desired_revision,expected_hash,confirmed_hash,cert_fingerprint,last_error,updated_at)
+				VALUES(?,?,?,'published',0,?,?,?,?,'',?)`,
+				inID, snap.NodeID, snap.KernelType, insertRev, snap.ConfirmedHash, snap.ConfirmedHash, certFP, nowUnix); err != nil {
+				return false, err
+			}
+		}
+
+		depRev := curRev
+		if !hasRow {
+			depRev = wantRev
 		}
 		if _, err := tx.Exec(`UPDATE inbound_deployment_items
 			SET status='deployed', publish_status='published', error='', updated_at=?
-			WHERE inbound_id=? AND status IN ('saved','waiting','syncing','verifying','unverified')`,
-			nowUnix, inID); err != nil {
-			return err
+			WHERE inbound_id=? AND status IN ('saved','waiting','syncing','verifying','unverified')
+			  AND (expected_hash='' OR expected_hash=?)
+			  AND (expected_revision=0 OR ?=0 OR expected_revision=?)`,
+			nowUnix, inID, snap.ConfirmedHash, depRev, depRev); err != nil {
+			return false, err
+		}
+
+		confirmedInbounds = append(confirmedInbounds, inID)
+		if g, ok := snap.Grants[inID]; ok {
+			confirmedGrants[inID] = g
+		}
+		if certID.Valid && certID.Int64 > 0 {
+			touchedCertIDs[certID.Int64] = true
 		}
 	}
-	// Recompute any deployments whose items transitioned.
-	if err := recomputeNodeDeploymentsTx(tx, snap.NodeID, nowUnix); err != nil {
-		return err
+
+	// Only write runtime_auth_snapshots when confirming an empty desired set or at
+	// least one non-stale inbound; never let a fully-stale ACK clobber state.
+	if len(snap.InboundIDs) == 0 || len(confirmedInbounds) > 0 {
+		inbJSON, err := json.Marshal(confirmedInbounds)
+		if err != nil {
+			return false, err
+		}
+		grantsJSON, err := json.Marshal(confirmedGrants)
+		if err != nil {
+			return false, err
+		}
+		if _, err := tx.Exec(`INSERT INTO runtime_auth_snapshots(node_id,kernel_type,confirmed_hash,session_id,confirmed_at,inbounds_json,grants_json)
+			VALUES(?,?,?,?,?,?,?)
+			ON CONFLICT(node_id,kernel_type) DO UPDATE SET
+				confirmed_hash=excluded.confirmed_hash,
+				session_id=excluded.session_id,
+				confirmed_at=excluded.confirmed_at,
+				inbounds_json=excluded.inbounds_json,
+				grants_json=excluded.grants_json`,
+			snap.NodeID, snap.KernelType, snap.ConfirmedHash, snap.SessionID, nowUnix, string(inbJSON), string(grantsJSON)); err != nil {
+			return false, err
+		}
 	}
-	return tx.Commit()
+	if len(confirmedInbounds) > 0 {
+		if err := recomputeNodeDeploymentsTx(tx, snap.NodeID, nowUnix); err != nil {
+			return false, err
+		}
+		for certID := range touchedCertIDs {
+			if err := recomputeCertificateSyncStateTx(tx, certID, nowUnix); err != nil {
+				return false, err
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return len(confirmedInbounds) == len(snap.InboundIDs), nil
 }
 
 func (s *Store) GetRuntimeAuthSnapshot(nodeID int64, kernelType string) (*model.RuntimeAuthSnapshot, error) {
@@ -535,47 +736,93 @@ func (s *Store) DeleteRuntimeAuthSnapshot(nodeID int64, kernelType string) error
 	return err
 }
 
-// MarkKernelPendingInboundsFailed marks non-published inbounds on (nodeID, kernelType)
-// as failed & isolated so healthy inbounds can still be synced without being blocked.
-func (s *Store) IsolateFailingPendingInbounds(nodeID int64, kernelType, errMsg string) ([]int64, error) {
+// IsolatePlanInbounds isolates only the explicitly targeted inbounds belonging
+// to a failing sync plan whose desired_revision (and expected_hash when set)
+// still match, avoiding false isolation of unrelated or concurrently edited inbounds.
+func (s *Store) IsolatePlanInbounds(nodeID int64, kernelType string, targets map[int64]int64, expectedHash, errMsg string) ([]int64, error) {
+	if len(targets) == 0 {
+		return nil, nil
+	}
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
 	nowUnix := time.Now().Unix()
-	rows, err := tx.Query(`SELECT inbound_id FROM inbound_publish_states
-		WHERE node_id=? AND kernel_type=? AND publish_status IN ('pending','syncing','unverified') AND isolated=0`, nodeID, kernelType)
-	if err != nil {
-		return nil, err
-	}
 	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
+	touchedCertIDs := make(map[int64]bool)
+	for inID, rev := range targets {
+		if rev <= 0 {
+			rev = 1
+		}
+		res, err := tx.Exec(`UPDATE inbound_publish_states
+			SET publish_status='failed', isolated=1, last_error=?, updated_at=?
+			WHERE inbound_id=? AND node_id=? AND kernel_type=?
+			  AND publish_status IN ('pending','syncing','unverified')
+			  AND isolated=0
+			  AND desired_revision=?
+			  AND (?='' OR expected_hash='' OR expected_hash=?)`,
+			errMsg, nowUnix, inID, nodeID, kernelType, rev, expectedHash, expectedHash)
+		if err != nil {
 			return nil, err
 		}
-		ids = append(ids, id)
-	}
-	rows.Close()
-	for _, id := range ids {
-		if _, err := tx.Exec(`UPDATE inbound_publish_states SET publish_status='failed', isolated=1, last_error=?, updated_at=? WHERE inbound_id=?`,
-			errMsg, nowUnix, id); err != nil {
+		n, err := res.RowsAffected()
+		if err != nil {
 			return nil, err
 		}
-		if _, err := tx.Exec(`UPDATE inbound_deployment_items SET status='failed', publish_status='failed', error=?, updated_at=?
-			WHERE inbound_id=? AND status IN ('saved','waiting','syncing','verifying','unverified')`,
-			errMsg, nowUnix, id); err != nil {
+		if n == 0 {
+			continue
+		}
+		ids = append(ids, inID)
+		if _, err := tx.Exec(`UPDATE inbound_deployment_items
+			SET status='failed', publish_status='failed', error=?, updated_at=?
+			WHERE inbound_id=? AND status IN ('saved','waiting','syncing','verifying','unverified')
+			  AND (expected_revision=0 OR expected_revision=?)
+			  AND (?='' OR expected_hash='' OR expected_hash=?)`,
+			errMsg, nowUnix, inID, rev, expectedHash, expectedHash); err != nil {
 			return nil, err
+		}
+		var certID sql.NullInt64
+		if err := tx.QueryRow(`SELECT cert_id FROM inbounds WHERE id=?`, inID).Scan(&certID); err == nil && certID.Valid && certID.Int64 > 0 {
+			touchedCertIDs[certID.Int64] = true
 		}
 	}
 	if len(ids) > 0 {
 		if err := recomputeNodeDeploymentsTx(tx, nodeID, nowUnix); err != nil {
 			return nil, err
 		}
+		for certID := range touchedCertIDs {
+			if err := recomputeCertificateSyncStateTx(tx, certID, nowUnix); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return ids, tx.Commit()
+}
+
+// MarkKernelPendingInboundsFailed marks non-published inbounds on (nodeID, kernelType)
+// as failed & isolated so healthy inbounds can still be synced without being blocked.
+func (s *Store) IsolateFailingPendingInbounds(nodeID int64, kernelType, errMsg string) ([]int64, error) {
+	rows, err := s.Reader().Query(`SELECT inbound_id, desired_revision FROM inbound_publish_states
+		WHERE node_id=? AND kernel_type=? AND publish_status IN ('pending','syncing','unverified') AND isolated=0`, nodeID, kernelType)
+	if err != nil {
+		return nil, err
+	}
+	targets := make(map[int64]int64)
+	for rows.Next() {
+		var id, rev int64
+		if err := rows.Scan(&id, &rev); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		targets[id] = rev
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	return s.IsolatePlanInbounds(nodeID, kernelType, targets, "", errMsg)
 }
 
 // --- Batch H / I: Inbound Deployment Tracking ---
@@ -614,10 +861,17 @@ func (s *Store) CreateInboundDeployment(dep model.InboundDeployment) (model.Inbo
 		if it.UpdatedAt == 0 {
 			it.UpdatedAt = nowUnix
 		}
-		r, err := tx.Exec(`INSERT INTO inbound_deployment_items(deployment_id,node_id,inbound_id,item_key,name,kernel_type,protocol,port,status,publish_status,expected_hash,cert_fingerprint,reason,error,updated_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		var curRev int64
+		if it.InboundID > 0 {
+			_ = tx.QueryRow(`SELECT COALESCE(desired_revision, 1) FROM inbound_publish_states WHERE inbound_id=?`, it.InboundID).Scan(&curRev)
+			if curRev <= 0 {
+				curRev = 1
+			}
+		}
+		r, err := tx.Exec(`INSERT INTO inbound_deployment_items(deployment_id,node_id,inbound_id,item_key,name,kernel_type,protocol,port,status,publish_status,expected_hash,expected_revision,cert_fingerprint,reason,error,updated_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			depID, it.NodeID, it.InboundID, it.ItemKey, it.Name, it.KernelType, it.Protocol, it.Port,
-			it.Status, it.PublishStatus, it.ExpectedHash, it.CertFingerprint, it.Reason, it.Error, it.UpdatedAt)
+			it.Status, it.PublishStatus, it.ExpectedHash, curRev, it.CertFingerprint, it.Reason, it.Error, it.UpdatedAt)
 		if err != nil {
 			return model.InboundDeployment{}, err
 		}
@@ -628,14 +882,14 @@ func (s *Store) CreateInboundDeployment(dep model.InboundDeployment) (model.Inbo
 				isolated = 1
 			}
 			if _, err := tx.Exec(`INSERT INTO inbound_publish_states
-				(inbound_id,node_id,kernel_type,publish_status,isolated,deployment_id,expected_hash,cert_fingerprint,last_error,updated_at)
-				VALUES(?,?,?,?,?,?,?,?,?,?)
+				(inbound_id,node_id,kernel_type,publish_status,isolated,deployment_id,desired_revision,expected_hash,cert_fingerprint,last_error,updated_at)
+				VALUES(?,?,?,?,?,?,1,?,?,?,?)
 				ON CONFLICT(inbound_id) DO UPDATE SET
 					publish_status=excluded.publish_status,
 					isolated=excluded.isolated,
 					deployment_id=excluded.deployment_id,
 					expected_hash=excluded.expected_hash,
-					cert_fingerprint=excluded.cert_fingerprint,
+					cert_fingerprint=CASE WHEN excluded.cert_fingerprint<>'' THEN excluded.cert_fingerprint ELSE inbound_publish_states.cert_fingerprint END,
 					last_error=excluded.last_error,
 					updated_at=excluded.updated_at`,
 				it.InboundID, it.NodeID, it.KernelType, it.PublishStatus, isolated, depID,
@@ -759,12 +1013,14 @@ func (s *Store) ResetDeploymentItemsForRetry(nodeID, depID int64, newExecID stri
 		return model.InboundDeployment{}, nil, err
 	}
 	for _, it := range retried {
-		if _, err := tx.Exec(`UPDATE inbound_deployment_items SET status='syncing', publish_status='syncing', error='', updated_at=? WHERE id=?`,
-			nowUnix, it.ID); err != nil {
+		if _, err := tx.Exec(`UPDATE inbound_publish_states SET publish_status='syncing', isolated=0, desired_revision=desired_revision+1, expected_hash='', last_error='', updated_at=? WHERE inbound_id=?`,
+			nowUnix, it.InboundID); err != nil {
 			return model.InboundDeployment{}, nil, err
 		}
-		if _, err := tx.Exec(`UPDATE inbound_publish_states SET publish_status='syncing', isolated=0, last_error='', updated_at=? WHERE inbound_id=?`,
-			nowUnix, it.InboundID); err != nil {
+		var nextRev int64
+		_ = tx.QueryRow(`SELECT COALESCE(desired_revision, 1) FROM inbound_publish_states WHERE inbound_id=?`, it.InboundID).Scan(&nextRev)
+		if _, err := tx.Exec(`UPDATE inbound_deployment_items SET status='syncing', publish_status='syncing', expected_hash='', expected_revision=?, error='', updated_at=? WHERE id=?`,
+			nextRev, nowUnix, it.ID); err != nil {
 			return model.InboundDeployment{}, nil, err
 		}
 	}

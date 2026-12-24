@@ -137,9 +137,12 @@ type UpgradeAgentPayload struct {
 }
 type AccessLogStats = model.AccessLogStats
 
+type TrafficOutboxStats = model.TrafficOutboxStats
+
 type HeartbeatPayload struct {
 	TCPAlgorithm           string                       `json:"tcp_algorithm,omitempty"`
 	AccessLogs             map[string]AccessLogStats    `json:"access_logs,omitempty"`
+	TrafficOutbox          *TrafficOutboxStats          `json:"traffic_outbox,omitempty"`
 	CPUPercent             float64                      `json:"cpu_percent"`
 	MemUsed                uint64                       `json:"mem_used"`
 	MemTotal               uint64                       `json:"mem_total"`

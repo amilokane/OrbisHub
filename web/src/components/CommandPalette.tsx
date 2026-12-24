@@ -38,13 +38,6 @@ interface PaletteItem {
   online?: boolean;
 }
 
-export function isMacPlatform() {
-  return (
-    typeof navigator !== "undefined" &&
-    /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent)
-  );
-}
-
 export function CommandPalette({
   open,
   onClose,

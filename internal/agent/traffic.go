@@ -80,17 +80,65 @@ type snapshot struct {
 	Connections                []connStat
 	UploadTotal, DownloadTotal int64
 }
+
+const defaultMaxPendingSamples = 4096
+
 type TrafficCollector struct {
-	finalPoll    chan chan struct{}
-	statsEnabled bool
-	seeded       bool
-	mu           sync.Mutex
-	pending      map[sampleKey]count
-	prev         map[string]connStat
-	nativeUsers  map[string]key
-	total, rate  count
-	last         time.Time
-	addr, secret string
+	finalPoll       chan chan struct{}
+	statsEnabled    bool
+	seeded          bool
+	mu              sync.Mutex
+	pending         map[sampleKey]count
+	pendingHours    map[sampleKey]int64
+	maxPending      int
+	droppedSamples  int64
+	droppedUpload   int64
+	droppedDownload int64
+	lastDroppedAt   int64
+	prev            map[string]connStat
+	nativeUsers     map[string]key
+	total, rate     count
+	last            time.Time
+	addr, secret    string
+}
+
+func (c *TrafficCollector) pendingLimit() int {
+	if c.maxPending > 0 {
+		return c.maxPending
+	}
+	return defaultMaxPendingSamples
+}
+
+// Once the memory cap is reached, index one sample per identity per UTC
+// hour until the outbox drains. Never move bytes across a monthly reset.
+func (c *TrafficCollector) addHourly(k sampleKey, v count) {
+	hour := sampleKey{key: k.key, collectedAt: k.collectedAt / int64(time.Hour)}
+	if timestamp, ok := c.pendingHours[hour]; ok {
+		previous := sampleKey{key: k.key, collectedAt: timestamp}
+		old := c.pending[previous]
+		delete(c.pending, previous)
+		k.collectedAt = max(timestamp, k.collectedAt)
+		v.Upload += old.Upload
+		v.Download += old.Download
+	} else if len(c.pending) >= c.pendingLimit() {
+		c.droppedSamples++
+		c.droppedUpload += v.Upload
+		c.droppedDownload += v.Download
+		c.lastDroppedAt = time.Now().Unix()
+		return
+	}
+	c.pendingHours[hour] = k.collectedAt
+	c.pending[k] = v
+}
+
+func (c *TrafficCollector) addOutboxMetrics(st *p.TrafficOutboxStats) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	st.PendingSamples += len(c.pending)
+	st.DroppedSamples += c.droppedSamples
+	st.DroppedUpload += c.droppedUpload
+	st.DroppedDownload += c.droppedDownload
+	st.LastDroppedAt = max(st.LastDroppedAt, c.lastDroppedAt)
 }
 
 func delta(n, o int64) int64 {
@@ -107,8 +155,23 @@ func (c *TrafficCollector) addAt(collectedAt int64, identity key, u, d int64) {
 		c.pending = map[sampleKey]count{}
 	}
 	k := sampleKey{identity, collectedAt}
-	v := c.pending[k]
-	c.pending[k] = count{v.Upload + u, v.Download + d}
+	if v, ok := c.pending[k]; ok {
+		c.pending[k] = count{v.Upload + u, v.Download + d}
+		return
+	}
+	if c.pendingHours == nil && len(c.pending) < c.pendingLimit() {
+		c.pending[k] = count{u, d}
+		return
+	}
+	if c.pendingHours == nil {
+		previous := c.pending
+		c.pending = make(map[sampleKey]count, len(previous))
+		c.pendingHours = make(map[sampleKey]int64, len(previous))
+		for sample, value := range previous {
+			c.addHourly(sample, value)
+		}
+	}
+	c.addHourly(k, count{u, d})
 }
 func (c *TrafficCollector) rates(u, d int64) {
 	now := time.Now()

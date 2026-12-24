@@ -154,6 +154,50 @@ func TestTrafficOutboxReplaysAfterRestart(t *testing.T) {
 		t.Fatal("committed batch still present", err)
 	}
 }
+
+func TestOutboxReportsRecoveryAndDuplicateAck(t *testing.T) {
+	box, err := openOutbox(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer box.db.Close()
+	sup := &MultiKernelSupervisor{kernels: map[string]*managed{"singbox": {}, "xray": {}}}
+	collector := &sup.kernels["singbox"].collector
+	collector.addAt(1, key{userID: 1}, 7, 9)
+	if _, err = box.db.Exec("PRAGMA query_only=ON"); err != nil {
+		t.Fatal(err)
+	}
+	if err = box.collect(sup); err == nil {
+		t.Fatal("read-only queue accepted traffic")
+	}
+	st := box.stats(sup)
+	if st == nil || st.LastPersistError != "readonly" || st.PendingSamples != 1 || st.QueuedBatches != 0 || st.DroppedSamples != 0 {
+		t.Fatalf("write failure: %+v", st)
+	}
+	if _, err = box.db.Exec("PRAGMA query_only=OFF"); err != nil {
+		t.Fatal(err)
+	}
+	if err = box.collect(sup); err != nil {
+		t.Fatal(err)
+	}
+	st = box.stats(sup)
+	if st == nil || st.LastPersistError != "" || st.PendingSamples != 0 || st.QueuedBatches != 1 || st.PersistFailures != 1 {
+		t.Fatalf("recovery: %+v", st)
+	}
+	first, err := box.next()
+	if err != nil || first == nil {
+		t.Fatal("missing recovered traffic", err)
+	}
+	for range 2 {
+		if err := box.acknowledge(first.RequestID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if st := box.stats(sup); st == nil || st.QueuedBatches != 0 {
+		t.Fatalf("duplicate ACK: %+v", st)
+	}
+}
+
 func TestFullOutboxKeepsPendingAckAndRecordsLoss(t *testing.T) {
 	dir := t.TempDir()
 	box, err := openOutbox(dir)
@@ -209,6 +253,10 @@ func TestFullOutboxKeepsPendingAckAndRecordsLoss(t *testing.T) {
 	if err != nil || batches != 1 || upload != 7 || download != 13 {
 		t.Fatal(batches, upload, download, err)
 	}
+	st := box.stats(nil)
+	if st == nil || st.QueuedBatches != maxOutboxBatches || st.OverflowBatches != 1 || st.OverflowUpload != 7 || st.OverflowDownload != 13 || st.LastOverflowAt == 0 || st.DroppedSamples != 0 {
+		t.Fatalf("durable overflow after restart: %+v", st)
+	}
 	pending, err := box.next()
 	if err != nil || pending == nil || pending.RequestID != first.RequestID {
 		t.Fatal("pending delivery changed", err)
@@ -224,6 +272,9 @@ func TestFullOutboxKeepsPendingAckAndRecordsLoss(t *testing.T) {
 	err = box.db.QueryRow("SELECT MAX(sequence),COUNT(*) FROM batches").Scan(&newest, &size)
 	if err != nil || newest != maxOutboxBatches+1 || size != maxOutboxBatches {
 		t.Fatal("queue did not resume", newest, size, err)
+	}
+	if got := box.stats(nil); got == nil || *got != *st {
+		t.Fatalf("a successful enqueue changed the loss counters: %+v", got)
 	}
 }
 

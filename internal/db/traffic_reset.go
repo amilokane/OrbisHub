@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/orbishub/orbishub/internal/model"
@@ -156,18 +157,18 @@ func (s *Store) ResetMonthlyTraffic(now time.Time) (bool, error) {
 		return false, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.Query(`SELECT 0,id,reset_day,substr(created_at,1,10),coalesce(substr(last_reset_at,1,10),''),'' FROM users
+	rows, err := tx.Query(`SELECT 0,id,id,reset_day,substr(created_at,1,10),coalesce(substr(last_reset_at,1,10),''),'' FROM users
 		WHERE reset_day BETWEEN 1 AND 31
 		UNION ALL
-		SELECT 1,id,json_extract(config,'$.reset_day'),substr(created_at,1,10),
+		SELECT 1,id,0,json_extract(config,'$.reset_day'),substr(created_at,1,10),
 			coalesce(substr(json_extract(config,'$.last_reset_at'),1,10),''),
 			coalesce(json_extract(config,'$.last_reset_month'),'')
 		FROM nodes WHERE json_extract(config,'$.reset_day') BETWEEN 1 AND 31
 		UNION ALL
-		SELECT 2,id,reset_day,substr(created_at,1,10),coalesce(substr(last_reset_at,1,10),''),'' FROM group_memberships
+		SELECT 2,id,user_id,reset_day,substr(created_at,1,10),coalesce(substr(last_reset_at,1,10),''),'' FROM group_memberships
 		WHERE status<>'left' AND quota_source='membership' AND reset_day BETWEEN 1 AND 31
 		UNION ALL
-		SELECT 3,unq.id,
+		SELECT 3,unq.id,unq.user_id,
 			CASE WHEN unq.reset_day BETWEEN 1 AND 31 THEN unq.reset_day
 			     WHEN CAST(coalesce(json_extract(n.config,'$.reset_day'),0) AS INTEGER) BETWEEN 1 AND 31 THEN CAST(json_extract(n.config,'$.reset_day') AS INTEGER)
 			     ELSE 1 END,
@@ -179,8 +180,9 @@ func (s *Store) ResetMonthlyTraffic(now time.Time) (bool, error) {
 	}
 	defer rows.Close()
 	type reset struct {
-		kind   int // 0=user, 1=node, 2=membership
+		kind   int // 0=user, 1=node, 2=membership, 3=node_quota
 		id     int64
+		userID int64
 		cutoff time.Time
 	}
 	var due []reset
@@ -188,7 +190,7 @@ func (s *Store) ResetMonthlyTraffic(now time.Time) (bool, error) {
 		var r reset
 		var day int
 		var created, last, legacyMonth string
-		if err := rows.Scan(&r.kind, &r.id, &day, &created, &last, &legacyMonth); err != nil {
+		if err := rows.Scan(&r.kind, &r.id, &r.userID, &day, &created, &last, &legacyMonth); err != nil {
 			return false, err
 		}
 		r.cutoff = monthlyBoundary(now, day)
@@ -203,7 +205,11 @@ func (s *Store) ResetMonthlyTraffic(now time.Time) (bool, error) {
 	if err := rows.Err(); err != nil {
 		return false, err
 	}
+	userCutoffs := make(map[int64][]time.Time)
 	for _, r := range due {
+		if r.userID > 0 {
+			userCutoffs[r.userID] = append(userCutoffs[r.userID], r.cutoff.UTC())
+		}
 		if r.kind == 2 {
 			if _, err = resetMonthlyMembership(tx, r.id, r.cutoff); err != nil {
 				return false, err
@@ -220,7 +226,38 @@ func (s *Store) ResetMonthlyTraffic(now time.Time) (bool, error) {
 			return false, err
 		}
 	}
+	if err := syncUserResetIntervalsTx(tx, userCutoffs, now.UTC()); err != nil {
+		return false, err
+	}
 	return len(due) > 0, tx.Commit()
+}
+
+func syncUserResetIntervalsTx(tx *sql.Tx, userCutoffs map[int64][]time.Time, now time.Time) error {
+	if len(userCutoffs) == 0 {
+		return nil
+	}
+	userIDs := make([]int64, 0, len(userCutoffs))
+	for uid := range userCutoffs {
+		userIDs = append(userIDs, uid)
+	}
+	slices.Sort(userIDs)
+	nowUTC := now.UTC()
+	for _, uid := range userIDs {
+		boundaries := userCutoffs[uid]
+		slices.SortFunc(boundaries, func(a, b time.Time) int { return a.Compare(b) })
+		boundaries = slices.CompactFunc(boundaries, func(a, b time.Time) bool { return a.Equal(b) })
+		for _, b := range boundaries {
+			if err := syncUserEntitlementIntervalsTx(tx, uid, b.UTC().UnixNano(), "monthly_reset"); err != nil {
+				return err
+			}
+		}
+		if len(boundaries) > 0 && nowUTC.After(boundaries[len(boundaries)-1]) {
+			if err := syncUserEntitlementIntervalsTx(tx, uid, nowUTC.UnixNano(), "monthly_reset"); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func nodeTrafficReset(n model.Node) time.Time {

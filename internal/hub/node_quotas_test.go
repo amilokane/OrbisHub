@@ -3,6 +3,7 @@ package hub_test
 import (
 	"database/sql"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -65,6 +66,17 @@ func TestNativeUserNodeQuotasAccountingAndIsolation(t *testing.T) {
 	if model.UserAllowsInbound(alice, alice.Memberships, nodeC, inC, nowSec) {
 		t.Fatalf("alice must not be allowed on unassigned node C")
 	}
+	assertPublished := func(allowA, allowB bool) {
+		t.Helper()
+		for _, node := range []model.Node{nodeA, nodeB, nodeC} {
+			f.confirmInbounds(node.ID, "singbox")
+		}
+		sub := f.request("GET", "/sub/"+alice.SubToken+"?format=mihomo", "", 200, nil)
+		if strings.Contains(sub, nodeA.Host) != allowA || strings.Contains(sub, nodeB.Host) != allowB || strings.Contains(sub, nodeC.Host) {
+			t.Fatalf("published quota grants differ from A=%t B=%t C=false", allowA, allowB)
+		}
+	}
+	assertPublished(true, true)
 
 	// Exhaust 200G on node A; node B must stay active and unaffected!
 	cross, err := f.store.BookTraffic(nodeA.ID, []p.TrafficReportPayload{{
@@ -92,6 +104,7 @@ func TestNativeUserNodeQuotasAccountingAndIsolation(t *testing.T) {
 	if !model.UserAllowsInbound(refreshed, refreshed.Memberships, nodeB, inB, time.Now().Unix()) {
 		t.Fatalf("alice should remain allowed on node B after node A exhausted")
 	}
+	assertPublished(false, true)
 
 	// Host allocations overview must report exact committed/remaining bytes.
 	var alloc model.NodeAllocationsSummary
@@ -111,6 +124,12 @@ func TestNativeUserNodeQuotasAccountingAndIsolation(t *testing.T) {
 	if !afterAllocation.UpdatedAt.After(beforeAllocation.UpdatedAt) {
 		t.Fatalf("node allocation edit did not advance user updated_at: before=%s after=%s", beforeAllocation.UpdatedAt, afterAllocation.UpdatedAt)
 	}
+	// A stale list row must not overwrite a newer allocation during a quick reset or renewal.
+	stale := beforeAllocation.UpdatedAt.Format(time.RFC3339Nano)
+	f.request("PUT", fmt.Sprintf("/api/nodes/%d/allocations/%d", nodeA.ID, alice.ID),
+		fmt.Sprintf(`{"expected_updated_at":%q,"reset_traffic":true,"traffic_limit":1}`, stale), 409, nil)
+	f.request("POST", fmt.Sprintf("/api/users/%d/node-quotas/renew", alice.ID),
+		fmt.Sprintf(`{"expected_updated_at":%q,"term":"plus30"}`, stale), 409, nil)
 
 	var renewResp struct {
 		User    model.User `json:"user"`
@@ -143,7 +162,39 @@ func TestNativeUserNodeQuotasAccountingAndIsolation(t *testing.T) {
 	if len(edited.NodeQuotas) != 1 || edited.NodeQuotas[0].NodeID != nodeA.ID || edited.NodeQuotas[0].TrafficUsed != limit200 {
 		t.Fatalf("expected node A traffic_used preserved and node B dropped, got %+v", edited.NodeQuotas)
 	}
+	assertPublished(true, false)
+	renew := fmt.Sprintf("/api/users/%d/node-quotas/renew", alice.ID)
+	f.request("POST", renew, `{"expire_at":1}`, 200, nil)
+	assertPublished(false, false)
+	f.request("POST", renew, `{"term":"plus30"}`, 200, nil)
+	assertPublished(true, false)
 }
+func TestPreviewNodeQuotaResetRestoresAccessWithoutSaving(t *testing.T) {
+	f := setup(t)
+	f.login("first-password", 200)
+	var node model.Node
+	f.request("POST", "/api/nodes", `{"name":"edge","host":"edge.example","enabled":true}`, 201, &node)
+	in, err := f.store.CreateInbound(model.Inbound{NodeID: node.ID, Name: "edge-vless", KernelType: "singbox", Protocol: "vless", Port: 443, ConfigJSON: "{}", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var user model.User
+	f.request("POST", "/api/users", fmt.Sprintf(`{"username":"preview","enabled":true,"node_quotas":[{"node_id":%d,"traffic_limit":100}]}`, node.ID), 201, &user)
+	if _, err := f.store.BookTraffic(node.ID, []p.TrafficReportPayload{{UserID: user.ID, InboundTag: fmt.Sprintf("in-%d", in.ID), Upload: 100}}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	path := fmt.Sprintf("/api/users/%d/preview", user.ID)
+	for _, reset := range []bool{true, false} {
+		body := fmt.Sprintf(`{"format":"mihomo","node_quotas":[{"node_id":%d,"traffic_limit":100,"reset_traffic":%t}]}`, node.ID, reset)
+		var preview struct{ Before, After []string }
+		f.request("POST", path, body, 200, &preview)
+		if len(preview.Before) != 0 || (len(preview.After) == 1) != reset {
+			t.Fatalf("reset=%v, unexpected endpoints %+v", reset, preview)
+		}
+	}
+	f.request("POST", path, `{"format":"mihomo","node_quotas":[{"node_id":999999}]}`, 400, nil)
+}
+
 func TestDisabledNodeQuotaFallsBackToActiveMembershipAccounting(t *testing.T) {
 	f := setup(t)
 	f.login("first-password", 200)
@@ -194,5 +245,72 @@ func TestDisabledNodeQuotaFallsBackToActiveMembershipAccounting(t *testing.T) {
 	}
 	if len(refreshed.Memberships) != 1 || refreshed.Memberships[0].TrafficUsed != 18 {
 		t.Fatalf("active membership should receive traffic: %+v", refreshed.Memberships)
+	}
+}
+
+func TestHybridUserProfileEditAndNodeQuotaRemarkPreservation(t *testing.T) {
+	f := setup(t)
+	f.login("first-password", 200)
+
+	var nodeA, nodeB model.Node
+	f.request("POST", "/api/nodes", `{"name":"node-a","host":"a.example","enabled":true}`, 201, &nodeA)
+	f.request("POST", "/api/nodes", `{"name":"node-b","host":"b.example","enabled":true}`, 201, &nodeB)
+	inB, err := f.store.CreateInbound(model.Inbound{
+		NodeID: nodeB.ID, Name: "vless-b", KernelType: "singbox", Protocol: "vless", Port: 443, ConfigJSON: "{}", Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Create hybrid user: active personal access (mode=all) + node quota on nodeA with remark & exact expire_at.
+	var hybrid model.User
+	f.request("POST", "/api/users", `{"username":"hybrid-user","enabled":true,"traffic_limit":1073741824,"policy":{"mode":"all"}}`, 201, &hybrid)
+	exactExpire := int64(1751371200)
+	f.request("PUT", fmt.Sprintf("/api/nodes/%d/allocations/%d", nodeA.ID, hybrid.ID),
+		fmt.Sprintf(`{"traffic_limit":536870912,"expire_at":%d,"remark":"keep-this-remark"}`, exactExpire), 200, nil)
+
+	// Re-fetch and confirm hybrid access (personal enabled + nodeA quota).
+	f.request("GET", fmt.Sprintf("/api/users/%d", hybrid.ID), "", 200, &hybrid)
+	if hybrid.PersonalAccessDisabled || len(hybrid.NodeQuotas) != 1 || hybrid.NodeQuotas[0].Remark != "keep-this-remark" {
+		t.Fatalf("unexpected initial hybrid user: %+v", hybrid)
+	}
+
+	// Profile-only edit (username + remark) must preserve personal access and node quota verbatim.
+	var afterProfile model.User
+	f.request("PUT", fmt.Sprintf("/api/users/%d", hybrid.ID), `{"username":"hybrid-renamed","remark":"profile-note"}`, 200, &afterProfile)
+	if afterProfile.PersonalAccessDisabled {
+		t.Fatalf("profile-only edit unexpectedly disabled personal access")
+	}
+	if !model.UserAllowsInbound(afterProfile, afterProfile.Memberships, nodeB, inB, time.Now().Unix()) {
+		t.Fatalf("hybrid user lost personal access on nodeB after profile edit")
+	}
+	if len(afterProfile.NodeQuotas) != 1 || afterProfile.NodeQuotas[0].Remark != "keep-this-remark" || afterProfile.NodeQuotas[0].ExpireAt != exactExpire {
+		t.Fatalf("node quota mutated on profile-only edit: %+v", afterProfile.NodeQuotas)
+	}
+
+	// Updating node quota without remark field preserves existing remark; explicit empty string clears it.
+	var afterQuotaUpdate model.User
+	f.request("PUT", fmt.Sprintf("/api/users/%d", hybrid.ID),
+		fmt.Sprintf(`{"node_quotas":[{"node_id":%d,"traffic_limit":2147483648,"expire_at":%d}]}`, nodeA.ID, exactExpire), 200, &afterQuotaUpdate)
+	if len(afterQuotaUpdate.NodeQuotas) != 1 || afterQuotaUpdate.NodeQuotas[0].Remark != "keep-this-remark" || afterQuotaUpdate.NodeQuotas[0].ExpireAt != exactExpire {
+		t.Fatalf("omitting remark unexpectedly cleared it: %+v", afterQuotaUpdate.NodeQuotas)
+	}
+	if afterQuotaUpdate.PersonalAccessDisabled {
+		t.Fatalf("updating node_quotas without personal_access_disabled must preserve personal access")
+	}
+
+	f.request("PUT", fmt.Sprintf("/api/nodes/%d/allocations/%d", nodeA.ID, hybrid.ID),
+		fmt.Sprintf(`{"traffic_limit":2147483648,"expire_at":%d}`, exactExpire), 200, nil)
+	f.request("GET", fmt.Sprintf("/api/users/%d", hybrid.ID), "", 200, &afterQuotaUpdate)
+	if len(afterQuotaUpdate.NodeQuotas) != 1 || afterQuotaUpdate.NodeQuotas[0].Remark != "keep-this-remark" {
+		t.Fatalf("allocation upsert without remark cleared remark: %+v", afterQuotaUpdate.NodeQuotas)
+	}
+
+	f.request("PUT", fmt.Sprintf("/api/nodes/%d/allocations/%d", nodeA.ID, hybrid.ID),
+		fmt.Sprintf(`{"traffic_limit":2147483648,"expire_at":%d,"remark":""}`, exactExpire), 200, nil)
+	var afterClear model.User
+	f.request("GET", fmt.Sprintf("/api/users/%d", hybrid.ID), "", 200, &afterClear)
+	if len(afterClear.NodeQuotas) != 1 || afterClear.NodeQuotas[0].Remark != "" {
+		t.Fatalf("explicit empty remark should clear remark: %+v", afterClear.NodeQuotas)
 	}
 }

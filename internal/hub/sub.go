@@ -440,9 +440,8 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request, token stri
 func (s *Server) previewSubscription(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		db.UserPatch
-		NodeQuotas        *[]db.NodeQuotaInput `json:"node_quotas,omitempty"`
-		Format            string               `json:"format"`
-		ExpectedUpdatedAt *time.Time           `json:"expected_updated_at"`
+		Format            string     `json:"format"`
+		ExpectedUpdatedAt *time.Time `json:"expected_updated_at"`
 	}
 	if !body(w, r, &req) {
 		return
@@ -527,35 +526,24 @@ func (s *Server) previewSubscription(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if req.NodeQuotas != nil {
-		if err := validateNodeQuotaInputs(*req.NodeQuotas); err != nil {
-			fail(w, http.StatusBadRequest, err.Error())
+		targets, ok := s.nodeQuotaTargets(w, *req.NodeQuotas)
+		if !ok {
 			return
+		}
+		for _, existing := range u.NodeQuotas {
+			if _, keep := targets[existing.NodeID]; keep {
+				targets[existing.NodeID] = existing
+			}
 		}
 		nextQuotas := make([]model.UserNodeQuota, 0, len(*req.NodeQuotas))
 		for _, input := range *req.NodeQuotas {
-			node, err := s.store.GetNode(input.NodeID)
-			if err != nil {
-				fail(w, http.StatusBadRequest, "node not found")
-				return
-			}
-			enabled := true
-			if input.Enabled != nil {
-				enabled = *input.Enabled
-			}
-			quota := model.UserNodeQuota{
-				ID: 0, UserID: u.ID, NodeID: input.NodeID, NodeName: node.Name, NodeResetDay: node.ResetDay,
-				Enabled: enabled, TrafficLimit: input.TrafficLimit, ResetDay: input.ResetDay, ExpireAt: input.ExpireAt,
-			}
-			for _, existing := range u.NodeQuotas {
-				if existing.NodeID == quota.NodeID {
-					quota.ID = existing.ID
-					quota.TrafficUsed = existing.TrafficUsed
-					quota.UploadUsed = existing.UploadUsed
-					quota.DownloadUsed = existing.DownloadUsed
-					quota.CreatedAt = existing.CreatedAt
-					quota.LastResetAt = existing.LastResetAt
-					break
-				}
+			quota := targets[input.NodeID]
+			quota.UserID = u.ID
+			quota.Enabled = input.Enabled == nil || *input.Enabled
+			quota.TrafficLimit, quota.ResetDay, quota.ExpireAt = input.TrafficLimit, input.ResetDay, input.ExpireAt
+			if input.ResetTraffic {
+				quota.TrafficUsed, quota.UploadUsed, quota.DownloadUsed = 0, 0, 0
+				quota.LastResetAt = &now
 			}
 			nextQuotas = append(nextQuotas, quota)
 		}

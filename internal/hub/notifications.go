@@ -508,7 +508,7 @@ func (s *Server) checkScheduledAlerts(now time.Time, nodes []model.Node) error {
 			}
 		}
 	}
-	quota := func(kind string, resourceID int64, name string, used, limit int64) {
+	quota := func(kind string, resourceID int64, sourceKey, name string, used, limit int64) {
 		if limit <= 0 {
 			return
 		}
@@ -522,6 +522,9 @@ func (s *Server) checkScheduledAlerts(now time.Time, nodes []model.Node) error {
 			return
 		}
 		key := fmt.Sprintf("%s:%d", kind, resourceID)
+		if sourceKey != "" {
+			key += ":" + sourceKey
+		}
 		level, exhausted := "warn", false
 		if used >= limit {
 			level, exhausted = "full", true
@@ -532,19 +535,22 @@ func (s *Server) checkScheduledAlerts(now time.Time, nodes []model.Node) error {
 			}, 24*time.Hour)
 		}
 		if kind == "user" && riderNotifyOn {
-			s.notifyRiderQuota(settings, resourceID, name, used, limit, exhausted, level)
+			s.notifyRiderQuota(settings, resourceID, sourceKey, name, used, limit, exhausted, level)
 		}
 	}
-	expiry := func(kind string, resourceID int64, name, extra string, at time.Time) {
+	expiry := func(kind string, resourceID int64, sourceKey, name, extra string, at time.Time) {
 		if at.After(now) && !at.After(now.Add(7*24*time.Hour)) {
 			key := fmt.Sprintf("%s:%d", kind, resourceID)
+			if sourceKey != "" {
+				key += ":" + sourceKey
+			}
 			if adminAlertsOn && cfg.Events.ExpiryAlert {
 				s.notifyRendered("expiry_alert", key, func(st model.SystemSettings, ts time.Time) notify.Message {
 					return notify.BuildExpiryAlert(kind, resourceID, name, extra, at, st.HubPublicURL, ts)
 				}, 24*time.Hour)
 			}
 			if kind == "user" && riderNotifyOn {
-				s.notifyRiderExpiry(settings, resourceID, name, at, now)
+				s.notifyRiderExpiry(settings, resourceID, sourceKey, name, at, now)
 			}
 		}
 	}
@@ -552,9 +558,9 @@ func (s *Server) checkScheduledAlerts(now time.Time, nodes []model.Node) error {
 		if !n.Enabled {
 			continue
 		}
-		quota("node", n.ID, n.Name, n.TrafficUsed, n.TrafficLimit)
+		quota("node", n.ID, "", n.Name, n.TrafficUsed, n.TrafficLimit)
 		if n.ExpireAt != nil {
-			expiry("node", n.ID, n.Name, n.Host, *n.ExpireAt)
+			expiry("node", n.ID, "", n.Name, n.Host, *n.ExpireAt)
 		}
 	}
 	users, err := s.store.AlertUsers()
@@ -569,9 +575,9 @@ func (s *Server) checkScheduledAlerts(now time.Time, nodes []model.Node) error {
 			if status != "active" && status != "exhausted" {
 				continue
 			}
-			quota("user", u.ID, u.Username, u.TrafficUsed, u.TrafficLimit)
+			quota("user", u.ID, "", u.Username, u.TrafficUsed, u.TrafficLimit)
 			if status == "active" && u.ExpireAt > 0 {
-				expiry("user", u.ID, u.Username, "", time.Unix(u.ExpireAt, 0))
+				expiry("user", u.ID, "", u.Username, "", time.Unix(u.ExpireAt, 0))
 			}
 			continue
 		}
@@ -579,15 +585,37 @@ func (s *Server) checkScheduledAlerts(now time.Time, nodes []model.Node) error {
 			if src.Status != model.MembershipStatusActive && src.Status != model.MembershipStatusGrace && src.Status != model.MembershipStatusExhausted {
 				continue
 			}
+			sourceKey := ""
 			label := u.Username
-			if src.Kind == "group" && src.GroupName != "" {
-				label = fmt.Sprintf("%s (%s)", u.Username, src.GroupName)
+			switch src.Kind {
+			case "group":
+				if src.MembershipID > 0 {
+					sourceKey = fmt.Sprintf("group:%d", src.MembershipID)
+				} else if src.GroupID > 0 {
+					sourceKey = fmt.Sprintf("group_id:%d", src.GroupID)
+				}
+				if src.GroupName != "" {
+					label = fmt.Sprintf("%s (%s)", u.Username, src.GroupName)
+				}
+			case "node_quota":
+				if src.NodeQuotaID > 0 {
+					sourceKey = fmt.Sprintf("node_quota:%d", src.NodeQuotaID)
+				} else if src.NodeID > 0 {
+					sourceKey = fmt.Sprintf("node:%d", src.NodeID)
+				}
+				nodeLabel := strings.TrimSpace(src.NodeName)
+				if nodeLabel == "" && src.NodeID > 0 {
+					nodeLabel = fmt.Sprintf("#%d", src.NodeID)
+				}
+				if nodeLabel != "" {
+					label = fmt.Sprintf("%s (%s)", u.Username, nodeLabel)
+				}
 			}
 			if !src.QuotaUnlimited && src.TrafficLimit > 0 {
-				quota("user", u.ID, label, src.TrafficUsed, src.TrafficLimit)
+				quota("user", u.ID, sourceKey, label, src.TrafficUsed, src.TrafficLimit)
 			}
 			if src.Usable && src.ExpireAt > 0 {
-				expiry("user", u.ID, label, "", time.Unix(src.ExpireAt, 0))
+				expiry("user", u.ID, sourceKey, label, "", time.Unix(src.ExpireAt, 0))
 			}
 		}
 	}
@@ -599,18 +627,21 @@ func (s *Server) checkScheduledAlerts(now time.Time, nodes []model.Node) error {
 		return err
 	}
 	for _, cert := range certs {
-		expiry("cert", cert.ID, cert.Name, cert.Domain, time.Unix(cert.NotAfter, 0))
+		expiry("cert", cert.ID, "", cert.Name, cert.Domain, time.Unix(cert.NotAfter, 0))
 	}
 	return nil
 }
 
-func (s *Server) notifyRiderQuota(settings model.SystemSettings, userID int64, label string, used, limit int64, exhausted bool, level string) {
+func (s *Server) notifyRiderQuota(settings model.SystemSettings, userID int64, sourceKey, label string, used, limit int64, exhausted bool, level string) {
 	b, err := s.store.GetRiderBinding(userID, "telegram")
 	if err != nil || !b.NotifyQuota || strings.TrimSpace(b.ExternalID) == "" {
 		return
 	}
 	eventType := "rider_quota_alert"
 	targetKey := fmt.Sprintf("rider:%d:%s", userID, level)
+	if sourceKey != "" {
+		targetKey = fmt.Sprintf("rider:%d:%s:%s", userID, sourceKey, level)
+	}
 	title := "流量提醒"
 	var body string
 	if exhausted {
@@ -632,7 +663,7 @@ func (s *Server) notifyRiderQuota(settings model.SystemSettings, userID int64, l
 	s.sendRiderTelegram(settings.Telegram, b.ExternalID, eventType, targetKey, title, label, body)
 }
 
-func (s *Server) notifyRiderExpiry(settings model.SystemSettings, userID int64, label string, at, now time.Time) {
+func (s *Server) notifyRiderExpiry(settings model.SystemSettings, userID int64, sourceKey, label string, at, now time.Time) {
 	b, err := s.store.GetRiderBinding(userID, "telegram")
 	if err != nil || !b.NotifyExpiry || strings.TrimSpace(b.ExternalID) == "" {
 		return
@@ -643,6 +674,9 @@ func (s *Server) notifyRiderExpiry(settings model.SystemSettings, userID int64, 
 	}
 	eventType := "rider_expiry_alert"
 	targetKey := fmt.Sprintf("rider:%d", userID)
+	if sourceKey != "" {
+		targetKey = fmt.Sprintf("rider:%d:%s", userID, sourceKey)
+	}
 	title := "到期提醒"
 	body := fmt.Sprintf(
 		"<b>⏳ 订阅即将到期提醒</b>\n\n账号：<code>%s</code>\n到期时间：<code>%s</code>（剩余约 %d 天）\n\n如需续期，请提前联系车主处理。",

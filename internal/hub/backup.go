@@ -56,33 +56,94 @@ func backupPassphrase(r *http.Request) (string, error) {
 	return strings.TrimSpace(string(raw)), nil
 }
 
-func (s *Server) buildBackupPayload(ctx context.Context, passphrase string) (data []byte, filename string, encrypted bool, err error) {
-	b, err := s.store.ExportBackup(ctx)
+func (s *Server) decodeAndValidateBackup(plain []byte) (*db.Backup, error) {
+	decoder := json.NewDecoder(bytes.NewReader(plain))
+	decoder.UseNumber()
+	decoder.DisallowUnknownFields()
+	var b db.Backup
+	err := decoder.Decode(&b)
+	if err == nil {
+		err = decoder.Decode(new(any))
+		if err == io.EOF {
+			err = nil
+		} else if err == nil {
+			err = db.ErrInvalidBackup
+		}
+	}
 	if err != nil {
-		return nil, "", false, err
+		return nil, fmt.Errorf("%w: invalid backup JSON", db.ErrInvalidBackup)
+	}
+	if b.Data == nil {
+		return nil, fmt.Errorf("%w: missing backup data", db.ErrInvalidBackup)
 	}
 	if err := s.validateBackupSettings(b.Data.Settings); err != nil {
-		return nil, "", false, fmt.Errorf("%w: %s", db.ErrInvalidBackup, err.Error())
+		return nil, err
 	}
-	raw, err := json.Marshal(b)
+	if err := s.validateBackupExternalSubscriptions(b.Data.ExternalSubscriptions); err != nil {
+		return nil, err
+	}
+	if err := b.Validate(); err != nil {
+		return nil, err
+	}
+	return &b, nil
+}
+
+type backupPayload struct {
+	data      []byte
+	filename  string
+	encrypted bool
+	capacity  model.BackupCapacity
+}
+
+func (s *Server) buildBackupPayload(ctx context.Context, passphrase string) (backupPayload, error) {
+	var payload backupPayload
+	var buf bytes.Buffer
+	stats, err := s.store.StreamExportBackup(ctx, &buf, maxBackupBytes)
 	if err != nil {
-		return nil, "", false, err
+		if errors.Is(err, db.ErrBackupTooLarge) {
+			payload.capacity.LimitExceeded = true
+			return payload, errBackupJSONSize
+		}
+		return payload, err
 	}
-	if len(raw) > maxBackupBytes {
-		return nil, "", false, errBackupJSONSize
+	raw := buf.Bytes()
+	size := &payload.capacity
+	size.JSONBytes = stats.TotalBytes
+	for tbl, sz := range stats.TableBytes {
+		if sz > size.LargestTableBytes {
+			size.LargestTable, size.LargestTableBytes = tbl, sz
+		}
 	}
-	ts := b.ExportedAt.Format("20060102-150405")
+	if stats.TotalBytes >= maxBackupBytes*3/4 {
+		log.Printf("backup size warning: %s / %s (%.1f%% of limit; largest table %s=%s)",
+			notify.FormatBytes(stats.TotalBytes), notify.FormatBytes(maxBackupBytes),
+			float64(stats.TotalBytes)*100/float64(maxBackupBytes), size.LargestTable, notify.FormatBytes(size.LargestTableBytes))
+	}
+	// The store validates rows as it streams. Apply the Hub-specific checks to
+	// metadata from that same transaction before publishing or pruning anything.
+	if err := s.validateBackupSettings(stats.Settings); err != nil {
+		return payload, err
+	}
+	if err := s.validateBackupExternalSubscriptions(stats.ExternalSubscriptions); err != nil {
+		return payload, err
+	}
+	ts := stats.ExportedAt.Format("20060102-150405")
+	payload.filename = fmt.Sprintf("orbishub-backup-%s.json", ts)
 	if trimmed := strings.TrimSpace(passphrase); trimmed != "" {
 		enc, err := crypto.EncryptBackup(raw, trimmed)
 		if err != nil {
-			return nil, "", false, err
+			return payload, err
 		}
 		if len(enc) > maxBackupFileBytes {
-			return nil, "", false, errBackupFileSize
+			size.LimitExceeded = true
+			return payload, errBackupFileSize
 		}
-		return enc, fmt.Sprintf("orbishub-backup-%s.enc.json", ts), true, nil
+		payload.encrypted = true
+		payload.filename = fmt.Sprintf("orbishub-backup-%s.enc.json", ts)
+		raw = enc
 	}
-	return raw, fmt.Sprintf("orbishub-backup-%s.json", ts), false, nil
+	payload.data = raw
+	return payload, nil
 }
 
 func (s *Server) exportBackup(w http.ResponseWriter, r *http.Request) {
@@ -91,14 +152,14 @@ func (s *Server) exportBackup(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "invalid or missing backup passphrase")
 		return
 	}
-	raw, filename, encrypted, err := s.buildBackupPayload(r.Context(), passphrase)
+	payload, err := s.buildBackupPayload(r.Context(), passphrase)
 	if err != nil {
 		if errors.Is(err, db.ErrInvalidBackup) {
 			fail(w, http.StatusConflict, err.Error()+"; correct the setting before export")
 			return
 		}
-		if errors.Is(err, errBackupJSONSize) || errors.Is(err, errBackupFileSize) {
-			fail(w, http.StatusRequestEntityTooLarge, err.Error())
+		if payload.capacity.LimitExceeded {
+			failCode(w, http.StatusRequestEntityTooLarge, "backup_too_large", err.Error())
 			return
 		}
 		result(w, nil, err)
@@ -106,11 +167,16 @@ func (s *Server) exportBackup(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	if encrypted {
+	w.Header().Set("X-Backup-Size-Bytes", strconv.Itoa(len(payload.data)))
+	w.Header().Set("X-Backup-Limit-Bytes", strconv.Itoa(maxBackupBytes))
+	w.Header().Set("X-Backup-JSON-Bytes", strconv.FormatInt(payload.capacity.JSONBytes, 10))
+	w.Header().Set("X-Backup-Largest-Table", payload.capacity.LargestTable)
+	w.Header().Set("X-Backup-Largest-Table-Bytes", strconv.FormatInt(payload.capacity.LargestTableBytes, 10))
+	if payload.encrypted {
 		w.Header().Set("X-Backup-Encrypted", "1")
 	}
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
-	w.Write(raw)
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, payload.filename))
+	w.Write(payload.data)
 }
 
 func (s *Server) backupsDir() string {
@@ -243,7 +309,7 @@ func (s *Server) executeScheduledBackup(ctx context.Context, manual bool, admin 
 	if !manual && len(targets) == 0 {
 		return nil, nil
 	}
-	data, filename, encrypted, err := s.buildBackupPayload(ctx, cfg.Passphrase)
+	payload, err := s.buildBackupPayload(ctx, cfg.Passphrase)
 	// Restore updates the epoch after committing the entire database. Wait for
 	// an in-flight restore before using pre-restore delivery settings.
 	s.restoreMu.RLock()
@@ -253,10 +319,11 @@ func (s *Server) executeScheduledBackup(ctx context.Context, manual bool, admin 
 		return nil, errors.New("database restored during backup")
 	}
 	if err != nil {
-		s.recordBackupRunStatus(epoch, cfg, retry, targets, err.Error())
+		s.recordBackupRunStatus(epoch, cfg, retry, targets, err.Error(), payload.capacity)
 		return nil, err
 	}
-	filename = strings.Replace(filename, ".", "-"+crypto.RandomHex(6)+".", 1)
+	data, encrypted := payload.data, payload.encrypted
+	filename := strings.Replace(payload.filename, ".", "-"+crypto.RandomHex(6)+".", 1)
 	var delivered []string
 	var errs []string
 	if slices.Contains(targets, "local") {
@@ -304,14 +371,15 @@ func (s *Server) executeScheduledBackup(ctx context.Context, manual bool, admin 
 			msg = "delivered to " + strings.Join(delivered, ", ") + "; " + msg
 		}
 		pending := slices.DeleteFunc(targets, func(t string) bool { return slices.Contains(delivered, t) })
-		s.recordBackupRunStatus(epoch, cfg, retry, pending, msg)
+		s.recordBackupRunStatus(epoch, cfg, retry, pending, msg, payload.capacity)
 		return nil, errors.New(msg)
 	}
-	s.recordBackupRunStatus(epoch, cfg, retry, nil, "")
+	s.recordBackupRunStatus(epoch, cfg, retry, nil, "", payload.capacity)
 	return map[string]any{
 		"status":    "ok",
 		"filename":  filename,
 		"size":      len(data),
+		"limit":     maxBackupBytes,
 		"encrypted": encrypted,
 		"delivered": delivered,
 	}, nil
@@ -378,7 +446,7 @@ func (s *Server) pruneLocalBackups(dir string, keep int) {
 	}
 }
 
-func (s *Server) recordBackupRunStatus(epoch uint64, cfg model.BackupScheduleConfig, retry bool, pending []string, errMsg string) {
+func (s *Server) recordBackupRunStatus(epoch uint64, cfg model.BackupScheduleConfig, retry bool, pending []string, errMsg string, capacity model.BackupCapacity) {
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
 	if s.restoreEpoch.Load() != epoch {
@@ -392,6 +460,7 @@ func (s *Server) recordBackupRunStatus(epoch uint64, cfg model.BackupScheduleCon
 		return
 	}
 	run := &m.BackupSchedule.BackupRunState
+	run.LastCapacity = capacity
 	run.LastRunAt = time.Now().Unix()
 	if !retry {
 		run.LastFullAttemptAt = run.LastRunAt
@@ -513,39 +582,12 @@ func (s *Server) restoreBackup(w http.ResponseWriter, r *http.Request) {
 		fail(w, 413, "backup JSON exceeds 64 MiB")
 		return
 	}
-	decoder := json.NewDecoder(bytes.NewReader(plain))
-	decoder.UseNumber()
-	decoder.DisallowUnknownFields()
-	var b db.Backup
-	err = decoder.Decode(&b)
-	if err == nil {
-		err = decoder.Decode(new(any))
-		if err == io.EOF {
-			err = nil
-		} else if err == nil {
-			err = db.ErrInvalidBackup
-		}
-	}
+	parsed, err := s.decodeAndValidateBackup(plain)
 	if err != nil {
-		fail(w, http.StatusBadRequest, "invalid backup JSON")
-		return
-	}
-	if b.Data == nil {
-		fail(w, http.StatusBadRequest, "missing backup data")
-		return
-	}
-	if err := s.validateBackupSettings(b.Data.Settings); err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := s.validateBackupExternalSubscriptions(b.Data.ExternalSubscriptions); err != nil {
-		fail(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if err = b.Validate(); err != nil {
-		fail(w, 400, err.Error())
-		return
-	}
+	b := *parsed
 	if r.URL.Query().Get("preview") == "1" {
 		impact, err := s.store.RestoreImpact(r.Context())
 		if err != nil {

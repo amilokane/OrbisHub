@@ -43,6 +43,23 @@ func validateNodeQuotaInputs(items []db.NodeQuotaInput) error {
 	return nil
 }
 
+func (s *Server) nodeQuotaTargets(w http.ResponseWriter, items []db.NodeQuotaInput) (map[int64]model.UserNodeQuota, bool) {
+	if err := validateNodeQuotaInputs(items); err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return nil, false
+	}
+	targets, err := s.store.NodeQuotaTargets(items)
+	if err != nil {
+		result(w, nil, err)
+		return nil, false
+	}
+	if len(targets) != len(items) {
+		fail(w, http.StatusBadRequest, "node not found")
+		return nil, false
+	}
+	return targets, true
+}
+
 func (s *Server) getNodeAllocations(w http.ResponseWriter, r *http.Request) {
 	nodeID, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil || nodeID <= 0 {
@@ -65,12 +82,15 @@ func (s *Server) upsertNodeAllocation(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "invalid user id")
 		return
 	}
-	var req db.NodeQuotaInput
+	var req struct {
+		db.NodeQuotaInput
+		ExpectedUpdatedAt *time.Time `json:"expected_updated_at"`
+	}
 	if !body(w, r, &req) {
 		return
 	}
 	req.NodeID = nodeID
-	if err := validateNodeQuotaInputs([]db.NodeQuotaInput{req}); err != nil {
+	if err := validateNodeQuotaInputs([]db.NodeQuotaInput{req.NodeQuotaInput}); err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -86,8 +106,12 @@ func (s *Server) upsertNodeAllocation(w http.ResponseWriter, r *http.Request) {
 		result(w, nil, err)
 		return
 	}
+	if req.ExpectedUpdatedAt != nil && !oldUser.UpdatedAt.Equal(*req.ExpectedUpdatedAt) {
+		fail(w, http.StatusConflict, "account changed, reload and preview again")
+		return
+	}
 	activity := s.userActivity(r, "admin", "node_quota_update", "")
-	quota, err := s.store.UpsertUserNodeQuota(userID, nodeID, req, activity)
+	quota, err := s.store.UpsertUserNodeQuota(userID, nodeID, req.NodeQuotaInput, activity)
 	if err != nil {
 		result(w, nil, err)
 		return
@@ -145,9 +169,10 @@ func (s *Server) renewUserNodeQuotas(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		NodeIDs  []int64 `json:"node_ids"`
-		Term     string  `json:"term"`
-		ExpireAt *int64  `json:"expire_at"`
+		NodeIDs           []int64    `json:"node_ids"`
+		Term              string     `json:"term"`
+		ExpireAt          *int64     `json:"expire_at"`
+		ExpectedUpdatedAt *time.Time `json:"expected_updated_at"`
 	}
 	if !body(w, r, &req) {
 		return
@@ -180,6 +205,10 @@ func (s *Server) renewUserNodeQuotas(w http.ResponseWriter, r *http.Request) {
 	oldUser, err := s.store.GetUser(userID)
 	if err != nil {
 		result(w, nil, err)
+		return
+	}
+	if req.ExpectedUpdatedAt != nil && !oldUser.UpdatedAt.Equal(*req.ExpectedUpdatedAt) {
+		fail(w, http.StatusConflict, "account changed, reload and preview again")
 		return
 	}
 	now := time.Now().Unix()

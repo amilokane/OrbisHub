@@ -28,30 +28,11 @@ type inboundSaveRequest struct {
 }
 
 type renderedRuntimePlan struct {
-	inboundIDs []int64
-	grants     map[int64]map[int64]string
-}
-
-type pendingKernelRuntime struct {
-	expectedHash string
-	inboundIDs   []int64
-	grants       map[int64]map[int64]string
-	acked        bool
-}
-
-func cloneGrantMap(src map[int64]map[int64]string) map[int64]map[int64]string {
-	if len(src) == 0 {
-		return map[int64]map[int64]string{}
-	}
-	out := make(map[int64]map[int64]string, len(src))
-	for inID, um := range src {
-		cp := make(map[int64]string, len(um))
-		for uid, fp := range um {
-			cp[uid] = fp
-		}
-		out[inID] = cp
-	}
-	return out
+	inboundIDs       []int64
+	grants           map[int64]map[int64]string
+	inboundRevisions map[int64]int64
+	pendingRevisions map[int64]int64
+	certFingerprints map[int64]string
 }
 
 // credentialFingerprint returns a non-reversible SHA-256 fingerprint of the
@@ -126,31 +107,22 @@ func (s *Server) filterInboundsByRuntimeAuth(u model.User, ins []model.Inbound) 
 	return out, nil
 }
 
-func (s *Server) markPlanInboundsSyncing(nodeID int64, kernelType string, inboundIDs []int64, expectedHash string) {
-	nowUnix := time.Now().Unix()
-	for _, inID := range inboundIDs {
-		_, _ = s.store.DB.Exec(`UPDATE inbound_publish_states
-			SET publish_status=CASE WHEN publish_status IN ('pending','unverified','syncing') THEN 'syncing' ELSE publish_status END,
-			    expected_hash=?, updated_at=?
-			WHERE inbound_id=? AND node_id=? AND kernel_type=? AND isolated=0`,
-			expectedHash, nowUnix, inID, nodeID, kernelType)
-		_, _ = s.store.DB.Exec(`UPDATE inbound_deployment_items
-			SET status=CASE WHEN status IN ('saved','waiting','syncing','unverified') THEN 'syncing' ELSE status END,
-			    expected_hash=?, updated_at=?
-			WHERE inbound_id=? AND status IN ('saved','waiting','syncing','unverified')`,
-			expectedHash, nowUnix, inID)
-	}
+func (s *Server) resyncKernel(session *peer, id int64, kind string) {
+	s.goBackground(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		_, _ = s.syncPeerKernel(ctx, id, kind, session)
+	})
 }
 
-func (s *Server) markPlanInboundsVerifying(nodeID int64, kernelType string, inboundIDs []int64, expectedHash string) {
-	nowUnix := time.Now().Unix()
-	for _, inID := range inboundIDs {
-		_, _ = s.store.DB.Exec(`UPDATE inbound_deployment_items
-			SET status=CASE WHEN status IN ('saved','waiting','syncing','unverified') THEN 'verifying' ELSE status END,
-			    expected_hash=?, updated_at=?
-			WHERE inbound_id=? AND status IN ('saved','waiting','syncing','unverified')`,
-			expectedHash, nowUnix, inID)
+// The heartbeat can arrive on either side of the ACK. Both paths must
+// schedule a new render if an edit superseded the confirmed plan.
+func (s *Server) confirmRuntime(session *peer, snap model.RuntimeAuthSnapshot) error {
+	fresh, err := s.store.ConfirmKernelRuntimePlan(snap)
+	if err == nil && !fresh {
+		s.resyncKernel(session, snap.NodeID, snap.KernelType)
 	}
+	return err
 }
 
 func (s *Server) installKernelAndDeploy(nodeID int64, kernelType string, depID int64) {

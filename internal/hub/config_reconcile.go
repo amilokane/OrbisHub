@@ -8,14 +8,19 @@ import (
 	"github.com/orbishub/orbishub/internal/model"
 )
 
-const configRetryInterval = 5 * time.Second
+const (
+	configRetryInterval = 5 * time.Second
+	maxCrashRetryDelay  = 5 * time.Minute
+)
 
 type kernelSyncState struct {
-	result     model.SyncResult
-	hash       string
-	sizeError  string
-	syncing    bool
-	retryAfter time.Time
+	result       model.SyncResult
+	hash         string
+	crashHash    string
+	crashBackoff int
+	sizeError    string
+	syncing      bool
+	retryAfter   time.Time
 }
 
 // Hello discovers managed kernels. Most heartbeats only compare the two

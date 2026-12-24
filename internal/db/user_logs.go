@@ -1,6 +1,8 @@
 package db
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strconv"
@@ -116,7 +118,7 @@ type UserActivityLogResult struct {
 
 const riskActivityActionsSQL = `('ip_burst','quota_exhausted','delete','reset_credentials','disable','quota_warn')`
 
-func (s *Store) queryUserActivitySummary(filter UserActivityLogFilter) (*UserActivitySummary, error) {
+func queryUserActivitySummary(tx *sql.Tx, filter UserActivityLogFilter) (*UserActivitySummary, error) {
 	sum := &UserActivitySummary{Buckets: make([]int, 7)}
 	hasQuery := strings.TrimSpace(filter.Query) != ""
 	actFilter := strings.TrimSpace(filter.Action)
@@ -149,7 +151,7 @@ func (s *Store) queryUserActivitySummary(filter UserActivityLogFilter) (*UserAct
 		actWhereSQL = ` WHERE ` + strings.Join(actWhere, " AND ")
 	}
 	var actSub int
-	if err := s.Reader().QueryRow(
+	if err := tx.QueryRow(
 		`SELECT
 			COALESCE(SUM(CASE WHEN a.category = 'admin' THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN a.category = 'sub' THEN 1 ELSE 0 END), 0),
@@ -189,7 +191,7 @@ func (s *Store) queryUserActivitySummary(filter UserActivityLogFilter) (*UserAct
 			subWhereSQL = ` WHERE ` + strings.Join(subWhere, " AND ")
 		}
 		var pullCount int
-		if err := s.Reader().QueryRow(
+		if err := tx.QueryRow(
 			`SELECT COUNT(*), COUNT(DISTINCT CASE WHEN p.client_ip <> '' THEN p.client_ip END)
 			 FROM sub_pull_logs p`+subJoin+subWhereSQL,
 			subArgs...,
@@ -210,7 +212,7 @@ func (s *Store) queryUserActivitySummary(filter UserActivityLogFilter) (*UserAct
 	bucketWidth := max((span+6)/7, 1)
 
 	addBuckets := func(query string, args []any) error {
-		rows, err := s.Reader().Query(query, args...)
+		rows, err := tx.Query(query, args...)
 		if err != nil {
 			return err
 		}
@@ -372,12 +374,18 @@ func (s *Store) QueryUserActivityLogs(filter UserActivityLogFilter, maxLimit int
 		return out, nil
 	}
 
+	// Counts, summary buckets and the page must see the same committed logs.
+	tx, err := s.Reader().BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return out, err
+	}
+	defer tx.Rollback()
 	if filter.Before == nil && filter.Visit == nil {
 		countSQL := `SELECT COALESCE(SUM(n), 0) FROM (` + strings.Join(countParts, " UNION ALL ") + `)`
-		if err := s.Reader().QueryRow(countSQL, args...).Scan(&out.Total); err != nil {
+		if err := tx.QueryRow(countSQL, args...).Scan(&out.Total); err != nil {
 			return out, err
 		}
-		summary, err := s.queryUserActivitySummary(filter)
+		summary, err := queryUserActivitySummary(tx, filter)
 		if err != nil {
 			return out, err
 		}
@@ -391,7 +399,7 @@ func (s *Store) QueryUserActivityLogs(filter UserActivityLogFilter, maxLimit int
 		args = append(args, before.CreatedAt, before.ID, before.UID)
 	}
 	queryArgs := append(args, logRowLimit(limit, filter.Visit != nil, filter.All), offset)
-	rows, err := s.Reader().Query(
+	rows, err := tx.Query(
 		`SELECT uid, id, user_id, username, category, action, actor, client_ip, detail, user_agent, format, endpoint_count, created_at
 		 FROM (`+unionSQL+`)`+cursor+`
 		 ORDER BY created_at DESC, id DESC, uid DESC
@@ -422,7 +430,10 @@ func (s *Store) QueryUserActivityLogs(filter UserActivityLogFilter, maxLimit int
 			out.HasMore = true
 		}
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+	return out, tx.Commit()
 }
 
 type AccessLogInsert struct {
@@ -762,13 +773,19 @@ func (s *Store) QueryUserAccessLogs(filter UserAccessLogFilter, maxLimit int) (U
 	if len(preOutboundWhere) > 0 {
 		preClause = ` WHERE ` + strings.Join(preOutboundWhere, " AND ")
 	}
+	// An Agent may commit a batch between any two reads of this page.
+	tx, err := s.Reader().BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return out, err
+	}
+	defer tx.Rollback()
 	// Skip full-range aggregate scans when cursor-paginating subsequent pages.
 	if filter.BeforeID == 0 && !filter.SkipTotals && filter.Visit == nil {
 		aggJoin := ""
 		if hasQuery {
 			aggJoin = ` LEFT JOIN users u ON u.id = a.user_id`
 		}
-		if err := s.Reader().QueryRow(
+		if err := tx.QueryRow(
 			`SELECT COALESCE(SUM(a.hit_count), 0),
 			        COALESCE(SUM(CASE WHEN a.network = 'tcp' THEN a.hit_count ELSE 0 END), 0),
 			        COUNT(DISTINCT a.target_host),
@@ -778,17 +795,19 @@ func (s *Store) QueryUserAccessLogs(filter UserAccessLogFilter, maxLimit int) (U
 		).Scan(&out.TotalConnections, &out.TCPConnections, &out.UniqueTargets, &out.UniqueSourceIPs); err != nil {
 			return out, err
 		}
-		_ = s.Reader().QueryRow(
+		if err := tx.QueryRow(
 			`SELECT a.target_host
 			 FROM user_access_logs a`+aggJoin+baseClause+`
 			 GROUP BY a.target_host
 			 ORDER BY SUM(a.hit_count) DESC
 			 LIMIT 1`,
 			baseArgs...,
-		).Scan(&out.TopTarget)
+		).Scan(&out.TopTarget); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return out, err
+		}
 
 		ob := &AccessOutboundSummary{}
-		if err := s.Reader().QueryRow(
+		if err := tx.QueryRow(
 			`SELECT COUNT(*),
 			        COALESCE(SUM(CASE WHEN a.outbound = '' OR LOWER(a.outbound) = 'direct' THEN 1 ELSE 0 END), 0),
 			        COALESCE(SUM(CASE WHEN LOWER(a.outbound) LIKE 'unlock%' THEN 1 ELSE 0 END), 0),
@@ -822,7 +841,7 @@ func (s *Store) QueryUserAccessLogs(filter UserAccessLogFilter, maxLimit int) (U
 	}
 	pageArgs = append(pageArgs, logRowLimit(limit, filter.Visit != nil, filter.All))
 
-	rows, err := s.Reader().Query(
+	rows, err := tx.Query(
 		`SELECT a.id, a.user_id, COALESCE(NULLIF(u.username,''), a.username),
 		        a.node_id, a.node_name, a.inbound_id, a.inbound_name,
 		        a.kernel_type, a.protocol, a.network, a.source_ip,
@@ -857,7 +876,10 @@ func (s *Store) QueryUserAccessLogs(filter UserAccessLogFilter, maxLimit int) (U
 			out.HasMore = true
 		}
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+	return out, tx.Commit()
 }
 
 func (s *Store) PruneUserActivityLogs(beforeUnix int64) error {

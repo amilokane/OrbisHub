@@ -104,8 +104,11 @@ func (a Adapter) RenderServerConfig(ctx spec.RenderContext) ([]byte, error) {
 		servers := make([]string, 0, len(routing.CustomDNS))
 		for _, raw := range routing.CustomDNS {
 			s := strings.TrimSpace(raw)
-			if s == "" || strings.HasPrefix(strings.ToLower(s), "tls://") {
+			if s == "" {
 				continue
+			}
+			if strings.HasPrefix(strings.ToLower(s), "tls://") {
+				return nil, fmt.Errorf("xray does not support DNS-over-TLS server %q; use https:// (DoH) or IP[:port]", s)
 			}
 			servers = append(servers, s)
 		}

@@ -264,6 +264,100 @@ func TestScheduledAndLatencyAlerts(t *testing.T) {
 	}
 }
 
+func TestScheduledAlertsDoNotDedupeAcrossMultipleQuotaSources(t *testing.T) {
+	s := notificationServer(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"ok":true}`) })
+	settings, err := s.store.GetAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.FeatureTGRiderBind = true
+	if err := s.store.SetManyWithProbeChanges(settings, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	expires := now.Add(3 * 24 * time.Hour).Unix()
+
+	nodeA, err := s.store.CreateNode(model.Node{Name: "HK-Edge", Host: "hk.example", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodeB, err := s.store.CreateNode(model.Node{Name: "JP-Edge", Host: "jp.example", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := s.store.CreateUser(model.User{Username: "multi-quota", Enabled: true, PersonalAccessDisabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	qA, err := s.store.UpsertUserNodeQuota(u.ID, nodeA.ID, db.NodeQuotaInput{TrafficLimit: 100, ExpireAt: expires}, model.UserActivityLog{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	qB, err := s.store.UpsertUserNodeQuota(u.ID, nodeB.ID, db.NodeQuotaInput{TrafficLimit: 100, ExpireAt: expires}, model.UserActivityLog{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.store.DB.Exec(`UPDATE user_node_quotas SET traffic_used=85 WHERE id IN (?,?)`, qA.ID, qB.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.store.UpsertRiderBinding(model.RiderBinding{
+		UserID: u.ID, Channel: "telegram", ExternalID: "998877", NotifyQuota: true, NotifyExpiry: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.checkScheduledAlerts(now, []model.Node{nodeA, nodeB}); err != nil {
+		t.Fatal(err)
+	}
+
+	want := map[string]bool{
+		fmt.Sprintf("quota_alert/user:%d:node_quota:%d:warn", u.ID, qA.ID):        true,
+		fmt.Sprintf("quota_alert/user:%d:node_quota:%d:warn", u.ID, qB.ID):        true,
+		fmt.Sprintf("expiry_alert/user:%d:node_quota:%d", u.ID, qA.ID):            true,
+		fmt.Sprintf("expiry_alert/user:%d:node_quota:%d", u.ID, qB.ID):            true,
+		fmt.Sprintf("rider_quota_alert/rider:%d:node_quota:%d:warn", u.ID, qA.ID): true,
+		fmt.Sprintf("rider_quota_alert/rider:%d:node_quota:%d:warn", u.ID, qB.ID): true,
+		fmt.Sprintf("rider_expiry_alert/rider:%d:node_quota:%d", u.ID, qA.ID):     true,
+		fmt.Sprintf("rider_expiry_alert/rider:%d:node_quota:%d", u.ID, qB.ID):     true,
+	}
+	awaitNotification(t, func() bool {
+		rows, err := s.store.NotificationLogs(30)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) < len(want) {
+			return false
+		}
+		seen := make(map[string]bool, len(rows))
+		for _, r := range rows {
+			if r.Status != "sent" {
+				return false
+			}
+			seen[r.EventType+"/"+r.TargetKey] = true
+		}
+		for k := range want {
+			if !seen[k] {
+				return false
+			}
+		}
+		return true
+	})
+
+	// Running a second check immediately must deduplicate each source independently (no duplicate rows).
+	if err := s.checkScheduledAlerts(now.Add(time.Minute), []model.Node{nodeA, nodeB}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	rows, err := s.store.NotificationLogs(30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != len(want) {
+		t.Fatalf("expected %d deduplicated alerts, got %d: %+v", len(want), len(rows), rows)
+	}
+}
+
 func (s *Server) notifyEvent(eventType, targetKey, title, message string, cooldown time.Duration) <-chan bool {
 	return s.notifyRendered(eventType, targetKey, func(settings model.SystemSettings, now time.Time) notify.Message {
 		return notify.BuildGeneric(eventType, title, message, settings.HubPublicURL, now)

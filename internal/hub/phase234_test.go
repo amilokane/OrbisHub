@@ -274,6 +274,12 @@ func TestEncryptedBackupAndScheduledDelivery(t *testing.T) {
 	if runRes.Status != "ok" || !runRes.Encrypted || len(runRes.Delivered) != 3 {
 		t.Fatalf("unexpected run result: %+v", runRes)
 	}
+	var settings model.SystemSettings
+	f.do("PUT", "/api/settings", `{"backup_schedule":{"retention":2,"last_capacity":{"json_bytes":1}}}`, nil, 200, &settings)
+	last := settings.BackupSchedule.LastCapacity
+	if last.JSONBytes <= 1 || last.LargestTable == "" || last.LargestTableBytes <= 0 || !settings.BackupSchedule.TargetWebDAV {
+		t.Fatalf("schedule edit lost target or overwrote measured capacity: %+v", last)
+	}
 
 	mu.Lock()
 	gotTG, gotDAV := tgDocs, len(davPuts)
@@ -305,6 +311,10 @@ func TestEncryptedBackupAndScheduledDelivery(t *testing.T) {
 		t.Fatalf("expected 2 retained snapshots, got %d: %+v", len(snaps), snaps)
 	}
 	dl := f.do("GET", "/api/backup/snapshots/"+runRes.Filename, "", nil, 200, nil)
+	plain, _, err := crypto.DecryptBackup(dl, "auto-vault-pass")
+	if err != nil || int64(len(plain)) != last.JSONBytes {
+		t.Fatal("scheduled backup capacity must measure plaintext JSON", len(plain), last.JSONBytes, err)
+	}
 	if !bytes.Contains(dl, []byte("orbishub-backup-encrypted")) {
 		t.Fatal("downloaded snapshot should be encrypted")
 	}
@@ -345,7 +355,7 @@ func TestScheduledBackupRetriesOnlyMissingTargets(t *testing.T) {
 	if got, retry := backupTargets(cfg, false, cfg.LastRunAt+7*86400); retry || len(got) != 2 {
 		t.Fatal("next cycle", got)
 	}
-	f.srv.recordBackupRunStatus(f.srv.restoreEpoch.Load(), cfg, true, nil, "")
+	f.srv.recordBackupRunStatus(f.srv.restoreEpoch.Load(), cfg, true, nil, "", cfg.LastCapacity)
 	settings, err = f.store.GetAll()
 	if err != nil {
 		t.Fatal(err)

@@ -9,10 +9,12 @@ import (
 	"net/http"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 	"github.com/orbishub/orbishub/internal/db"
 	"github.com/orbishub/orbishub/internal/model"
@@ -88,6 +90,10 @@ func TestBackupRoundTrip(t *testing.T) {
 		if bytes.Contains(raw, []byte(secret)) {
 			t.Fatal("export contains excluded data")
 		}
+	}
+	tableSize, err := strconv.Atoi(res.Header.Get("X-Backup-Largest-Table-Bytes"))
+	if err != nil || tableSize <= 0 || tableSize > len(raw) || res.Header.Get("X-Backup-Largest-Table") == "" || res.Header.Get("X-Backup-JSON-Bytes") != strconv.Itoa(len(raw)) {
+		t.Fatal("missing or invalid backup capacity", res.Header)
 	}
 	decode := func(raw []byte) db.Backup {
 		t.Helper()
@@ -242,4 +248,84 @@ func TestBackupRoundTrip(t *testing.T) {
 		t.Fatal("restored token rejected", err)
 	}
 	conn.Close()
+}
+
+func TestBackupExportPreviewRestoreWithActiveNodeQuotas(t *testing.T) {
+	f := setup(t)
+	f.login("first-password", 200)
+
+	var node model.Node
+	f.request("POST", "/api/nodes", `{"name":"quota-edge","host":"qe.example","enabled":true}`, 201, &node)
+	var in model.Inbound
+	f.request("POST", fmt.Sprintf("/api/nodes/%d/inbounds", node.ID), `{"name":"vless","kernel_type":"singbox","protocol":"vless","port":8443,"enabled":true}`, 201, &in)
+	var user model.User
+	f.request("POST", "/api/users", fmt.Sprintf(`{"username":"quota-alice","enabled":true,"node_quotas":[{"node_id":%d,"traffic_limit":104857600}]}`, node.ID), 201, &user)
+
+	exported := f.request("GET", "/api/backup/export", "", 200, nil)
+	var preview struct {
+		Counts map[string]int `json:"counts"`
+	}
+	f.request("POST", "/api/backup/restore?preview=1", exported, 200, &preview)
+	if preview.Counts["user_node_quotas"] != 1 || preview.Counts["entitlement_intervals"] < 1 {
+		t.Fatalf("unexpected preview counts: %+v", preview.Counts)
+	}
+	var restoreResp struct {
+		Status string `json:"status"`
+	}
+	f.request("POST", "/api/backup/restore", exported, 200, &restoreResp)
+	if restoreResp.Status != "ok" {
+		t.Fatalf("unexpected restore response: %+v", restoreResp)
+	}
+}
+
+func TestEncryptedRestoreToFreshHubPreservesQuotaAndReplayWatermark(t *testing.T) {
+	f := setup(t)
+	f.login("first-password", 200)
+	var node model.Node
+	f.request("POST", "/api/nodes", `{"name":"meter","host":"meter.example","enabled":true}`, 201, &node)
+	var cert model.Certificate
+	f.request("POST", "/api/certificates", `{"name":"leaf","domain":"meter.example","provider":"self_signed"}`, 201, &cert)
+	var in model.Inbound
+	f.request("POST", fmt.Sprintf("/api/nodes/%d/inbounds", node.ID), fmt.Sprintf(`{"name":"metered","kernel_type":"singbox","protocol":"tuic","port":443,"cert_id":%d,"enabled":true}`, cert.ID), 201, &in)
+	var u model.User
+	expiry := time.Now().Add(48 * time.Hour).Unix()
+	f.request("POST", "/api/users", fmt.Sprintf(`{"username":"metered","enabled":true,"node_quotas":[{"node_id":%d,"traffic_limit":1000,"expire_at":%d}]}`, node.ID, expiry), 201, &u)
+	f.confirmInbounds(node.ID, in.KernelType)
+	path := "/sub/" + u.SubToken + "?format=mihomo"
+	before := f.request("GET", path, "", 200, nil)
+	if !strings.Contains(before, node.Host) {
+		t.Fatal("confirmed node-only quota missing from subscription")
+	}
+	batch := p.TrafficBatchPayload{Stream: uuid.NewString(), Sequence: 1, Entries: []p.TrafficReportPayload{{
+		UserID: u.ID, InboundTag: fmt.Sprintf("in-%d", in.ID), Upload: 30, Download: 40,
+	}}}
+	if _, err := f.store.BookBatch(node.ID, batch, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	headers := map[string]string{"X-Backup-Passphrase": "test-backup"}
+	backup := f.requestWithHeaders("GET", "/api/backup/export?encrypted=1", "", headers, 200, nil)
+	fresh := setup(t)
+	fresh.login("first-password", 200)
+	fresh.requestWithHeaders("POST", "/api/backup/restore", backup[:len(backup)/2], headers, 400, nil)
+	fresh.requestWithHeaders("POST", "/api/backup/restore", backup, headers, 200, nil)
+	if _, err := fresh.store.BookBatch(node.ID, batch, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	got, err := fresh.store.GetUser(u.ID)
+	if err != nil || len(got.NodeQuotas) != 1 || got.NodeQuotas[0].TrafficUsed != 70 || got.NodeQuotas[0].ExpireAt != expiry {
+		t.Fatal("quota changed on restore or replay", got.NodeQuotas, err)
+	}
+	original, err := f.store.GetCertificate(cert.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := fresh.store.GetCertificate(cert.ID)
+	if err != nil || leaf.CertPEM == "" || model.CertificateFingerprint(original) != model.CertificateFingerprint(leaf) {
+		t.Fatal("certificate mismatch", err)
+	}
+	dialAgentWS(t, fresh, node.Token)
+	fresh.confirmInbounds(node.ID, in.KernelType)
+	if after := fresh.request("GET", path, "", 200, nil); before != after {
+		t.Fatal("subscription changed after restoring the backup")
+	}
 }

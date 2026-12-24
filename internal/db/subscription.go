@@ -36,10 +36,7 @@ func (s *Store) SubscriptionNodes() ([]model.Node, error) {
 }
 
 func (s *Store) SubscriptionInbounds() ([]model.Inbound, error) {
-	return s.listInbounds(`WHERE enabled AND NOT EXISTS (
-		SELECT 1 FROM inbound_publish_states ps
-		WHERE ps.inbound_id = inbounds.id AND ps.publish_status <> 'published'
-	)`)
+	return s.listInbounds(`WHERE enabled AND (ps.inbound_id IS NULL OR ps.publish_status='published')`)
 }
 
 func (s *Store) SubscriptionRelays() ([]model.Relay, error) {

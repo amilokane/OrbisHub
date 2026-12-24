@@ -32,6 +32,7 @@ func TestSchemaV21FreshMigrationAndBackupRoundTrip(t *testing.T) {
 	// Create node with MonitorOnly + initialization + published & pending inbounds + host template v2.
 	node, deduped, err := store.CreateNodeIdempotent(1, "idem-v21-1", "hash-1", model.Node{
 		Name:              "HK-Edge",
+		TrafficOutbox:     &model.TrafficOutboxStats{QueuedBatches: 5},
 		Host:              "hk.example.com",
 		Enabled:           true,
 		TrafficMultiplier: 1,
@@ -49,6 +50,9 @@ func TestSchemaV21FreshMigrationAndBackupRoundTrip(t *testing.T) {
 	dup, deduped, err := store.CreateNodeIdempotent(1, "idem-v21-1", "hash-1", model.Node{Name: "HK-Edge"}, nil)
 	if err != nil || !deduped || dup.ID != node.ID {
 		t.Fatalf("expected idempotent hit id=%d, got id=%d deduped=%v err=%v", node.ID, dup.ID, deduped, err)
+	}
+	if dup.TrafficOutbox != nil {
+		t.Fatal("heartbeat-only counters persisted in node configuration")
 	}
 
 	// Same key + different hash => conflict.
@@ -288,4 +292,64 @@ func TestSchema20To25UpgradeMigration(t *testing.T) {
 	}
 	var unused sql.NullInt64
 	_ = unused
+}
+
+func TestIsolatePlanInboundsScopedToRevisionAndPlan(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "iso-scope.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	node, err := store.CreateNode(model.Node{Name: "edge", Host: "e.example", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inA, err := store.CreateInboundWithPendingPublishState(model.Inbound{
+		NodeID: node.ID, KernelType: "singbox", Name: "A", Protocol: "vless", Port: 10001, Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inB, err := store.CreateInboundWithPendingPublishState(model.Inbound{
+		NodeID: node.ID, KernelType: "singbox", Name: "B", Protocol: "vless", Port: 10002, Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inEdited, err := store.CreateInboundWithPendingPublishState(model.Inbound{
+		NodeID: node.ID, KernelType: "singbox", Name: "C", Protocol: "vless", Port: 10003, Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate concurrent edit on inEdited bumping desired_revision to 2.
+	inEdited.Port = 10004
+	if err := store.UpdateInboundWithPendingPublishState(inEdited, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// Isolate only plan targets {inA: rev 1, inEdited: stale rev 1}; inB is not in plan.
+	isolated, err := store.IsolatePlanInbounds(node.ID, "singbox", map[int64]int64{
+		inA.ID:      1,
+		inEdited.ID: 1,
+	}, "hash-a", "bad config A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(isolated) != 1 || isolated[0] != inA.ID {
+		t.Fatalf("expected only inA (%d) isolated, got %v", inA.ID, isolated)
+	}
+	stA, _ := store.GetInboundPublishState(inA.ID)
+	stB, _ := store.GetInboundPublishState(inB.ID)
+	stC, _ := store.GetInboundPublishState(inEdited.ID)
+	if !stA.Isolated || stA.PublishStatus != model.PublishStatusFailed {
+		t.Fatalf("expected inA isolated failed, got %+v", stA)
+	}
+	if stB.Isolated || stB.PublishStatus != model.PublishStatusPending {
+		t.Fatalf("expected unrelated inB untouched pending, got %+v", stB)
+	}
+	if stC.Isolated || stC.PublishStatus != model.PublishStatusPending || stC.DesiredRevision != 2 {
+		t.Fatalf("expected newer-revision inEdited untouched pending, got %+v", stC)
+	}
 }

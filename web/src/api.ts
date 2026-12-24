@@ -150,6 +150,12 @@ export interface BarkConfig {
   device_key_configured?: boolean;
   group: string;
 }
+export interface BackupCapacity {
+  json_bytes?: number;
+  largest_table?: string;
+  largest_table_bytes?: number;
+  limit_exceeded?: boolean;
+}
 export interface BackupScheduleConfig {
   enabled: boolean;
   interval: "daily" | "weekly";
@@ -163,6 +169,7 @@ export interface BackupScheduleConfig {
   webdav_username: string;
   webdav_password: string;
   webdav_password_configured?: boolean;
+  last_capacity?: BackupCapacity;
   last_run_at?: number;
   last_success_at?: number;
   next_retry_at?: number;
@@ -184,19 +191,6 @@ export interface NotificationLog {
   status: "sent" | "failed";
   error: string;
   created_at: number;
-}
-export interface TelegramInlineButton {
-  text: string;
-  url: string;
-}
-export interface NotificationPreview {
-  event_type: string;
-  label: string;
-  badge?: string;
-  title: string;
-  summary: string;
-  html: string;
-  buttons?: TelegramInlineButton[];
 }
 export interface UserActivityLog {
   uid: string;
@@ -648,6 +642,20 @@ export interface Node {
     string,
     { queued: number; dropped: number; delivery_errors?: number }
   >;
+  traffic_outbox?: {
+    queued_batches?: number;
+    pending_samples?: number;
+    persist_failures?: number;
+    last_persist_error?: "full" | "readonly" | "busy" | "io" | "write";
+    dropped_samples?: number;
+    dropped_upload?: number;
+    dropped_download?: number;
+    last_dropped_at?: number;
+    overflow_batches?: number;
+    overflow_upload?: number;
+    overflow_download?: number;
+    last_overflow_at?: number;
+  };
   sync_results?: Record<
     string,
     {
@@ -1223,20 +1231,6 @@ export interface NodeEvent {
   detail?: string;
   created_at: number;
 }
-export interface TrafficPack {
-  id: number;
-  membership_id: number;
-  user_id: number;
-  group_id: number;
-  total_bytes: number;
-  used_bytes: number;
-  remaining_bytes: number;
-  source: string;
-  capacity_origin: string;
-  expire_at: number;
-  note?: string;
-  created_at: string;
-}
 export interface ConfigRevision {
   id: number;
   object_type: string;
@@ -1473,7 +1467,7 @@ function backupHeaders(
 export async function downloadBackup(
   passphrase?: string,
   supportsBase64?: boolean,
-) {
+): Promise<BackupCapacity> {
   const headers = backupHeaders(passphrase, supportsBase64);
   const encrypted = Boolean(passphrase?.trim());
   const res = await authenticatedFetch(
@@ -1496,6 +1490,13 @@ export async function downloadBackup(
   link.click();
   link.remove();
   window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  return {
+    json_bytes: Number(res.headers.get("X-Backup-JSON-Bytes")),
+    largest_table: res.headers.get("X-Backup-Largest-Table") ?? undefined,
+    largest_table_bytes: Number(
+      res.headers.get("X-Backup-Largest-Table-Bytes"),
+    ),
+  };
 }
 export async function downloadBackupSnapshot(name: string) {
   const res = await authenticatedFetch(
@@ -1756,20 +1757,6 @@ export interface UserNodeQuota {
   remark?: string;
   created_at: string;
   updated_at: string;
-}
-
-export interface NodeAllocationsSummary {
-  node_id: number;
-  node_name: string;
-  node_traffic_limit: number;
-  node_traffic_used: number;
-  node_reset_day: number;
-  allocated_users: number;
-  active_users: number;
-  committed_bytes: number;
-  remaining_bytes: number;
-  unlimited_users: number;
-  items: UserNodeQuota[];
 }
 
 export interface User extends Quota {

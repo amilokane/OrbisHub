@@ -190,6 +190,7 @@ type InboundPublishState struct {
 	PublishStatus   string `json:"publish_status"`
 	Isolated        bool   `json:"isolated,omitempty"`
 	DeploymentID    int64  `json:"deployment_id,omitempty"`
+	DesiredRevision int64  `json:"desired_revision,omitempty"`
 	ExpectedHash    string `json:"expected_hash,omitempty"`
 	ConfirmedHash   string `json:"confirmed_hash,omitempty"`
 	CertFingerprint string `json:"cert_fingerprint,omitempty"`
@@ -198,13 +199,15 @@ type InboundPublishState struct {
 }
 
 type RuntimeAuthSnapshot struct {
-	NodeID        int64                      `json:"node_id"`
-	KernelType    string                     `json:"kernel_type"`
-	ConfirmedHash string                     `json:"confirmed_hash"`
-	SessionID     string                     `json:"session_id,omitempty"`
-	ConfirmedAt   int64                      `json:"confirmed_at"`
-	InboundIDs    []int64                    `json:"inbound_ids"`
-	Grants        map[int64]map[int64]string `json:"grants"` // inboundID -> userID (0 = default credential) -> fingerprint
+	NodeID           int64                      `json:"node_id"`
+	KernelType       string                     `json:"kernel_type"`
+	ConfirmedHash    string                     `json:"confirmed_hash"`
+	SessionID        string                     `json:"session_id,omitempty"`
+	ConfirmedAt      int64                      `json:"confirmed_at"`
+	InboundIDs       []int64                    `json:"inbound_ids"`
+	Grants           map[int64]map[int64]string `json:"grants"` // inboundID -> userID (0 = default credential) -> fingerprint
+	InboundRevisions map[int64]int64            `json:"inbound_revisions,omitempty"`
+	CertFingerprints map[int64]string           `json:"cert_fingerprints,omitempty"`
 }
 
 type InboundPreviewIssue struct {

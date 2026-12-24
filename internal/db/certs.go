@@ -1,7 +1,11 @@
 package db
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/orbishub/orbishub/internal/model"
@@ -191,4 +195,143 @@ func (s *Store) ListNodesUsingCertificate(id int64) ([]NodeKernelRef, error) {
 		out = append(out, v)
 	}
 	return out, r.Err()
+}
+
+func (s *Store) ListActiveNodesUsingCertificate(id int64) ([]NodeKernelRef, error) {
+	r, e := s.Reader().Query(`SELECT DISTINCT node_id,kernel_type FROM inbounds WHERE cert_id=? AND enabled=1`, id)
+	if e != nil {
+		return nil, e
+	}
+	defer r.Close()
+	var out []NodeKernelRef
+	for r.Next() {
+		var v NodeKernelRef
+		if e = r.Scan(&v.NodeID, &v.KernelType); e != nil {
+			return nil, e
+		}
+		out = append(out, v)
+	}
+	return out, r.Err()
+}
+
+// RecomputeCertificateSyncState updates a certificate's sync_status/sync_error
+// based on active enabled inbound references and their confirmed cert fingerprints.
+func (s *Store) RecomputeCertificateSyncState(certID int64) error {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := recomputeCertificateSyncStateTx(tx, certID, time.Now().Unix()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func recomputeCertificateSyncStateTx(tx *sql.Tx, certID, nowUnix int64) error {
+	if certID <= 0 {
+		return nil
+	}
+	var cert model.Certificate
+	err := tx.QueryRow(`SELECT id,cert_pem,key_pem,sync_status,sync_error FROM certificates WHERE id=?`, certID).Scan(
+		&cert.ID, &cert.CertPEM, &cert.KeyPEM, &cert.SyncStatus, &cert.SyncError,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	wantFP := model.CertificateFingerprint(cert)
+
+	rows, err := tx.Query(`SELECT i.node_id, i.kernel_type, COALESCE(ps.publish_status,''), COALESCE(ps.isolated,0), COALESCE(ps.cert_fingerprint,'')
+		FROM inbounds i
+		LEFT JOIN inbound_publish_states ps ON ps.inbound_id = i.id
+		WHERE i.cert_id=? AND i.enabled=1`, certID)
+	if err != nil {
+		return err
+	}
+	refs := make(map[NodeKernelRef]bool)
+	for rows.Next() {
+		var nodeID int64
+		var kernelType, pubStatus, fp string
+		var isolated int
+		if err := rows.Scan(&nodeID, &kernelType, &pubStatus, &isolated, &fp); err != nil {
+			rows.Close()
+			return err
+		}
+		ref := NodeKernelRef{NodeID: nodeID, KernelType: kernelType}
+		confirmed := pubStatus == model.PublishStatusPublished && isolated == 0 && fp != "" && fp == wantFP
+		if prev, exists := refs[ref]; !exists {
+			refs[ref] = confirmed
+		} else {
+			refs[ref] = prev && confirmed
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
+	if len(refs) == 0 {
+		if cert.SyncStatus != "" && cert.SyncStatus != "unknown" {
+			_, err = tx.Exec(`UPDATE certificates SET last_sync_at=?, sync_status='not_required', sync_error='' WHERE id=?`, nowUnix, certID)
+			return err
+		}
+		return nil
+	}
+
+	confirmedRefs := 0
+	confirmedNodes := make(map[int64]bool)
+	unconfirmedNodes := make(map[int64]bool)
+	for ref, ok := range refs {
+		if ok {
+			confirmedRefs++
+			confirmedNodes[ref.NodeID] = true
+		} else {
+			unconfirmedNodes[ref.NodeID] = true
+		}
+	}
+	// A node is fully resolved for this cert only if none of its active kernel refs remain unconfirmed.
+	for nid := range unconfirmedNodes {
+		delete(confirmedNodes, nid)
+	}
+
+	switch {
+	case confirmedRefs == len(refs):
+		_, err = tx.Exec(`UPDATE certificates SET last_sync_at=?, sync_status='applied', sync_error='' WHERE id=?`, nowUnix, certID)
+		return err
+	case confirmedRefs > 0:
+		nextErr := filterResolvedNodeSyncErrors(cert.SyncError, confirmedNodes)
+		_, err = tx.Exec(`UPDATE certificates SET last_sync_at=?, sync_status='partial', sync_error=? WHERE id=?`, nowUnix, nextErr, certID)
+		return err
+	default:
+		return nil
+	}
+}
+
+func filterResolvedNodeSyncErrors(existing string, resolvedNodes map[int64]bool) string {
+	if strings.TrimSpace(existing) == "" || len(resolvedNodes) == 0 {
+		return existing
+	}
+	parts := strings.Split(existing, "; ")
+	kept := make([]string, 0, len(parts))
+	for _, part := range parts {
+		trimmed := strings.TrimSpace(part)
+		if trimmed == "" {
+			continue
+		}
+		skip := false
+		for nid := range resolvedNodes {
+			if strings.HasPrefix(trimmed, fmt.Sprintf("node %d:", nid)) {
+				skip = true
+				break
+			}
+		}
+		if !skip {
+			kept = append(kept, trimmed)
+		}
+	}
+	return strings.Join(kept, "; ")
 }

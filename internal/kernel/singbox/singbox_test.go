@@ -53,3 +53,38 @@ func TestAuthorizedSS2022(t *testing.T) {
 		t.Fatal(ep, e)
 	}
 }
+
+func TestCustomDNSRendersDoTAndDoH(t *testing.T) {
+	a := New()
+	in := model.Inbound{
+		ID: 1, Enabled: true, Port: 443, KernelType: "singbox", Protocol: "vless",
+		ConfigJSON: `{"default_uuid":"8e5d4b96-0162-4ce3-80dd-f7ebbbe8e523"}`,
+	}
+	raw, err := a.RenderServerConfig(spec.RenderContext{
+		Node:     model.Node{Routing: &model.NodeRouting{CustomDNS: []string{"tls://1.1.1.1", "https://dns.google/dns-query"}}},
+		Inbounds: []model.Inbound{in},
+	})
+	if err != nil {
+		t.Fatalf("sing-box should support tls:// DoT and https:// DoH, got %v", err)
+	}
+	var cfg struct {
+		DNS struct {
+			Servers []map[string]any `json:"servers"`
+		} `json:"dns"`
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	var sawTLS, sawHTTPS bool
+	for _, srv := range cfg.DNS.Servers {
+		if srv["type"] == "tls" && srv["server"] == "1.1.1.1" {
+			sawTLS = true
+		}
+		if srv["type"] == "https" && srv["server"] == "dns.google" {
+			sawHTTPS = true
+		}
+	}
+	if !sawTLS || !sawHTTPS {
+		t.Fatalf("expected both tls and https DNS servers in sing-box config, got %+v", cfg.DNS.Servers)
+	}
+}

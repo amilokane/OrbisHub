@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"slices"
 	"strings"
@@ -26,7 +27,37 @@ const (
 	legacyBackupFormat = "nodahub-backup"
 )
 
-var ErrInvalidBackup = errors.New("invalid backup")
+var (
+	ErrInvalidBackup  = errors.New("invalid backup")
+	ErrBackupTooLarge = errors.New("backup JSON exceeds size limit")
+)
+
+type BackupExportStats struct {
+	ExportedAt            time.Time
+	TotalBytes            int64
+	TableBytes            map[string]int64
+	Counts                map[string]int
+	Settings              map[string]string
+	ExternalSubscriptions []model.ExternalSubscription
+}
+
+type limitedCountingWriter struct {
+	w     io.Writer
+	limit int64
+	n     int64
+}
+
+func (l *limitedCountingWriter) Write(p []byte) (int, error) {
+	if l.limit > 0 && l.n+int64(len(p)) > l.limit {
+		return 0, ErrBackupTooLarge
+	}
+	n, err := l.w.Write(p)
+	l.n += int64(n)
+	if n != len(p) && err == nil {
+		err = io.ErrShortWrite
+	}
+	return n, err
+}
 
 type Backup struct {
 	FormatRevision int            `json:"format_revision"`
@@ -101,7 +132,7 @@ func (d *BackupData) tables() []backupTable {
 		{"nodes", nodeColumns, &d.Nodes, true},
 		{"node_routes", "node_id,result_json,checked_at", &d.NodeRoutes, false},
 		{"inbounds", inCols, &d.Inbounds, true},
-		{"inbound_publish_states", "inbound_id,node_id,kernel_type,publish_status,isolated,deployment_id,expected_hash,confirmed_hash,cert_fingerprint,last_error,updated_at", &d.InboundPublishStates, false},
+		{"inbound_publish_states", "inbound_id,node_id,kernel_type,publish_status,isolated,deployment_id,desired_revision,expected_hash,confirmed_hash,cert_fingerprint,last_error,updated_at", &d.InboundPublishStates, false},
 		{"policy_groups", policyGroupCols, &d.PolicyGroups, true},
 		{"users", userCols, &d.Users, true},
 		{"sub_templates", templateCols, &d.Templates, true},
@@ -145,6 +176,22 @@ func (s *Store) ExportBackup(ctx context.Context) (*Backup, error) {
 		return nil, err
 	}
 	defer tx.Rollback()
+	data, err := readBackupMetadata(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	for _, table := range data.tables() {
+		if err := exportRows(ctx, tx, table); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &Backup{FormatRevision: BackupRevision, Format: BackupFormat, SchemaVersion: SchemaVersion, AppVersion: version.Version, ExportedAt: time.Now().UTC(), Counts: data.Counts(), Data: data}, nil
+}
+
+func readBackupMetadata(ctx context.Context, tx *sql.Tx) (*BackupData, error) {
 	data := BackupData{Settings: make(map[string]string)}
 	data.TrafficStreams = []backupTrafficStream{}
 	data.NodeDDNSSecrets = []backupNodeDDNSSecret{}
@@ -213,18 +260,10 @@ func (s *Store) ExportBackup(ctx context.Context) (*Backup, error) {
 	if err = ddnsRows.Err(); err != nil {
 		return nil, err
 	}
-	for _, table := range data.tables() {
-		if err := exportRows(ctx, tx, table); err != nil {
-			return nil, err
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return &Backup{FormatRevision: BackupRevision, Format: BackupFormat, SchemaVersion: SchemaVersion, AppVersion: version.Version, ExportedAt: time.Now().UTC(), Counts: data.Counts(), Data: &data}, nil
+	return &data, nil
 }
-func exportRows(ctx context.Context, tx *sql.Tx, table backupTable) error {
-	// Each allowlisted projection begins with the table's primary key.
+
+func backupTableSelectQuery(table backupTable) string {
 	query := "SELECT " + table.columns + " FROM " + table.name
 	switch table.name {
 	case "membership_idempotency_keys":
@@ -234,6 +273,194 @@ func exportRows(ctx context.Context, tx *sql.Tx, table backupTable) error {
 	case "traffic_cycle_totals":
 		query = cycleTotalsQuery
 	}
+	return query
+}
+
+// StreamExportBackup writes a full Backup JSON document directly to w row-by-row
+// under a single read-only snapshot transaction, failing fast with ErrBackupTooLarge
+// if maxBytes > 0 is exceeded and reporting per-table serialized byte sizes.
+func (s *Store) StreamExportBackup(ctx context.Context, w io.Writer, maxBytes int64) (*BackupExportStats, error) {
+	tx, err := s.Reader().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	data, err := readBackupMetadata(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if err := data.validateMetadata(); err != nil {
+		return nil, err
+	}
+	tables := data.tables()
+	counts := data.Counts()
+	exportedAt := time.Now().UTC()
+	cw := &limitedCountingWriter{w: w, limit: maxBytes}
+	writeRaw := func(b []byte) error {
+		_, err := cw.Write(b)
+		return err
+	}
+	writeJSONField := func(prefix string, val any) error {
+		b, err := json.Marshal(val)
+		if err != nil {
+			return err
+		}
+		if err := writeRaw([]byte(prefix)); err != nil {
+			return err
+		}
+		return writeRaw(b)
+	}
+
+	if err := writeRaw([]byte(`{"format_revision":`)); err != nil {
+		return nil, err
+	}
+	if err := writeJSONField("", BackupRevision); err != nil {
+		return nil, err
+	}
+	if err := writeJSONField(`,"format":`, BackupFormat); err != nil {
+		return nil, err
+	}
+	if err := writeJSONField(`,"schema_version":`, SchemaVersion); err != nil {
+		return nil, err
+	}
+	if err := writeJSONField(`,"app_version":`, version.Version); err != nil {
+		return nil, err
+	}
+	if err := writeJSONField(`,"exported_at":`, exportedAt); err != nil {
+		return nil, err
+	}
+	if err := writeRaw([]byte(`,"data":{`)); err != nil {
+		return nil, err
+	}
+	tableBytes := make(map[string]int64, len(tables)+5)
+	streamSmall := func(prefix, name string, val any) error {
+		before := cw.n
+		if err := writeJSONField(prefix+`"`+name+`":`, val); err != nil {
+			return err
+		}
+		tableBytes[name] = cw.n - before
+		return nil
+	}
+	if err := streamSmall("", "sequences", data.Sequences); err != nil {
+		return nil, err
+	}
+	if err := streamSmall(",", "traffic_streams", data.TrafficStreams); err != nil {
+		return nil, err
+	}
+	if err := streamSmall(",", "external_subscriptions", data.ExternalSubscriptions); err != nil {
+		return nil, err
+	}
+	if err := streamSmall(",", "node_ddns_secrets", data.NodeDDNSSecrets); err != nil {
+		return nil, err
+	}
+	if err := streamSmall(",", "settings", data.Settings); err != nil {
+		return nil, err
+	}
+
+	graph := detourGraph{}
+	for _, tbl := range tables {
+		before := cw.n
+		if err := writeRaw([]byte(`,"` + tbl.name + `":[`)); err != nil {
+			return nil, err
+		}
+		counts[tbl.name], err = streamTableRows(ctx, tx, tbl, cw, graph)
+		if err != nil {
+			return nil, err
+		}
+		if err := writeRaw([]byte(`]`)); err != nil {
+			return nil, err
+		}
+		tableBytes[tbl.name] = cw.n - before
+	}
+	if err := graph.validate(); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidBackup, err)
+	}
+	// Write counts after the data so each projection (including daily traffic
+	// aggregation) runs once in the same read transaction.
+	if err := writeJSONField(`},"counts":`, counts); err != nil {
+		return nil, err
+	}
+	if err := writeRaw([]byte(`}`)); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &BackupExportStats{
+		ExportedAt:            exportedAt,
+		TotalBytes:            cw.n,
+		TableBytes:            tableBytes,
+		Counts:                counts,
+		Settings:              data.Settings,
+		ExternalSubscriptions: data.ExternalSubscriptions,
+	}, nil
+}
+
+func streamTableRows(ctx context.Context, tx *sql.Tx, table backupTable, w *limitedCountingWriter, graph detourGraph) (int, error) {
+	if table.name == "traffic_ledger" && w.limit > 0 {
+		// Even the keys and commas alone take len(columns) bytes per row.
+		// Stop before allocating a full export buffer for an oversized ledger.
+		maxRows := (w.limit - w.n) / int64(len(table.columns))
+		var tooLarge bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM traffic_ledger LIMIT 1 OFFSET ?)`, maxRows).Scan(&tooLarge); err != nil {
+			return 0, err
+		}
+		if tooLarge {
+			return 0, ErrBackupTooLarge
+		}
+	}
+	rows, err := tx.QueryContext(ctx, backupTableSelectQuery(table)+" ORDER BY 1")
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	columns := strings.Split(table.columns, ",")
+	values, ptrs := make([]any, len(columns)), make([]any, len(columns))
+	for i := range values {
+		ptrs[i] = &values[i]
+	}
+	row := make(BackupRow, len(columns))
+	count := 0
+	for rows.Next() {
+		if err := rows.Scan(ptrs...); err != nil {
+			return 0, err
+		}
+		for i, col := range columns {
+			if t, ok := values[i].(time.Time); ok {
+				row[col] = t.UTC().Format(time.RFC3339Nano)
+			} else {
+				row[col] = values[i]
+			}
+			if !validBackupValue(table.name, col, row[col]) {
+				return 0, fmt.Errorf("%s row %d: %w", table.name, count+1, invalidField(table.name, col))
+			}
+		}
+		// Restore validation normalizes inbound configuration. Serialize the
+		// original value first so a backup preserves the source representation.
+		encoded, err := json.Marshal(row)
+		if err != nil {
+			return 0, err
+		}
+		if err := validateBackupRow(table.name, row, graph); err != nil {
+			return 0, fmt.Errorf("%s row %d: %w", table.name, count+1, err)
+		}
+		if count > 0 {
+			if _, err := w.Write([]byte{','}); err != nil {
+				return 0, err
+			}
+		}
+		count++
+		if _, err := w.Write(encoded); err != nil {
+			return 0, err
+		}
+	}
+	return count, rows.Err()
+}
+
+func exportRows(ctx context.Context, tx *sql.Tx, table backupTable) error {
+	// Each allowlisted projection begins with the table's primary key.
+	query := backupTableSelectQuery(table)
 	rows, err := tx.QueryContext(ctx, query+" ORDER BY 1")
 	if err != nil {
 		return err
@@ -330,7 +557,7 @@ func validBackupValue(table, col string, value any) bool {
 		return integer && n >= 0
 	case "notify_expiry", "notify_quota", "notify_maintenance", "notify_requests", "pause_alerts", "pause_probes", "exclude_from_sub", "pause_on_failure", "isolated":
 		return integer && (n == 0 || n == 1)
-	case "id", "node_id", "cert_id", "entry_inbound_id", "exit_inbound_id", "exit_external_id", "subscription_id", "policy_group_id", "user_id", "group_id", "membership_id", "inbound_id":
+	case "id", "node_id", "cert_id", "entry_inbound_id", "exit_inbound_id", "exit_external_id", "subscription_id", "policy_group_id", "user_id", "group_id", "membership_id", "inbound_id", "node_quota_id", "desired_revision":
 		return integer && n > 0 && n < math.MaxInt64
 	case "port", "share_port":
 		return integer && n >= 0 && n <= 65535 && (n > 0 || col == "share_port")
@@ -388,7 +615,7 @@ func validBackupValue(table, col string, value any) bool {
 }
 
 // Called after checking the types of every column in the row.
-func validateBackupRow(table string, row BackupRow) error {
+func validateBackupRow(table string, row BackupRow, graph detourGraph) error {
 	switch table {
 	case "external_snapshots":
 		if row["subscription_id"] == nil {
@@ -446,12 +673,22 @@ func validateBackupRow(table string, row BackupRow) error {
 		}
 		external := row["exit_external_id"] != nil
 		inbound := row["exit_inbound_id"] != nil
-		if !external && !inbound && mode == "server_detour" {
-			// The referenced exit was deleted. This entry rejects traffic.
-			return nil
-		}
-		if external == inbound || (exitType == "external") != external {
+		// A deleted primary exit is valid for a detour. Its backup exits
+		// still participate in duplicate and cycle detection.
+		deletedExit := !external && !inbound && mode == "server_detour"
+		if !deletedExit && (external == inbound || (exitType == "external") != external) {
 			return invalidField(table, "exit_type")
+		}
+		if enabled, _ := backupInteger(row["enabled"]); enabled != 0 && mode == "server_detour" {
+			entry, _ := backupInteger(row["entry_inbound_id"])
+			exit, _ := backupInteger(row["exit_inbound_id"])
+			exits := []int64{exit}
+			if extraRaw, ok := row["extra_json"].(string); ok {
+				exits = append(exits, parseRelayBackupInboundIDs(extraRaw)...)
+			}
+			if err := graph.add(entry, exits...); err != nil {
+				return fmt.Errorf("%w: %w", ErrInvalidBackup, err)
+			}
 		}
 	}
 	return nil
@@ -486,18 +723,25 @@ func (b *Backup) Validate() error {
 			return invalidField("counts", name)
 		}
 	}
-	for _, sec := range b.Data.NodeDDNSSecrets {
+	if err := b.Data.validateMetadata(); err != nil {
+		return err
+	}
+	return b.validateTables(strict)
+}
+
+func (data *BackupData) validateMetadata() error {
+	for _, sec := range data.NodeDDNSSecrets {
 		var creds map[string]string
 		if sec.NodeID <= 0 || sec.NodeID == math.MaxInt64 || json.Unmarshal([]byte(sec.DNSConfigJSON), &creds) != nil || creds == nil {
 			return invalidField("node_ddns_secrets", "row")
 		}
 	}
-	for _, m := range b.Data.TrafficStreams {
+	for _, m := range data.TrafficStreams {
 		if _, err := uuid.Parse(m.Stream); err != nil || m.Sequence <= 0 || m.Node <= 0 {
 			return invalidField("traffic_streams", "watermark")
 		}
 	}
-	for _, es := range b.Data.ExternalSubscriptions {
+	for _, es := range data.ExternalSubscriptions {
 		if !model.ValidExternalScope(es.Scope) || es.OwnerID < 0 || es.ID <= 0 || es.ID == math.MaxInt64 || strings.TrimSpace(es.Name) == "" || strings.TrimSpace(es.URL) == "" ||
 			es.SyncIntervalMinutes < 0 || es.LastSyncedAt < 0 || es.NodeCount < 0 || es.Failures < 0 ||
 			es.UploadBytes < 0 || es.DownloadBytes < 0 || es.TotalBytes < 0 || es.ExpireAt < 0 ||
@@ -505,16 +749,22 @@ func (b *Backup) Validate() error {
 			return invalidField("external_subscriptions", "row")
 		}
 	}
-	for table, seq := range b.Data.Sequences {
-		if !slices.Contains(b.Data.sequenceTables(), table) || seq < 0 || seq == math.MaxInt64 {
+	sequenceTables := data.sequenceTables()
+	for table, seq := range data.Sequences {
+		if !slices.Contains(sequenceTables, table) || seq < 0 || seq == math.MaxInt64 {
 			return invalidField("sequences", table)
 		}
 	}
-	for key := range b.Data.Settings {
+	for key := range data.Settings {
 		if strings.TrimSpace(key) == "" {
 			return invalidField("settings", "key")
 		}
 	}
+	return nil
+}
+
+func (b *Backup) validateTables(strict bool) error {
+	graph := detourGraph{}
 	for _, table := range b.Data.tables() {
 		if *table.rows == nil {
 			if b.SchemaVersion < 19 && table.name == "external_snapshots" ||
@@ -531,6 +781,9 @@ func (b *Backup) Validate() error {
 			colSet[col] = true
 		}
 		isOptionalCol := func(tbl, col string) bool {
+			if b.SchemaVersion < 26 && tbl == "inbound_publish_states" && col == "desired_revision" {
+				return true
+			}
 			if b.SchemaVersion < 25 && tbl == "entitlement_intervals" && col == "node_quota_id" {
 				return true
 			}
@@ -572,27 +825,9 @@ func (b *Backup) Validate() error {
 					return fmt.Errorf("%s row %d: %w", table.name, id, invalidField(table.name, col))
 				}
 			}
-			if err := validateBackupRow(table.name, row); err != nil {
+			if err := validateBackupRow(table.name, row, graph); err != nil {
 				return fmt.Errorf("%s row %d: %w", table.name, id, err)
 			}
-		}
-	}
-	graph := detourGraph{}
-	for _, row := range b.Data.Relays {
-		if enabled, _ := backupInteger(row["enabled"]); enabled == 0 || row["mode"] != "server_detour" {
-			continue
-		}
-		entry, _ := backupInteger(row["entry_inbound_id"])
-		exit, _ := backupInteger(row["exit_inbound_id"])
-		exits := make([]int64, 0, 1)
-		if exit > 0 {
-			exits = append(exits, exit)
-		}
-		if extraRaw, ok := row["extra_json"].(string); ok {
-			exits = append(exits, parseRelayBackupInboundIDs(extraRaw)...)
-		}
-		if err := graph.add(entry, exits...); err != nil {
-			return fmt.Errorf("%w: %w", ErrInvalidBackup, err)
 		}
 	}
 	if err := graph.validate(); err != nil {
@@ -670,8 +905,8 @@ UPDATE external_nodes SET scope='paused',owner_id=0 WHERE owner_id>0 AND owner_i
 		SET publish_status='unverified', deployment_id=0, expected_hash='', confirmed_hash='', last_error='runtime confirmation required after restore'
 		WHERE isolated=0;
 		INSERT OR IGNORE INTO inbound_publish_states
-			(inbound_id,node_id,kernel_type,publish_status,isolated,deployment_id,expected_hash,confirmed_hash,cert_fingerprint,last_error,updated_at)
-			SELECT id,node_id,kernel_type,'unverified',0,0,'','','','runtime confirmation required after restore',unixepoch()
+			(inbound_id,node_id,kernel_type,publish_status,isolated,deployment_id,desired_revision,expected_hash,confirmed_hash,cert_fingerprint,last_error,updated_at)
+			SELECT id,node_id,kernel_type,'unverified',0,0,1,'','','','runtime confirmation required after restore',unixepoch()
 			FROM inbounds;`); err != nil {
 		return err
 	}
@@ -697,6 +932,9 @@ UPDATE external_nodes SET scope='paused',owner_id=0 WHERE owner_id>0 AND owner_i
 		return err
 	}
 	if err := pruneUserPolicies(ctx, tx); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE entitlement_intervals SET node_quota_id=NULL WHERE node_quota_id=0`); err != nil {
 		return err
 	}
 	if err := rebuildEntitlements(ctx, tx); err != nil {
@@ -737,7 +975,7 @@ func restoreRows(ctx context.Context, tx *sql.Tx, table backupTable) error {
 			v, exists := row[col]
 			if !exists {
 				switch col {
-				case "favorite", "hidden", "owner_id", "suspended_until", "personal_access_disabled", "max_members", "grace_days", "archived", "last_renewal_attempt_at", "last_renewal_success_at", "next_renewal_at", "renewal_failures", "last_sync_at", "node_quota_id":
+				case "favorite", "hidden", "owner_id", "suspended_until", "personal_access_disabled", "max_members", "grace_days", "archived", "last_renewal_attempt_at", "last_renewal_success_at", "next_renewal_at", "renewal_failures", "last_sync_at":
 					v = int64(0)
 				case "sync_status":
 					v = "unknown"
@@ -747,7 +985,7 @@ func restoreRows(ctx context.Context, tx *sql.Tx, table backupTable) error {
 					} else {
 						v = int64(1)
 					}
-				case "schema_version":
+				case "schema_version", "desired_revision":
 					v = int64(1)
 				case "profile_json":
 					v = "{}"

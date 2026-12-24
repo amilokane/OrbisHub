@@ -173,6 +173,7 @@ export default function UsersPage() {
       quota,
     }: { user: User; quota: import("../api").UserNodeQuota }) =>
       api(`nodes/${quota.node_id}/allocations/${user.id}`, "PUT", {
+        expected_updated_at: user.updated_at,
         enabled: quota.enabled,
         traffic_limit: quota.traffic_limit,
         reset_day: quota.reset_day,

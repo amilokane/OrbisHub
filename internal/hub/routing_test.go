@@ -2,6 +2,7 @@ package hub
 
 import (
 	"encoding/base64"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -70,4 +71,34 @@ func TestValidateNodeRouting(t *testing.T) {
 			t.Errorf("accepted invalid host %q", host)
 		}
 	}
+}
+
+func TestNodeRoutingDoTValidationByKernelCapability(t *testing.T) {
+	f := setupWhitebox(t)
+
+	// 1) Sing-box-only node accepts tls:// DoT custom DNS.
+	var sbNode model.Node
+	f.do("POST", "/api/nodes", `{"name":"sb-only","host":"sb.example","enabled":true}`, nil, 201, &sbNode)
+	if err := f.store.UpsertKernel(sbNode.ID, model.NodeKernel{KernelType: "singbox", Installed: true}); err != nil {
+		t.Fatal(err)
+	}
+	f.do("PUT", "/api/nodes/"+strconvItoa(sbNode.ID)+"/routing", `{"custom_dns":["tls://1.1.1.1"]}`, nil, 200, nil)
+
+	// Adding an enabled Xray inbound on that node must be rejected while tls:// is configured.
+	f.do("POST", "/api/nodes/"+strconvItoa(sbNode.ID)+"/inbounds",
+		`{"kernel_type":"xray","protocol":"vless","port":443,"enabled":true,"config_json":"{\"default_uuid\":\"8e5d4b96-0162-4ce3-80dd-f7ebbbe8e523\"}"}`,
+		nil, 400, nil)
+
+	// 2) Xray node rejects tls:// DoT custom DNS at save time, but accepts https:// DoH.
+	var xrayNode model.Node
+	f.do("POST", "/api/nodes", `{"name":"xray-node","host":"xr.example","enabled":true}`, nil, 201, &xrayNode)
+	if err := f.store.UpsertKernel(xrayNode.ID, model.NodeKernel{KernelType: "xray", Installed: true}); err != nil {
+		t.Fatal(err)
+	}
+	f.do("PUT", "/api/nodes/"+strconvItoa(xrayNode.ID)+"/routing", `{"custom_dns":["tls://1.1.1.1"]}`, nil, 400, nil)
+	f.do("PUT", "/api/nodes/"+strconvItoa(xrayNode.ID)+"/routing", `{"custom_dns":["https://1.1.1.1/dns-query"]}`, nil, 200, nil)
+}
+
+func strconvItoa(id int64) string {
+	return strconv.FormatInt(id, 10)
 }

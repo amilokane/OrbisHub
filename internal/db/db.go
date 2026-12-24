@@ -28,7 +28,7 @@ var schema string
 //go:embed schema_v5.sql
 var schemaV5 string
 
-const SchemaVersion = 25
+const SchemaVersion = 26
 
 type Store struct {
 	DB          *sql.DB
@@ -371,6 +371,20 @@ func (s *Store) migrate() error {
 			return e
 		}
 	}
+	if v < 26 {
+		if e = ensureTableColumn(tx, "inbound_publish_states", "desired_revision", "INTEGER NOT NULL DEFAULT 1"); e != nil {
+			return e
+		}
+		if e = ensureTableColumn(tx, "inbound_deployment_items", "expected_revision", "INTEGER NOT NULL DEFAULT 0"); e != nil {
+			return e
+		}
+		if _, e = tx.Exec(`UPDATE entitlement_intervals SET node_quota_id=NULL WHERE node_quota_id=0`); e != nil {
+			return e
+		}
+		if _, e = tx.Exec(`INSERT INTO schema_migrations VALUES(26)`); e != nil {
+			return e
+		}
+	}
 	if e = migrateSharedPasswords(tx); e != nil {
 		return e
 	}
@@ -487,6 +501,17 @@ func (s *Store) BumpAdminSessionVersion(id int64) (int64, error) {
 	}
 	return next, err
 }
+
+// Editors use updated_at as a revision. Successive commits can share a clock
+// tick, or the local clock can lag a timestamp read from a restored backup.
+func nextUpdatedAt(previous time.Time) time.Time {
+	now := time.Now().UTC()
+	if !now.After(previous) {
+		return previous.UTC().Add(time.Nanosecond)
+	}
+	return now
+}
+
 func affected(r sql.Result, e error) error {
 	if e != nil {
 		return e
@@ -525,14 +550,18 @@ func scanNode(r interface{ Scan(...any) error }) (n model.Node, e error) {
 	cfg.TrafficMultiplier = model.EffectiveTrafficMultiplier(cfg.TrafficMultiplier)
 	return cfg, nil
 }
+func prepareNodeConfig(n *model.Node) {
+	n.Latency, n.Route, n.UnlockProbe, n.DiskUsed, n.DiskTotal = nil, nil, nil, 0, 0
+	n.SyncResults, n.AccessLogs, n.TrafficOutbox = nil, nil, nil
+	n.Lifecycle, n.DeploymentSummary, n.Initialization = nil, nil, nil
+	n.TrafficMultiplier = model.EffectiveTrafficMultiplier(n.TrafficMultiplier)
+}
+
 func (s *Store) CreateNode(n model.Node) (model.Node, error) {
 	if err := n.ValidateAccess(); err != nil {
 		return n, err
 	}
-	n.Latency, n.Route, n.UnlockProbe, n.DiskUsed, n.DiskTotal = nil, nil, nil, 0, 0
-	n.SyncResults, n.AccessLogs = nil, nil
-	n.Lifecycle, n.DeploymentSummary, n.Initialization = nil, nil, nil
-	n.TrafficMultiplier = model.EffectiveTrafficMultiplier(n.TrafficMultiplier)
+	prepareNodeConfig(&n)
 	b, e := json.Marshal(n)
 	if e != nil {
 		return n, e
@@ -625,12 +654,9 @@ func (s *Store) updateNode(n model.Node, replaceRouting bool) error {
 	if err := n.ValidateAccess(); err != nil {
 		return err
 	}
-	n.Latency, n.Route, n.UnlockProbe, n.DiskUsed, n.DiskTotal = nil, nil, nil, 0, 0
+	prepareNodeConfig(&n)
 	n.Token = ""
-	n.SyncResults, n.AccessLogs = nil, nil
-	n.Lifecycle, n.DeploymentSummary, n.Initialization = nil, nil, nil
 	n.Kernels = nil
-	n.TrafficMultiplier = model.EffectiveTrafficMultiplier(n.TrafficMultiplier)
 	b, e := json.Marshal(n)
 	if e != nil {
 		return e

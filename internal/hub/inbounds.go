@@ -123,11 +123,6 @@ func (s *Server) inboundURI(w http.ResponseWriter, r *http.Request) {
 	reply(w, 200, map[string]any{"id": id, "name": in.Name, "protocol": in.Protocol, "kernel_type": in.KernelType, "uri": ep.URI()})
 }
 
-func (s *Server) shareEndpoint(node model.Node, in model.Inbound) (sub.Endpoint, bool, error) {
-	ep, avail, _, err := s.shareEndpointChecked(node, in)
-	return ep, avail, err
-}
-
 func (s *Server) shareEndpointChecked(node model.Node, in model.Inbound) (sub.Endpoint, bool, bool, error) {
 	adapter, found := kernel.Default.Get(in.KernelType)
 	if !found {
@@ -391,37 +386,36 @@ func (s *Server) inbounds(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, e.Error())
 		return
 	}
+	if v.Enabled && v.KernelType == spec.TypeXray {
+		if err := validateRoutingForKernels(targetNode.Routing, true); err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+	}
 	// Check installed kernel version capability matrix (R9).
-	if parsedCfg, perr := (spec.Base{Kind: v.KernelType}).Parse(v); perr == nil {
+	parsedCfg, perr := (spec.Base{Kind: v.KernelType}).Parse(v)
+	if perr == nil {
 		kVer := installedKernelVersion(targetNode, v.KernelType)
 		if cerr := spec.SupportedCombination(v.KernelType, v.Protocol, parsedCfg.Transport, parsedCfg.Security, kVer); cerr != nil {
 			fail(w, 400, cerr.Error())
 			return
 		}
-		var certFP string
-		if v.CertID != nil {
-			certObj, cerr := s.store.GetCertificate(*v.CertID)
-			if cerr != nil {
-				result(w, nil, cerr)
-				return
-			}
-			// R10: validate certificate PEM, keypair match, validity window, and SNI coverage.
-			if v.Enabled {
-				targetSNI := effectiveTLSServerName(parsedCfg, v, targetNode)
-				if verr := ValidateCertificateMaterial(certObj, targetSNI, time.Now()); verr != nil {
-					failCode(w, http.StatusBadRequest, "invalid_certificate", verr.Error())
-					return
-				}
-			}
-			certFP = CertificateFingerprint(certObj)
-		}
-		_ = certFP
 	}
 	var certFP string
 	if v.CertID != nil {
-		if certObj, cerr := s.store.GetCertificate(*v.CertID); cerr == nil {
-			certFP = CertificateFingerprint(certObj)
+		certObj, cerr := s.store.GetCertificate(*v.CertID)
+		if cerr != nil {
+			result(w, nil, cerr)
+			return
 		}
+		if v.Enabled && perr == nil {
+			targetSNI := effectiveTLSServerName(parsedCfg, v, targetNode)
+			if verr := ValidateCertificateMaterial(certObj, targetSNI, time.Now()); verr != nil {
+				failCode(w, http.StatusBadRequest, "invalid_certificate", verr.Error())
+				return
+			}
+		}
+		certFP = CertificateFingerprint(certObj)
 	}
 	var pendingPorts []int
 	if v.Enabled && old.ID != 0 && !old.Enabled {
@@ -582,12 +576,11 @@ func (s *Server) desired(id int64, t string) (p.PushKernelConfigPayload, error) 
 	return v, err
 }
 
-func (s *Server) renderDesired(id int64, t string, inputs *nodeRenderInputs) (p.PushKernelConfigPayload, error) {
-	v, _, err := s.renderDesiredWithPlan(id, t, inputs)
-	return v, err
+func (s *Server) renderDesiredWithPlan(id int64, t string, inputs *nodeRenderInputs) (v p.PushKernelConfigPayload, plan renderedRuntimePlan, e error) {
+	return s.renderDesiredWithPlanFiltered(id, t, inputs, nil)
 }
 
-func (s *Server) renderDesiredWithPlan(id int64, t string, inputs *nodeRenderInputs) (v p.PushKernelConfigPayload, plan renderedRuntimePlan, e error) {
+func (s *Server) renderDesiredWithPlanFiltered(id int64, t string, inputs *nodeRenderInputs, allowOnly map[int64]bool) (v p.PushKernelConfigPayload, plan renderedRuntimePlan, e error) {
 	a, ok := kernel.Default.Get(t)
 	if !ok {
 		return v, plan, errors.New("unknown kernel")
@@ -616,16 +609,27 @@ func (s *Server) renderDesiredWithPlan(id int64, t string, inputs *nodeRenderInp
 		if in.Isolated {
 			return true
 		}
+		if allowOnly != nil && in.KernelType == t && !allowOnly[in.ID] {
+			return true
+		}
 		return in.RestrictedRelayID != 0 && len(inputs.users[in.ID]) == 0
 	})
 	// A relay identity belongs only to this kernel's rendering, never the shared snapshot.
 	us := make(map[int64][]model.User)
 	plan.grants = make(map[int64]map[int64]string)
+	plan.inboundRevisions = make(map[int64]int64)
+	plan.pendingRevisions = make(map[int64]int64)
+	plan.certFingerprints = make(map[int64]string)
 	for _, in := range ins {
 		if in.KernelType == t {
 			us[in.ID] = slices.Clip(inputs.users[in.ID])
 			if in.Enabled {
 				plan.inboundIDs = append(plan.inboundIDs, in.ID)
+				rev := max(1, in.DesiredRevision)
+				if in.PublishStatus == model.PublishStatusPending || in.PublishStatus == model.PublishStatusSyncing || in.PublishStatus == model.PublishStatusUnverified {
+					plan.pendingRevisions[in.ID] = rev
+				}
+				plan.inboundRevisions[in.ID] = rev
 				if len(us[in.ID]) > 0 {
 					gm := make(map[int64]string, len(us[in.ID]))
 					for _, u := range us[in.ID] {
@@ -724,6 +728,17 @@ func (s *Server) renderDesiredWithPlan(id int64, t string, inputs *nodeRenderInp
 	if e != nil {
 		return v, plan, e
 	}
+	certFPByID := make(map[int64]string, len(cs))
+	for _, c := range cs {
+		certFPByID[c.ID] = CertificateFingerprint(c)
+	}
+	for _, i := range ins {
+		if i.Enabled && i.KernelType == t && i.CertID != nil {
+			if fp := certFPByID[*i.CertID]; fp != "" {
+				plan.certFingerprints[i.ID] = fp
+			}
+		}
+	}
 	h := sha256.New()
 	h.Write(cfg)
 	if len(v.StatsUserIDs) > 0 {
@@ -756,6 +771,10 @@ func (s *Server) syncPeerKernel(ctx context.Context, id int64, t string, session
 
 // Callers hold the node's sync lock across all renders sharing inputs.
 func (s *Server) syncKernelLocked(ctx context.Context, id int64, t string, session *peer, compare bool, inputs *nodeRenderInputs) (hash string, err error) {
+	return s.syncKernelWithOptions(ctx, id, t, session, compare, inputs, true)
+}
+
+func (s *Server) syncKernelWithOptions(ctx context.Context, id int64, t string, session *peer, compare bool, inputs *nodeRenderInputs, allowIsolate bool) (hash string, err error) {
 	epoch := s.restoreEpoch.Load()
 	m := s.WS
 	m.mu.Lock()
@@ -776,19 +795,28 @@ func (s *Server) syncKernelLocked(ctx context.Context, id int64, t string, sessi
 	failure := "render"
 	session.configs[t] = state
 	m.mu.Unlock()
+	var desiredHash string
+	var pushed bool
 	defer func() {
 		m.mu.Lock()
 		state.syncing = false
 		state.result.Pending = false
-		state.retryAfter = time.Now().Add(configRetryInterval)
-		state.sizeError = ""
-		if errors.Is(err, errConfigMessageSize) {
-			state.sizeError = err.Error()
-			// Edits and new sessions retry immediately. An unchanged oversized
-			// configuration only needs the periodic discovery pass.
-			state.retryAfter = time.Now().Add(5 * time.Minute)
+		retryDelay := configRetryInterval
+		if desiredHash != "" && desiredHash != state.crashHash {
+			// A genuinely new config hash resets crash backoff immediately.
+			state.crashHash = ""
+			state.crashBackoff = 0
 		}
 		if err != nil {
+			if desiredHash != "" && (failure == "rejected" || failure == "ack") {
+				if state.crashHash == desiredHash {
+					state.crashBackoff = min(state.crashBackoff+1, 6)
+				} else {
+					state.crashHash = desiredHash
+					state.crashBackoff = 1
+				}
+				retryDelay = min(configRetryInterval<<state.crashBackoff, maxCrashRetryDelay)
+			}
 			// An empty expected hash also marks render/send failures for retry,
 			// even if the Agent omitted kernel telemetry on its heartbeat.
 			state.hash = ""
@@ -799,9 +827,33 @@ func (s *Server) syncKernelLocked(ctx context.Context, id int64, t string, sessi
 			if errors.Is(err, errConfigMessageSize) {
 				state.result.Error = "size"
 			}
-			state.result.RetryAt = state.retryAfter.Unix()
 		} else {
+			if compare && pushed && hash != "" && state.hash == hash {
+				// Periodic reconcile re-pushed an unchanged hash (e.g. crashed process):
+				// apply backoff so Hub does not defeat the agent's local crash budget.
+				if state.crashHash == hash {
+					state.crashBackoff = min(state.crashBackoff+1, 6)
+				} else {
+					state.crashHash = hash
+					state.crashBackoff = 1
+				}
+				retryDelay = min(configRetryInterval<<state.crashBackoff, maxCrashRetryDelay)
+			} else if !compare {
+				state.crashHash = ""
+				state.crashBackoff = 0
+			}
 			state.hash = hash
+		}
+		state.retryAfter = time.Now().Add(retryDelay)
+		state.sizeError = ""
+		if errors.Is(err, errConfigMessageSize) {
+			state.sizeError = err.Error()
+			// Edits and new sessions retry immediately. An unchanged oversized
+			// configuration only needs the periodic discovery pass.
+			state.retryAfter = time.Now().Add(5 * time.Minute)
+		}
+		if err != nil {
+			state.result.RetryAt = state.retryAfter.Unix()
 		}
 		session.configs[t] = state
 		m.mu.Unlock()
@@ -810,32 +862,46 @@ func (s *Server) syncKernelLocked(ctx context.Context, id int64, t string, sessi
 	if e != nil {
 		return "", e
 	}
+	desiredHash = v.ConfigHash
+	// The rendered plan is immutable after this point. Keep its exact grants,
+	// revisions and certificates together until the runtime confirms the hash.
+	snapshot := model.RuntimeAuthSnapshot{
+		NodeID: id, KernelType: t, ConfirmedHash: v.ConfigHash, SessionID: session.sessionID,
+		InboundIDs: plan.inboundIDs, Grants: plan.grants,
+		InboundRevisions: plan.inboundRevisions, CertFingerprints: plan.certFingerprints,
+	}
 	if compare {
 		m.mu.Lock()
 		runtime, reported := session.reported[t]
 		m.mu.Unlock()
 		if runtime.Running && runtime.ConfigHash == v.ConfigHash {
-			// Already running with matching hash on this active session: confirm publish snapshot!
-			_ = s.store.ConfirmKernelRuntimeSnapshot(model.RuntimeAuthSnapshot{
-				NodeID:        id,
-				KernelType:    t,
-				ConfirmedHash: v.ConfigHash,
-				SessionID:     session.sessionID,
-				ConfirmedAt:   time.Now().Unix(),
-				InboundIDs:    plan.inboundIDs,
-				Grants:        plan.grants,
-			})
-			return v.ConfigHash, nil
+			state.crashHash = ""
+			state.crashBackoff = 0
+			s.gate.Lock()
+			defer s.gate.Unlock()
+			if s.restoreEpoch.Load() != epoch || m.currentPeer(id) != session {
+				return "", errors.New("node session changed during kernel sync")
+			}
+			failure = "persist"
+			return v.ConfigHash, s.confirmRuntime(session, snapshot)
 		}
 		if !reported && state.hash == v.ConfigHash {
 			return v.ConfigHash, nil
 		}
 	}
-	s.markPlanInboundsSyncing(id, t, plan.inboundIDs, v.ConfigHash)
+	failure = "persist"
+	fresh, e := s.store.MarkPlanInboundsSyncing(id, t, plan.inboundRevisions, v.ConfigHash)
+	if e != nil {
+		return "", e
+	}
+	if !fresh {
+		return "", errors.New("inbound changed during config rendering")
+	}
 	m.mu.Lock()
 	hbBefore := session.heartbeatCount
 	m.mu.Unlock()
 	failure = "delivery"
+	pushed = true
 	env, e := s.WS.sendToPeer(ctx, session, p.PushKernelConfig, v)
 	if e != nil {
 		return "", e
@@ -882,59 +948,145 @@ func (s *Server) syncKernelLocked(ctx context.Context, id int64, t string, sessi
 		return "", errors.Join(e, err)
 	}
 	var isolatedIDs []int64
-	var alreadyConfirmed bool
+	var probeMultiple bool
 	if e == nil {
-		// Record pending runtime confirmation: actual publish happens once a subsequent
-		// Heartbeat on this session confirms Running && ConfigHash == v.ConfigHash (R7).
-		// If the post-apply Heartbeat arrived concurrently right after ConfigAck before
-		// this goroutine acquired m.mu, confirm immediately without waiting 30s.
 		m.mu.Lock()
 		rt := session.reported[t]
-		if session.heartbeatCount > hbBefore && rt.Running && rt.ConfigHash == v.ConfigHash {
-			alreadyConfirmed = true
-			delete(session.pendingRuntimes, t)
-		} else {
-			if session.pendingRuntimes == nil {
-				session.pendingRuntimes = make(map[string]*pendingKernelRuntime)
-			}
-			session.pendingRuntimes[t] = &pendingKernelRuntime{
-				expectedHash: v.ConfigHash,
-				inboundIDs:   slices.Clone(plan.inboundIDs),
-				grants:       cloneGrantMap(plan.grants),
-				acked:        true,
-			}
-		}
+		alreadyConfirmed := session.heartbeatCount > hbBefore && rt.Running && rt.ConfigHash == v.ConfigHash
+		delete(session.pendingRuntimes, t)
 		m.mu.Unlock()
-		if alreadyConfirmed {
-			_ = s.store.ConfirmKernelRuntimeSnapshot(model.RuntimeAuthSnapshot{
-				NodeID:        id,
-				KernelType:    t,
-				ConfirmedHash: v.ConfigHash,
-				SessionID:     session.sessionID,
-				ConfirmedAt:   time.Now().Unix(),
-				InboundIDs:    slices.Clone(plan.inboundIDs),
-				Grants:        cloneGrantMap(plan.grants),
-			})
-		} else {
-			s.markPlanInboundsVerifying(id, t, plan.inboundIDs, v.ConfigHash)
+		if !alreadyConfirmed {
+			fresh, e = s.store.MarkPlanInboundsVerifying(id, t, plan.inboundRevisions, v.ConfigHash)
+			if e == nil && fresh {
+				// Recheck under the same lock as registration, since a heartbeat
+				// may have arrived while we were writing the deployment status.
+				m.mu.Lock()
+				rt = session.reported[t]
+				alreadyConfirmed = session.heartbeatCount > hbBefore && rt.Running && rt.ConfigHash == v.ConfigHash
+				if !alreadyConfirmed {
+					if session.pendingRuntimes == nil {
+						session.pendingRuntimes = make(map[string]*model.RuntimeAuthSnapshot)
+					}
+					session.pendingRuntimes[t] = &snapshot
+				}
+				m.mu.Unlock()
+			} else if e == nil {
+				s.resyncKernel(session, id, t)
+			}
 		}
-	} else if failure == "rejected" {
-		// Isolate newly created/pending inbounds that caused the kernel to reject the
-		// config, preserving healthy inbounds and triggering an immediate recovery sync (R7).
-		isolatedIDs, _ = s.store.IsolateFailingPendingInbounds(id, t, ack.Error)
+		if alreadyConfirmed {
+			e = s.confirmRuntime(session, snapshot)
+		}
+	} else if failure == "rejected" && allowIsolate {
+		if len(plan.pendingRevisions) == 1 {
+			// Only one pending inbound participated in this rejected plan: isolate
+			// strictly that (inbound_id, desired_revision, expected_hash) record.
+			isolatedIDs, _ = s.store.IsolatePlanInbounds(id, t, plan.pendingRevisions, v.ConfigHash, ack.Error)
+		} else if len(plan.pendingRevisions) > 1 {
+			// Multiple pending inbounds were bundled in the rejected push: probe
+			// each candidate against the healthy baseline so valid inbounds survive.
+			probeMultiple = true
+		}
 	}
 	s.gate.Unlock()
-	if len(isolatedIDs) > 0 {
+	if probeMultiple {
+		errCopy := ack.Error
+		hashCopy := v.ConfigHash
+		s.goBackground(func() {
+			s.isolateRejectedPlanInbounds(id, t, session, plan, hashCopy, errCopy)
+		})
+	} else if len(isolatedIDs) > 0 {
 		s.goBackground(func() {
 			rctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
-			_, _ = s.syncPeerKernel(rctx, id, t, session)
+			lock := &s.syncLocks[uint64(id)%32]
+			lock.Lock()
+			defer lock.Unlock()
+			_, _ = s.syncKernelWithOptions(rctx, id, t, session, false, &nodeRenderInputs{}, false)
 		})
 	}
 	if e != nil {
 		return "", e
 	}
 	return ack.ConfigHash, nil
+}
+
+func (s *Server) isolateRejectedPlanInbounds(id int64, t string, session *peer, failedPlan renderedRuntimePlan, failedHash, fallbackErr string) {
+	lock := &s.syncLocks[uint64(id)%32]
+	lock.Lock()
+	defer lock.Unlock()
+
+	epoch := s.restoreEpoch.Load()
+	if s.WS.currentPeer(id) != session {
+		return
+	}
+	candidates := make([]int64, 0, len(failedPlan.pendingRevisions))
+	for inID := range failedPlan.pendingRevisions {
+		candidates = append(candidates, inID)
+	}
+	slices.Sort(candidates)
+	if len(candidates) == 0 {
+		return
+	}
+	baseline := make(map[int64]bool, len(failedPlan.inboundIDs))
+	for _, inID := range failedPlan.inboundIDs {
+		if _, isPending := failedPlan.pendingRevisions[inID]; !isPending {
+			baseline[inID] = true
+		}
+	}
+
+	accepted := make(map[int64]bool, len(candidates))
+	isolatedAny := false
+	for _, candID := range candidates {
+		if s.restoreEpoch.Load() != epoch || s.WS.currentPeer(id) != session {
+			return
+		}
+		allow := make(map[int64]bool, len(baseline)+len(accepted)+1)
+		for bid := range baseline {
+			allow[bid] = true
+		}
+		for aid := range accepted {
+			allow[aid] = true
+		}
+		allow[candID] = true
+
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		v, _, rerr := s.renderDesiredWithPlanFiltered(id, t, &nodeRenderInputs{}, allow)
+		if rerr != nil {
+			cancel()
+			rev := failedPlan.pendingRevisions[candID]
+			if ids, _ := s.store.IsolatePlanInbounds(id, t, map[int64]int64{candID: rev}, failedHash, rerr.Error()); len(ids) > 0 {
+				isolatedAny = true
+			}
+			continue
+		}
+		env, serr := s.WS.sendToPeer(ctx, session, p.PushKernelConfig, v)
+		cancel()
+		if serr != nil {
+			return
+		}
+		var ack p.ConfigAckPayload
+		if env.Type != p.ConfigAck || json.Unmarshal(env.Payload, &ack) != nil {
+			return
+		}
+		if ack.OK && ack.ConfigHash == v.ConfigHash {
+			accepted[candID] = true
+			continue
+		}
+		errMsg := ack.Error
+		if errMsg == "" {
+			errMsg = fallbackErr
+		}
+		rev := failedPlan.pendingRevisions[candID]
+		if ids, _ := s.store.IsolatePlanInbounds(id, t, map[int64]int64{candID: rev}, failedHash, errMsg); len(ids) > 0 {
+			isolatedAny = true
+		}
+	}
+	if isolatedAny || len(accepted) > 0 {
+		rctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		_, _ = s.syncKernelWithOptions(rctx, id, t, session, false, &nodeRenderInputs{}, false)
+	}
 }
 func (s *Server) backgroundSync(id int64, t string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -1017,6 +1169,16 @@ func (s *Server) kernelAction(w http.ResponseWriter, r *http.Request) {
 		reply(w, 200, map[string]string{"status": "ok", "config_hash": hash})
 		return
 	case "restart":
+		if session != nil {
+			s.WS.mu.Lock()
+			if st, ok := session.configs[t]; ok {
+				st.crashHash = ""
+				st.crashBackoff = 0
+				st.retryAfter = time.Time{}
+				session.configs[t] = st
+			}
+			s.WS.mu.Unlock()
+		}
 		cmd = p.RestartKernel
 		payload = p.RestartKernelPayload{KernelType: t}
 	case "install":

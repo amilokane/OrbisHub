@@ -239,3 +239,92 @@ func TestKickUserDecodesStatsAndNativeConnectionIdentities(t *testing.T) {
 		t.Fatal("kick with no matching connections must fail")
 	}
 }
+
+func TestPendingCompactionPreservesBillingBoundary(t *testing.T) {
+	c := TrafficCollector{maxPending: 3}
+	boundary := time.Date(2026, time.June, 1, 0, 0, 0, 0, time.UTC).UnixNano()
+	user := key{tag: "in-7", userID: 1}
+	c.addAt(boundary-2, user, 3, 0)
+	c.addAt(boundary-1, user, 5, 0)
+	c.addAt(boundary, user, 11, 0)
+	c.addAt(boundary+1, user, 13, 0)
+	var before, after int64
+	for sample, bytes := range c.pending {
+		if sample.collectedAt < boundary {
+			before += bytes.Upload
+		} else {
+			after += bytes.Upload
+		}
+	}
+	if before != 8 || after != 24 || len(c.pending) > c.maxPending {
+		t.Fatalf("before=%d after=%d samples=%d, want 8/24 within cap", before, after, len(c.pending))
+	}
+}
+
+func TestOutboxMemoryCapAndMetricsOnPersistenceFailure(t *testing.T) {
+	box, err := openOutbox(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Close underlying SQLite DB to force persistent disk/DB write failures.
+	_ = box.db.Close()
+
+	sup := &MultiKernelSupervisor{
+		kernels: map[string]*managed{
+			"singbox": {kind: "singbox"},
+		},
+	}
+	col := &sup.kernels["singbox"].collector
+	col.maxPending = 8
+
+	// Phase 1: 30 per-second samples across 3 users -> coalescing keeps len <= 8 with 0 dropped bytes.
+	baseTs := time.Date(2025, time.July, 1, 0, 0, 0, 0, time.UTC).UnixNano()
+	for i := 0; i < 30; i++ {
+		uid := int64((i % 3) + 1)
+		col.mu.Lock()
+		col.addAt(baseTs+int64(i)*int64(time.Second), key{tag: "in-1", userID: uid}, 10, 20)
+		col.mu.Unlock()
+	}
+	if err := box.collect(sup); err == nil {
+		t.Fatal("expected SQLite write failure on closed outbox DB")
+	}
+	col.mu.Lock()
+	pendingLen := len(col.pending)
+	totalUp := int64(0)
+	totalDown := int64(0)
+	for _, v := range col.pending {
+		totalUp += v.Upload
+		totalDown += v.Download
+	}
+	col.mu.Unlock()
+	if pendingLen > col.maxPending {
+		t.Fatalf("pending exceeded cap %d: got %d", col.maxPending, pendingLen)
+	}
+	if totalUp != 300 || totalDown != 600 {
+		t.Fatalf("coalescing lost bytes: got up=%d down=%d, want 300/600", totalUp, totalDown)
+	}
+	st := box.stats(sup)
+	if st == nil || st.PersistFailures != 1 || st.LastPersistError == "" || st.DroppedSamples != 0 {
+		t.Fatalf("unexpected outbox stats after coalesced failure: %+v", st)
+	}
+
+	// Phase 2: 20 distinct user identities (> cap 8) -> strictly capped and drops are counted.
+	for uid := int64(100); uid < 120; uid++ {
+		col.mu.Lock()
+		col.addAt(baseTs+uid*int64(time.Second), key{tag: "in-1", userID: uid}, 5, 7)
+		col.mu.Unlock()
+	}
+	if err := box.collect(sup); err == nil {
+		t.Fatal("expected second SQLite write failure")
+	}
+	col.mu.Lock()
+	pendingLen = len(col.pending)
+	col.mu.Unlock()
+	if pendingLen > col.maxPending {
+		t.Fatalf("pending exceeded hard cap %d after high-cardinality flood: got %d", col.maxPending, pendingLen)
+	}
+	st = box.stats(sup)
+	if st == nil || st.PersistFailures != 2 || st.DroppedSamples == 0 || st.DroppedUpload == 0 || st.DroppedDownload == 0 || st.PendingSamples != pendingLen {
+		t.Fatalf("expected non-zero drop & failure metrics, got %+v", st)
+	}
+}

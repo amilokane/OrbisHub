@@ -74,3 +74,39 @@ func TestRealityVisionAndXHTTP(t *testing.T) {
 		}
 	}
 }
+
+func TestCustomDNSRejectsDoTAndRendersSupportedServers(t *testing.T) {
+	a := New()
+	baseInbound := model.Inbound{
+		ID: 1, Enabled: true, Port: 443, KernelType: "xray", Protocol: "vless",
+		ConfigJSON: `{"default_uuid":"8e5d4b96-0162-4ce3-80dd-f7ebbbe8e523"}`,
+	}
+
+	// DoT-only must return an explicit error instead of silently omitting dns.
+	if _, err := a.RenderServerConfig(spec.RenderContext{
+		Node:     model.Node{Routing: &model.NodeRouting{CustomDNS: []string{"tls://1.1.1.1"}}},
+		Inbounds: []model.Inbound{baseInbound},
+	}); err == nil || !strings.Contains(err.Error(), "DNS-over-TLS") {
+		t.Fatalf("expected Xray to reject tls:// DoT DNS, got err=%v", err)
+	}
+
+	// Mixed DoH + DoT must also fail explicitly rather than silently dropping DoT.
+	if _, err := a.RenderServerConfig(spec.RenderContext{
+		Node:     model.Node{Routing: &model.NodeRouting{CustomDNS: []string{"https://1.1.1.1/dns-query", "tls://8.8.8.8"}}},
+		Inbounds: []model.Inbound{baseInbound},
+	}); err == nil {
+		t.Fatal("expected Xray to reject mixed custom DNS containing tls://")
+	}
+
+	// Supported DoH and plain IP servers render cleanly.
+	raw, err := a.RenderServerConfig(spec.RenderContext{
+		Node:     model.Node{Routing: &model.NodeRouting{CustomDNS: []string{"https://1.1.1.1/dns-query", "8.8.8.8"}}},
+		Inbounds: []model.Inbound{baseInbound},
+	})
+	if err != nil {
+		t.Fatalf("expected supported DNS to render, got %v", err)
+	}
+	if !strings.Contains(string(raw), `"https://1.1.1.1/dns-query"`) || !strings.Contains(string(raw), `"8.8.8.8"`) {
+		t.Fatalf("rendered Xray config missing DNS servers: %s", string(raw))
+	}
+}

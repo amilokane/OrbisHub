@@ -46,6 +46,12 @@ func TestKernelChild(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "fatal configuration")
 		os.Exit(2)
 	}
+	if string(b) == `"crash-later"` {
+		fmt.Println("worker started")
+		time.Sleep(120 * time.Millisecond)
+		fmt.Fprintln(os.Stderr, "post-start crash")
+		os.Exit(3)
+	}
 	fmt.Println("worker ready")
 	time.Sleep(time.Minute)
 }
@@ -166,4 +172,109 @@ func TestInstallUpgrade(t *testing.T) {
 	if e != nil || string(b) != "v2" || s.Status()["xray"].Version != "v2" {
 		t.Fatal(string(b), e)
 	}
+}
+
+func TestApplyConfigPreservesRestartBudgetOnRepeatedCrashAndSync(t *testing.T) {
+	t.Setenv("ORBISHUB_CHILD", "1")
+	s := NewMultiKernelSupervisor(t.TempDir(), map[string]KernelDriver{"fake": fakeDriver{}})
+	defer s.Close()
+	s.Observe = 40 * time.Millisecond
+	k := s.kernels["fake"]
+	k.bin, _ = os.Executable()
+
+	payload := func(val, hash string) p.PushKernelConfigPayload {
+		return p.PushKernelConfigPayload{
+			KernelType: "fake",
+			Config:     json.RawMessage(`"` + val + `"`),
+			ConfigHash: hash,
+		}
+	}
+
+	// Initial apply passes Observe (40ms), then child crashes at 120ms.
+	if err := s.ApplyConfig(t.Context(), payload("crash-later", "hash-crash")); err != nil {
+		t.Fatalf("initial apply failed: %v", err)
+	}
+
+	// Wait until the child exits and schedules local restart backoff (failures == 1).
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		k.mu.Lock()
+		f := k.failures
+		fh := k.failureHash
+		hasRetry := k.retry != nil
+		k.mu.Unlock()
+		if f == 1 && fh == "hash-crash" && hasRetry {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	k.mu.Lock()
+	if k.failures != 1 || k.failureHash != "hash-crash" || k.retry == nil {
+		k.mu.Unlock()
+		t.Fatalf("expected crash backoff active with failures=1")
+	}
+	k.mu.Unlock()
+
+	// Hub re-pushing the exact same hash while crash backoff is active must NOT reset failures.
+	if err := s.ApplyConfig(t.Context(), payload("crash-later", "hash-crash")); err == nil || !strings.Contains(err.Error(), "backoff") {
+		t.Fatalf("expected backoff rejection on same-hash re-push, got %v", err)
+	}
+	k.mu.Lock()
+	if k.failures != 1 || k.retry == nil {
+		f, hasRetry := k.failures, k.retry != nil
+		k.mu.Unlock()
+		t.Fatalf("same-hash re-push disturbed local retry budget: failures=%d retry=%v", f, hasRetry)
+	}
+	// Simulate reaching the restart cap for this config hash.
+	k.retry.Stop()
+	k.retry = nil
+	k.failures = maxRestartFailures
+	k.failureHash = "hash-crash"
+	k.mu.Unlock()
+
+	// Subsequent same-hash Hub sync must be rejected and keep failures at cap.
+	if err := s.ApplyConfig(t.Context(), payload("crash-later", "hash-crash")); err == nil || !strings.Contains(err.Error(), "restart limit reached") {
+		t.Fatalf("expected restart limit error on same-hash push, got %v", err)
+	}
+	k.mu.Lock()
+	if k.failures != maxRestartFailures {
+		f := k.failures
+		k.mu.Unlock()
+		t.Fatalf("expected failures to stay at %d, got %d", maxRestartFailures, f)
+	}
+	k.mu.Unlock()
+
+	// Applying a genuinely changed config hash must reset the budget and run cleanly.
+	if err := s.ApplyConfig(t.Context(), payload("good", "hash-good")); err != nil {
+		t.Fatalf("new config hash should reset budget and succeed: %v", err)
+	}
+	k.mu.Lock()
+	if k.failures != 0 || k.failureHash != "" {
+		f, fh := k.failures, k.failureHash
+		k.mu.Unlock()
+		t.Fatalf("expected budget reset after config change, got failures=%d hash=%q", f, fh)
+	}
+	k.mu.Unlock()
+
+	// Manual RestartKernel command also resets an exhausted budget.
+	k.mu.Lock()
+	k.failures = maxRestartFailures
+	k.failureHash = "hash-good"
+	k.mu.Unlock()
+	req, _ := p.NewEnvelope(p.RestartKernel, "req-1", p.RestartKernelPayload{KernelType: "fake"})
+	resp, err := s.Handle(t.Context(), req)
+	if err != nil {
+		t.Fatalf("manual restart failed: %v", err)
+	}
+	var ack p.CommandAckPayload
+	if err := json.Unmarshal(resp.Payload, &ack); err != nil || !ack.OK {
+		t.Fatalf("expected manual restart OK, got %+v (%v)", ack, err)
+	}
+	k.mu.Lock()
+	if k.failures != 0 || k.failureHash != "" {
+		f, fh := k.failures, k.failureHash
+		k.mu.Unlock()
+		t.Fatalf("expected manual restart to reset budget, got failures=%d hash=%q", f, fh)
+	}
+	k.mu.Unlock()
 }

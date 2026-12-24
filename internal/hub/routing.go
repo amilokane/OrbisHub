@@ -207,6 +207,19 @@ func validateRouting(r *model.NodeRouting) error {
 	return nil
 }
 
+func validateRoutingForKernels(r *model.NodeRouting, usesXray bool) error {
+	if r == nil || !usesXray {
+		return nil
+	}
+	for _, raw := range r.CustomDNS {
+		s := strings.TrimSpace(raw)
+		if strings.HasPrefix(strings.ToLower(s), "tls://") {
+			return errors.New("xray does not support tls:// (DNS-over-TLS) custom DNS; use https:// (DoH) or IP[:port]")
+		}
+	}
+	return nil
+}
+
 func (s *Server) nodeRouting(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	var routing *model.NodeRouting
@@ -222,21 +235,17 @@ func (s *Server) nodeRouting(w http.ResponseWriter, r *http.Request) {
 	if !s.requestEpochCurrent(w, r) {
 		return
 	}
-	ins, err := s.store.ListInboundsByNode(id)
-	if err != nil {
-		result(w, nil, err)
-		return
-	}
-	if err := s.store.SetNodeRouting(id, routing); err != nil {
-		result(w, nil, err)
-		return
-	}
 	node, err := s.store.GetNode(id)
 	if err != nil {
 		result(w, nil, err)
 		return
 	}
 	s.WS.merge(&node)
+	ins, err := s.store.ListInboundsByNode(id)
+	if err != nil {
+		result(w, nil, err)
+		return
+	}
 	kinds := make(map[string]bool)
 	for _, k := range node.Kernels {
 		if k.Installed {
@@ -248,6 +257,20 @@ func (s *Server) nodeRouting(w http.ResponseWriter, r *http.Request) {
 			kinds[in.KernelType] = true
 		}
 	}
+	if err := validateRoutingForKernels(routing, kinds[spec.TypeXray]); err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
+	if err := s.store.SetNodeRouting(id, routing); err != nil {
+		result(w, nil, err)
+		return
+	}
+	node, err = s.store.GetNode(id)
+	if err != nil {
+		result(w, nil, err)
+		return
+	}
+	s.WS.merge(&node)
 	for _, kind := range []string{spec.TypeSingbox, spec.TypeXray} {
 		if kinds[kind] {
 			k := kind

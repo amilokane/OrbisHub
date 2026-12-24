@@ -12,9 +12,9 @@ import (
 
 const inCols = `id,node_id,kernel_type,name,protocol,listen,port,share_host,share_port,cert_id,config_json,enabled,sort_order,created_at,updated_at`
 
-func scanInbound(row interface{ Scan(...any) error }) (i model.Inbound, e error) {
-	e = row.Scan(&i.ID, &i.NodeID, &i.KernelType, &i.Name, &i.Protocol, &i.Listen, &i.Port, &i.ShareHost, &i.SharePort, &i.CertID, &i.ConfigJSON, &i.Enabled, &i.SortOrder, &i.CreatedAt, &i.UpdatedAt)
-	return
+func inboundScanTargets(i *model.Inbound) []any {
+	return []any{&i.ID, &i.NodeID, &i.KernelType, &i.Name, &i.Protocol, &i.Listen, &i.Port,
+		&i.ShareHost, &i.SharePort, &i.CertID, &i.ConfigJSON, &i.Enabled, &i.SortOrder, &i.CreatedAt, &i.UpdatedAt}
 }
 func (s *Store) listInbounds(filter string, args ...any) ([]model.Inbound, error) {
 	return queryInbounds(s.Reader(), filter, args...)
@@ -22,15 +22,22 @@ func (s *Store) listInbounds(filter string, args ...any) ([]model.Inbound, error
 func queryInbounds(q interface {
 	Query(string, ...any) (*sql.Rows, error)
 }, filter string, args ...any) ([]model.Inbound, error) {
-	rows, e := q.Query(`SELECT `+inCols+` FROM inbounds `+filter+` ORDER BY sort_order,id`, args...)
+	// Read the revision and the config in one SQLite snapshot. A concurrent
+	// edit must never attach its new revision to an older rendered config.
+	rows, e := q.Query(`SELECT `+inCols+`, COALESCE(ps.publish_status,''), COALESCE(ps.isolated,0),
+		COALESCE(ps.deployment_id,0), COALESCE(ps.last_error,''), COALESCE(ps.desired_revision,1)
+		FROM inbounds LEFT JOIN (
+			SELECT inbound_id,publish_status,isolated,deployment_id,last_error,desired_revision FROM inbound_publish_states
+		) ps ON ps.inbound_id=inbounds.id `+filter+` ORDER BY sort_order,id`, args...)
 	if e != nil {
 		return nil, e
 	}
 	defer rows.Close()
 	out := []model.Inbound{}
 	for rows.Next() {
-		v, e := scanInbound(rows)
-		if e != nil {
+		var v model.Inbound
+		targets := append(inboundScanTargets(&v), &v.PublishStatus, &v.Isolated, &v.DeploymentID, &v.DeployError, &v.DesiredRevision)
+		if e := rows.Scan(targets...); e != nil {
 			return nil, e
 		}
 		out = append(out, v)
@@ -69,33 +76,6 @@ func queryInbounds(q interface {
 	}
 	if err := restricted.Err(); err != nil {
 		return nil, err
-	}
-	pubRows, err := q.Query(`SELECT inbound_id,publish_status,isolated,deployment_id,last_error FROM inbound_publish_states`)
-	if err == nil {
-		defer pubRows.Close()
-		type pubMeta struct {
-			status   string
-			isolated bool
-			depID    int64
-			errText  string
-		}
-		pubs := make(map[int64]pubMeta)
-		for pubRows.Next() {
-			var id, depID int64
-			var st, errText string
-			var iso int
-			if scanErr := pubRows.Scan(&id, &st, &iso, &depID, &errText); scanErr == nil {
-				pubs[id] = pubMeta{status: st, isolated: iso != 0, depID: depID, errText: errText}
-			}
-		}
-		for i := range out {
-			if p, ok := pubs[out[i].ID]; ok {
-				out[i].PublishStatus = p.status
-				out[i].Isolated = p.isolated
-				out[i].DeploymentID = p.depID
-				out[i].DeployError = p.errText
-			}
-		}
 	}
 	return out, nil
 }
@@ -185,8 +165,8 @@ func createInboundsTx(tx *sql.Tx, planned []model.Inbound) ([]model.Inbound, err
 	now := time.Now().UTC()
 	for _, i := range planned {
 		row := tx.QueryRow(`INSERT INTO inbounds(node_id,kernel_type,name,protocol,listen,port,share_host,share_port,cert_id,config_json,enabled,sort_order,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING `+inCols, i.NodeID, i.KernelType, i.Name, i.Protocol, i.Listen, i.Port, i.ShareHost, i.SharePort, i.CertID, i.ConfigJSON, i.Enabled, i.SortOrder, now, now)
-		item, err := scanInbound(row)
-		if err != nil {
+		var item model.Inbound
+		if err := row.Scan(inboundScanTargets(&item)...); err != nil {
 			return nil, err
 		}
 		created = append(created, item)
@@ -195,25 +175,60 @@ func createInboundsTx(tx *sql.Tx, planned []model.Inbound) ([]model.Inbound, err
 	return created, nil
 }
 func (s *Store) UpdateInbound(i model.Inbound) error {
-	return updateInbound(s.DB, i)
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var oldCertID sql.NullInt64
+	_ = tx.QueryRow(`SELECT cert_id FROM inbounds WHERE id=? AND node_id=?`, i.ID, i.NodeID).Scan(&oldCertID)
+	if err := updateInbound(tx, i); err != nil {
+		return err
+	}
+	nowUnix := time.Now().Unix()
+	if _, err := tx.Exec(`UPDATE inbound_publish_states
+		SET desired_revision=desired_revision+1, expected_hash='', updated_at=?
+		WHERE inbound_id=?`, nowUnix, i.ID); err != nil {
+		return err
+	}
+	if oldCertID.Valid && oldCertID.Int64 > 0 {
+		if err := recomputeCertificateSyncStateTx(tx, oldCertID.Int64, nowUnix); err != nil {
+			return err
+		}
+	}
+	if i.CertID != nil && *i.CertID > 0 && (!oldCertID.Valid || oldCertID.Int64 != *i.CertID) {
+		if err := recomputeCertificateSyncStateTx(tx, *i.CertID, nowUnix); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // UpdateInboundWithPendingPublishState commits the inbound edit and pending
-// publication state together.
+// publication state together, bumping desired_revision so stale in-flight
+// acknowledgements cannot mark this newer edit as published.
 func (s *Store) UpdateInboundWithPendingPublishState(i model.Inbound, certFingerprint string) error {
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	var oldCertID sql.NullInt64
+	_ = tx.QueryRow(`SELECT cert_id FROM inbounds WHERE id=? AND node_id=?`, i.ID, i.NodeID).Scan(&oldCertID)
 	if err := updateInbound(tx, i); err != nil {
 		return err
 	}
-	if err := upsertInboundPublishState(tx, model.InboundPublishState{
+	nowUnix := time.Now().Unix()
+	if err := bumpInboundPublishStatePendingTx(tx, model.InboundPublishState{
 		InboundID: i.ID, NodeID: i.NodeID, KernelType: i.KernelType,
-		PublishStatus: model.PublishStatusPending, CertFingerprint: certFingerprint,
+		PublishStatus: model.PublishStatusPending, UpdatedAt: nowUnix,
 	}); err != nil {
 		return err
+	}
+	if oldCertID.Valid && oldCertID.Int64 > 0 && (i.CertID == nil || *i.CertID != oldCertID.Int64) {
+		if err := recomputeCertificateSyncStateTx(tx, oldCertID.Int64, nowUnix); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -221,16 +236,19 @@ func (s *Store) UpdateInboundWithPendingPublishState(i model.Inbound, certFinger
 func updateInbound(q interface {
 	Exec(string, ...any) (sql.Result, error)
 }, i model.Inbound) error {
-	// The editor uses updated_at to detect stale saves, even when successive
-	// writes land in the same clock tick.
-	now := time.Now().UTC()
-	if !now.After(i.UpdatedAt) {
-		now = i.UpdatedAt.Add(time.Nanosecond).UTC()
-	}
+	now := nextUpdatedAt(i.UpdatedAt)
 	return affected(q.Exec(`UPDATE inbounds SET kernel_type=?,name=?,protocol=?,listen=?,port=?,share_host=?,share_port=?,cert_id=?,config_json=?,enabled=?,sort_order=?,updated_at=? WHERE id=? AND node_id=?`, i.KernelType, i.Name, i.Protocol, i.Listen, i.Port, i.ShareHost, i.SharePort, i.CertID, i.ConfigJSON, i.Enabled, i.SortOrder, now, i.ID, i.NodeID))
 }
 func (s *Store) DeleteInbound(id int64) error {
-	return s.deleteAndPruneUserPolicies("DELETE FROM inbounds WHERE id=?", id)
+	var certID sql.NullInt64
+	_ = s.Reader().QueryRow(`SELECT cert_id FROM inbounds WHERE id=?`, id).Scan(&certID)
+	if err := s.deleteAndPruneUserPolicies("DELETE FROM inbounds WHERE id=?", id); err != nil {
+		return err
+	}
+	if certID.Valid && certID.Int64 > 0 {
+		_ = s.RecomputeCertificateSyncState(certID.Int64)
+	}
+	return nil
 }
 func (s *Store) ListCertificatesByIDs(ids []int64) ([]model.Certificate, error) {
 	unique := make([]int64, 0, len(ids))
@@ -297,7 +315,6 @@ func (s *Store) AuthorizedUsers(n model.Node, ins []model.Inbound) (map[int64][]
 	}
 	defer rows.Close()
 	var users []model.User
-	var userIDs []int64
 	for rows.Next() {
 		var u model.User
 		var policy []byte
@@ -309,23 +326,18 @@ func (s *Store) AuthorizedUsers(n model.Node, ins []model.Inbound) (map[int64][]
 		}
 		u.Enabled = true
 		users = append(users, u)
-		userIDs = append(userIDs, u.ID)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if len(users) == 0 {
-		return out, nil
-	}
-	byUser, err := s.loadMembershipsByUserIDs(s.Reader(), userIDs, false)
-	if err != nil {
+	// The runtime grants must include the same per-node quotas as subscriptions.
+	if err := s.attachMemberships(users); err != nil {
 		return nil, err
 	}
 	// Pre-filter to users who have at least one active grant at `now`.
 	activeUsers := make([]model.User, 0, len(users))
 	activeSources := make([][]model.EntitlementSource, 0, len(users))
 	for _, u := range users {
-		u.Memberships = byUser[u.ID]
 		sources := model.UserEntitlementSources(u, u.Memberships, now)
 		if slices.ContainsFunc(sources, func(src model.EntitlementSource) bool { return src.Usable }) {
 			activeSources = append(activeSources, sources)

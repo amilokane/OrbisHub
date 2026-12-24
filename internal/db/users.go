@@ -319,17 +319,18 @@ func (s *Store) WriteUserPatch(id int64, p UserPatch) error {
 		policy = &encoded
 	}
 
+	updatedAt := nextUpdatedAt(cur.UpdatedAt)
 	clearGroup := p.ClearGroup || (p.PolicyGroupID != nil && *p.PolicyGroupID <= 0)
 	if clearGroup {
 		err = affected(tx.Exec(`UPDATE users SET username=coalesce(?,username),enabled=coalesce(?,enabled),
 			traffic_limit=coalesce(?,traffic_limit),reset_day=coalesce(?,reset_day),expire_at=coalesce(?,expire_at),
 			policy_group_id=NULL,personal_access_disabled=coalesce(?,personal_access_disabled),policy_json=coalesce(?,policy_json),remark=coalesce(?,remark),updated_at=? WHERE id=?`,
-			p.Username, p.Enabled, p.TrafficLimit, p.ResetDay, p.ExpireAt, p.PersonalAccessDisabled, policy, p.Remark, nowTime, id))
+			p.Username, p.Enabled, p.TrafficLimit, p.ResetDay, p.ExpireAt, p.PersonalAccessDisabled, policy, p.Remark, updatedAt, id))
 	} else {
 		err = affected(tx.Exec(`UPDATE users SET username=coalesce(?,username),enabled=coalesce(?,enabled),
 			traffic_limit=coalesce(?,traffic_limit),reset_day=coalesce(?,reset_day),expire_at=coalesce(?,expire_at),
 			policy_group_id=coalesce(?,policy_group_id),personal_access_disabled=coalesce(?,personal_access_disabled),policy_json=coalesce(?,policy_json),remark=coalesce(?,remark),updated_at=? WHERE id=?`,
-			p.Username, p.Enabled, p.TrafficLimit, p.ResetDay, p.ExpireAt, p.PolicyGroupID, p.PersonalAccessDisabled, policy, p.Remark, nowTime, id))
+			p.Username, p.Enabled, p.TrafficLimit, p.ResetDay, p.ExpireAt, p.PolicyGroupID, p.PersonalAccessDisabled, policy, p.Remark, updatedAt, id))
 	}
 	if err != nil {
 		return err

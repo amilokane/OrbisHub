@@ -199,7 +199,8 @@ func (s *Server) handleRiderTelegramCommand(settings model.SystemSettings, chatI
 		if err != nil {
 			return "⚠️ 查询账号失败，请联系管理员。", true
 		}
-		nowUnix := time.Now().Unix()
+		now := time.Now()
+		nowUnix := now.Unix()
 		up, down, total, exp := model.UserSubscriptionUserinfo(u, u.Memberships, nowUnix)
 		used := up + down
 		quota := notify.FormatBytes(used)
@@ -212,13 +213,16 @@ func (s *Server) handleRiderTelegramCommand(settings model.SystemSettings, chatI
 		} else {
 			quota += " / 不限"
 		}
-		return fmt.Sprintf(
+		var out strings.Builder
+		fmt.Fprintf(&out,
 			"<b>👤 %s</b>（<code>%s</code>）\n\n流量：<code>%s</code>\n到期：<code>%s</code>",
 			html.EscapeString(u.Username),
 			html.EscapeString(model.UserEffectiveStatus(u, u.Memberships, nowUnix)),
 			quota,
 			formatExpirySummary(exp),
-		), true
+		)
+		s.appendTelegramQuotaBreakdown(&out, u, settings, now, true)
+		return out.String(), true
 	case "/unbind":
 		b, err := s.store.GetRiderBindingByExternalID("telegram", chatID)
 		if err != nil {
@@ -454,7 +458,8 @@ func (s *Server) handleTelegramCommand(ctx context.Context, cmd, arg string, adm
 			return "⚠️ 查询用户失败", false
 		}
 		if cmd == "/user" {
-			nowUnix := time.Now().Unix()
+			now := time.Now()
+			nowUnix := now.Unix()
 			up, down, total, exp := model.UserSubscriptionUserinfo(u, u.Memberships, nowUnix)
 			quota := notify.FormatBytes(up + down)
 			if total > 0 {
@@ -476,11 +481,16 @@ func (s *Server) handleTelegramCommand(ctx context.Context, cmd, arg string, adm
 					extra = "\n用户组：<code>" + strings.Join(names, ", ") + "</code>"
 				}
 			}
-			return fmt.Sprintf(
+			var out strings.Builder
+			fmt.Fprintf(&out,
 				"<b>👤 %s</b>（<code>%s</code>）\n\n流量：<code>%s</code>\n活跃源 IP：<code>%d</code>\n到期：<code>%s</code>%s",
 				html.EscapeString(u.Username), html.EscapeString(model.UserEffectiveStatus(u, u.Memberships, nowUnix)),
 				quota, ips, formatExpirySummary(exp), extra,
-			), true
+			)
+			if len(u.NodeQuotas) > 0 {
+				s.appendTelegramQuotaBreakdown(&out, u, model.SystemSettings{}, now, false)
+			}
+			return out.String(), true
 		}
 		s.gate.Lock()
 		if s.restoreEpoch.Load() != epoch {
@@ -518,5 +528,127 @@ func (s *Server) handleTelegramCommand(ctx context.Context, cmd, arg string, adm
 		return fmt.Sprintf("✅ 备份已完成：<code>%s</code>", html.EscapeString(fmt.Sprint(res["filename"]))), true
 	default:
 		return "未知指令，请发送 <code>/help</code> 查看支持的命令。", false
+	}
+}
+
+func telegramStatusDot(status string, expireAt, nowUnix int64) string {
+	switch status {
+	case model.MembershipStatusExhausted, model.MembershipStatusExpired, model.MembershipStatusDisabled:
+		return "🔴"
+	case model.MembershipStatusSuspended, model.MembershipStatusGrace, model.MembershipStatusPendingPayment:
+		return "🟡"
+	}
+	if expireAt > 0 && expireAt > nowUnix && expireAt-nowUnix <= 7*86400 {
+		return "🟡"
+	}
+	return "🟢"
+}
+
+func formatTelegramSeatLine(name, status string, used, limit int64, unlimited bool, resetDay int, expireAt, nowUnix int64) string {
+	dot := telegramStatusDot(status, expireAt, nowUnix)
+	quota := notify.FormatBytes(used)
+	var stateNote string
+	switch {
+	case status == model.MembershipStatusExhausted:
+		if limit > 0 {
+			quota += " / " + notify.FormatBytes(limit)
+		}
+		stateNote = "已用尽"
+	case status == model.MembershipStatusExpired:
+		if !unlimited && limit > 0 {
+			quota += " / " + notify.FormatBytes(limit)
+		}
+		stateNote = "已到期"
+	case status == model.MembershipStatusDisabled:
+		if !unlimited && limit > 0 {
+			quota += " / " + notify.FormatBytes(limit)
+		}
+		stateNote = "已停用"
+	case status == model.MembershipStatusSuspended:
+		if !unlimited && limit > 0 {
+			quota += " / " + notify.FormatBytes(limit)
+		}
+		stateNote = "已暂停"
+	case !unlimited && limit > 0:
+		quota += " / " + notify.FormatBytes(limit)
+		remain := max(int64(0), limit-used)
+		stateNote = "剩 " + notify.FormatBytes(remain)
+	default:
+		quota += " / 不限"
+	}
+	var notes []string
+	if stateNote != "" {
+		notes = append(notes, stateNote)
+	}
+	if resetDay >= 1 && resetDay <= 31 {
+		notes = append(notes, fmt.Sprintf("%d日重置", resetDay))
+	}
+	if expireAt > 0 {
+		notes = append(notes, time.Unix(expireAt, 0).UTC().Format("01-02")+"到期")
+	}
+	suffix := ""
+	if len(notes) > 0 {
+		suffix = "（" + strings.Join(notes, " · ") + "）"
+	}
+	return fmt.Sprintf("\n• %s %s：<code>%s</code>%s", dot, html.EscapeString(name), quota, suffix)
+}
+
+func (s *Server) appendTelegramQuotaBreakdown(out *strings.Builder, u model.User, settings model.SystemSettings, now time.Time, includeSharedUsage bool) {
+	nowUnix := now.Unix()
+	var enabledQuotas []model.UserNodeQuota
+	for _, q := range u.NodeQuotas {
+		if q.Enabled {
+			enabledQuotas = append(enabledQuotas, q)
+		}
+	}
+	if len(enabledQuotas) > 0 {
+		out.WriteString("\n\n<b>🖥 分机配额</b>")
+		for _, q := range enabledQuotas {
+			name := strings.TrimSpace(q.NodeName)
+			if name == "" {
+				name = fmt.Sprintf("#%d", q.NodeID)
+			}
+			st := model.NodeQuotaEffectiveStatus(u, q, nowUnix)
+			out.WriteString(formatTelegramSeatLine(name, st, q.TrafficUsed, q.TrafficLimit, q.TrafficLimit == 0, model.NodeQuotaEffectiveResetDay(q), q.ExpireAt, nowUnix))
+		}
+	}
+	if !includeSharedUsage {
+		return
+	}
+	var activeMems []model.GroupMembership
+	for _, m := range u.Memberships {
+		if m.Status != model.MembershipStatusLeft {
+			activeMems = append(activeMems, m)
+		}
+	}
+	if len(activeMems) >= 2 || (len(activeMems) > 0 && len(enabledQuotas) > 0) {
+		out.WriteString("\n\n<b>📦 车位配额</b>")
+		for _, m := range activeMems {
+			name := strings.TrimSpace(m.GroupName)
+			if name == "" {
+				name = fmt.Sprintf("#%d", m.GroupID)
+			}
+			unlimited, limit, used, _, _ := m.EffectiveQuota(u)
+			st := model.MembershipEffectiveStatus(u, m, nowUnix)
+			out.WriteString(formatTelegramSeatLine(name, st, used, limit, unlimited, m.ResetDay, m.ExpireAt, nowUnix))
+		}
+	}
+	if len(enabledQuotas) == 0 {
+		usage := s.portalUserNodeUsage(u, settings, now)
+		if len(usage.Items) >= 2 {
+			heading := "本周期主机消耗"
+			if usage.IsPartialWindow && usage.RetentionDays > 0 {
+				heading = fmt.Sprintf("近 %d 天主机消耗", usage.RetentionDays)
+			}
+			out.WriteString("\n\n<b>📊 " + heading + "</b>")
+			limit := min(5, len(usage.Items))
+			for _, item := range usage.Items[:limit] {
+				rate := ""
+				if item.TrafficMultiplier != 1 {
+					rate = fmt.Sprintf(" (%gx)", item.TrafficMultiplier)
+				}
+				fmt.Fprintf(out, "\n• %s%s：<code>%s</code>", html.EscapeString(item.NodeName), rate, notify.FormatBytes(item.TrafficUsed))
+			}
+		}
 	}
 }

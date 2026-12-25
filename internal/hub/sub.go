@@ -330,12 +330,17 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request, token stri
 			if ep.SubscriptionName != "" {
 				item["subscription_name"] = ep.SubscriptionName
 			}
+			if ep.Node.ID != 0 {
+				item["traffic_multiplier"] = normalizeTrafficMultiplier(ep.Node.TrafficMultiplier)
+			}
 			if ep.RelayRequired {
 				item["snippets"] = ep.Snippets()
 			}
 			out = append(out, item)
 		}
 		dailyTraffic := s.userDailyTraffic7d(u.ID, now)
+		portalQuotas := s.portalNodeQuotas(u, nowUnix)
+		portalUsage := s.portalUserNodeUsage(u, settings, now)
 		infoUp, infoDown, infoTotal, infoExpire := model.UserSubscriptionUserinfo(u, u.Memberships, nowUnix)
 		portalMemberships := make([]map[string]any, 0, len(u.Memberships))
 		for _, m := range u.Memberships {
@@ -384,6 +389,8 @@ func (s *Server) subscription(w http.ResponseWriter, r *http.Request, token stri
 			"suspended_until":         u.SuspendedUntil,
 			"personal_access_enabled": u.HasPersonalAccess(),
 			"memberships":             portalMemberships,
+			"node_quotas":             portalQuotas,
+			"node_usage":              portalUsage,
 			"announcement":            settings.PortalAnnouncement,
 			"allow_token_reset":       settings.PortalAllowTokenReset,
 			"tg_bind_enabled":         tgBindEnabled,

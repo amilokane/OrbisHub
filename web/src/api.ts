@@ -1816,6 +1816,7 @@ export interface PublicEndpoint {
   dialer_proxy?: string;
   name: string;
   node_name?: string;
+  traffic_multiplier?: number;
   tags: string[];
   kernel_type?: string;
   protocol: string;
@@ -1828,6 +1829,32 @@ export interface PortalDailyTraffic {
   day: string;
   upload: number;
   download: number;
+}
+export interface PortalNodeQuota {
+  node_name: string;
+  online: boolean;
+  status: PublicSubInfo["status"] | string;
+  traffic_limit: number;
+  traffic_used: number;
+  upload_used: number;
+  download_used: number;
+  traffic_multiplier?: number;
+  reset_day: number;
+  expire_at: number;
+}
+export interface PortalNodeUsageItem {
+  node_name: string;
+  online: boolean;
+  traffic_multiplier?: number;
+  upload_used: number;
+  download_used: number;
+  traffic_used: number;
+}
+export interface PortalNodeUsage {
+  window_start: number;
+  is_partial_window: boolean;
+  retention_days: number;
+  items: PortalNodeUsageItem[];
 }
 export interface PublicSubInfo extends Quota {
   username: string;
@@ -1850,6 +1877,8 @@ export interface PublicSubInfo extends Quota {
     expire_at: number;
     grace_until: number;
   }[];
+  node_quotas?: PortalNodeQuota[];
+  node_usage?: PortalNodeUsage;
   announcement?: string;
   allow_token_reset?: boolean;
   tg_bind_enabled?: boolean;

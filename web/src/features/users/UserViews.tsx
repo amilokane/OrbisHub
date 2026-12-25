@@ -489,11 +489,6 @@ function UserPolicyCell({
         (x) =>
           x.expireAt > 0 && (x.expireAt * 1000 - Date.now()) / 86400000 <= 14,
       );
-    const preview =
-      seats
-        .slice(0, 2)
-        .map((x) => x.label)
-        .join(" · ") + (seats.length > 2 ? ` +${seats.length - 2}` : "");
     return (
       <div className="userSeatPolicy">
         <button
@@ -511,9 +506,6 @@ function UserPolicyCell({
           )}
           <ChevronDown size={13} aria-hidden="true" />
         </button>
-        {!expanded && (
-          <small title={seats.map((x) => x.label).join(" · ")}>{preview}</small>
-        )}
       </div>
     );
   }

@@ -184,6 +184,200 @@
 .portalThinDown {
   background: var(--text-3);
 }
+.portalThinBar.isBad .portalThinUp,
+.portalThinBar.isBad .portalThinDown {
+  background: var(--destructive);
+}
+
+/* Embedded Collapsible Per-Host Quota / Usage Strip */
+.portalHostBreakdown {
+  border-top: 1px solid var(--border);
+}
+.portalHostFoldBar {
+  width: 100%;
+  border: 0;
+  background: color-mix(in srgb, var(--surface-2) 48%, var(--card));
+  padding: 7px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  font-weight: 540;
+  cursor: pointer;
+  text-align: start;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.portalHostFoldBar:hover {
+  background: color-mix(in srgb, var(--surface-2) 84%, var(--card));
+  color: var(--foreground);
+}
+.portalHostFoldLeft {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 7px;
+  min-width: 0;
+}
+.portalHostFoldTitle {
+  white-space: nowrap;
+}
+.portalHostFoldHint {
+  font-size: 11px;
+  font-weight: 420;
+  color: var(--text-3);
+}
+.portalHostFoldAction {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-3);
+  font-weight: 450;
+  white-space: nowrap;
+  flex: none;
+}
+.portalHostFoldAction svg {
+  transition: transform 150ms ease;
+}
+.portalHostFoldAction svg.isOpen {
+  transform: rotate(180deg);
+}
+.portalHostRows {
+  border-top: 1px solid color-mix(in srgb, var(--border) 68%, transparent);
+}
+.portalHostRow {
+  display: grid;
+  grid-template-columns: minmax(185px, 1.2fr) minmax(225px, 1.45fr) minmax(
+      145px,
+      0.95fr
+    );
+  align-items: center;
+  gap: 14px;
+  min-height: 39px;
+  padding: 7px 16px;
+  background: var(--card);
+}
+.portalHostRow + .portalHostRow {
+  border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+}
+.portalHostIdent {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.portalHostDot {
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 50%;
+  background: var(--text-3);
+  flex: none;
+}
+.portalHostDot.isOnline {
+  background: var(--success);
+  box-shadow: 0 0 0 2px color-mix(in oklch, var(--success) 16%, transparent);
+}
+.portalHostDot.isWarn {
+  background: var(--warning);
+}
+.portalHostDot.isBad {
+  background: var(--destructive);
+}
+.portalHostCC {
+  flex: none;
+  width: 26px;
+  height: 18px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+  display: inline-grid;
+  place-items: center;
+}
+.portalHostName {
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.portalHostVendor {
+  color: var(--text-3);
+  font-weight: 420;
+}
+.portalHostRow.isExhausted .portalHostName {
+  color: var(--muted-foreground);
+}
+.portalHostRate {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 560;
+  line-height: 1.4;
+  padding: 0 4.5px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted-foreground);
+}
+.portalHostProgress {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+.portalHostTrack {
+  width: 104px;
+  flex: none;
+  margin-top: 0;
+}
+.portalHostNums {
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.portalHostNums strong {
+  font-weight: 580;
+  color: var(--foreground);
+}
+.portalHostDim {
+  color: var(--text-3);
+}
+.portalHostTail {
+  margin-inline-start: 6px;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+.portalHostTail.isWarn {
+  color: var(--warning);
+  font-weight: 540;
+}
+.portalHostTail.isBad {
+  color: var(--destructive);
+  font-weight: 550;
+}
+.portalHostCycle {
+  text-align: end;
+  font-size: 11.5px;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.portalHostCycle.isWarn {
+  color: var(--warning);
+  font-weight: 540;
+}
+.portalHostCycle.isBad {
+  color: var(--destructive);
+  font-weight: 540;
+}
 .portalSpark {
   display: flex;
   align-items: flex-end;
@@ -512,8 +706,23 @@
   .portalMidGrid.withRail {
     grid-template-columns: minmax(0, 1fr);
   }
+  .portalHostRow {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px 12px;
+  }
+  .portalHostCycle {
+    grid-column: 1 / -1;
+    text-align: start;
+  }
 }
 @media (max-width: 560px) {
+  .portalHostRow {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 5px;
+  }
+  .portalHostTrack {
+    width: 72px;
+  }
   .portalAccountStrip.cols-5,
   .portalAccountStrip.cols-4,
   .portalAccountStrip.cols-3 {

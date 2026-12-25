@@ -171,10 +171,10 @@
   font-weight: 560;
 }
 
-/* Main row policy column: crisp 6px Geist toggle pill + quiet host preview */
+/* Main row policy column: crisp 6px Geist toggle pill */
 .userSeatPolicy {
-  display: grid;
-  gap: 3px;
+  display: flex;
+  align-items: center;
   min-width: 0;
 }
 .userSeatToggle {
@@ -229,14 +229,6 @@
 }
 .seatStatus i[data-state="disabled"] {
   background: var(--text-3);
-}
-.userSeatPolicy small {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-3);
-  font-size: 11px;
-  line-height: 1.25;
 }
 
 /* Sub-row quota column */

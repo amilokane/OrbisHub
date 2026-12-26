@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"slices"
 	"strconv"
@@ -125,64 +126,72 @@ func (s *Server) confirmRuntime(session *peer, snap model.RuntimeAuthSnapshot) e
 	return err
 }
 
-func (s *Server) installKernelAndDeploy(nodeID int64, kernelType string, depID int64) {
+func (s *Server) withInstallPeer(epoch uint64, nodeID int64, session *peer, commit func() error) bool {
+	s.restoreMu.RLock()
+	defer s.restoreMu.RUnlock()
+	if s.restoreEpoch.Load() != epoch || session == nil || session.epoch != epoch {
+		return false
+	}
+	s.WS.mu.Lock()
+	defer s.WS.mu.Unlock()
+	if s.WS.peers[nodeID] != session {
+		return false
+	}
+	if err := commit(); err != nil {
+		log.Printf("kernel installation on node %d: %v", nodeID, err)
+		return false
+	}
+	return true
+}
+
+func (s *Server) installKernelAndDeploy(epoch uint64, session *peer, dep model.InboundDeployment, kernelType string) {
+	nodeID := dep.NodeID
+	unlock := s.syncLocks.lock(nodeID)
+	defer unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	session := s.WS.currentPeer(nodeID)
-	if session == nil {
-		if depID > 0 {
-			_ = s.store.UpdateInboundDeploymentStatus(depID, "waiting_host", "node offline", 0)
-		}
+	if !s.withInstallPeer(epoch, nodeID, session, func() error {
+		return s.store.BeginDeploymentInstall(dep, kernelType)
+	}) {
 		return
+	}
+	runtime := model.NodeKernel{KernelType: kernelType}
+	finish := func(failure string) bool {
+		return s.withInstallPeer(epoch, nodeID, session, func() error { return s.store.FinishDeploymentInstall(dep, runtime, failure) })
 	}
 	adapter, ok := kernel.Default.Get(kernelType)
 	if !ok {
+		finish("unknown kernel type")
 		return
 	}
 	cfg, err := s.store.GetAll()
 	if err != nil {
+		finish(err.Error())
 		return
 	}
-	if depID > 0 {
-		_ = s.store.UpdateInboundDeploymentStatus(depID, "installing_kernel", "", 0)
-	}
-	payload := p.InstallKernelPayload{
-		KernelType:  kernelType,
-		Version:     "latest",
-		ReleaseRepo: adapter.Capabilities().ReleaseRepo,
-		GitHubProxy: cfg.GitHubProxy,
-	}
-	if nodeObj, nerr := s.store.GetNode(nodeID); nerr == nil {
-		s.WS.merge(&nodeObj)
-		s.attachHubCachedKernelAsset(nodeObj, cfg, &payload)
+	payload := p.InstallKernelPayload{KernelType: kernelType, Version: "latest", ReleaseRepo: adapter.Capabilities().ReleaseRepo, GitHubProxy: cfg.GitHubProxy}
+	if node, nerr := s.store.GetNode(nodeID); nerr == nil {
+		s.WS.merge(&node)
+		s.attachHubCachedKernelAsset(ctx, node, cfg, &payload)
 	}
 	env, err := s.WS.sendToPeer(ctx, session, p.InstallKernel, payload)
 	if err != nil {
-		if depID > 0 {
-			_ = s.store.UpdateInboundDeploymentStatus(depID, "failed", "kernel install failed: "+err.Error(), 0)
-		}
+		finish("kernel install failed: " + err.Error())
 		return
 	}
 	var ack p.InstallAckPayload
 	if env.Type != p.CommandAck || json.Unmarshal(env.Payload, &ack) != nil || !ack.OK {
-		errMsg := "kernel install failed"
-		if ack.Error != "" {
-			errMsg = ack.Error
+		if ack.Error == "" {
+			ack.Error = "kernel install failed"
 		}
-		if depID > 0 {
-			_ = s.store.UpdateInboundDeploymentStatus(depID, "failed", errMsg, 0)
-		}
+		finish(ack.Error)
 		return
 	}
-	k := ack.Runtime
-	_ = s.store.UpsertKernel(nodeID, model.NodeKernel{
-		KernelType: kernelType, Installed: k.Installed, Version: k.Version,
-		Running: k.Running, ConfigHash: k.ConfigHash, Status: k.Status, LastError: ack.Error,
-	})
-	if depID > 0 {
-		_ = s.store.UpdateInboundDeploymentStatus(depID, "syncing", "", 0)
+	info := ack.Runtime
+	runtime = model.NodeKernel{KernelType: kernelType, Installed: info.Installed, Version: info.Version, Running: info.Running, ConfigHash: info.ConfigHash, Status: info.Status, LastError: ack.Error}
+	if finish("") {
+		_, _ = s.syncKernelLocked(ctx, nodeID, kernelType, session, false, &nodeRenderInputs{})
 	}
-	_, _ = s.syncPeerKernel(ctx, nodeID, kernelType, session)
 }
 
 func (s *Server) previewSingleInbound(w http.ResponseWriter, r *http.Request) {
@@ -557,7 +566,9 @@ func (s *Server) retryInboundDeployment(w http.ResponseWriter, r *http.Request) 
 		}
 		kinds[inb.KernelType] = true
 	}
-	online := s.WS.online(nodeID)
+	epoch := s.restoreEpoch.Load()
+	session := s.WS.currentPeer(nodeID)
+	online := session != nil
 	for kType := range kinds {
 		if !online {
 			_ = s.store.UpdateInboundDeploymentStatus(depID, "waiting_host", "waiting for host to come online", 0)
@@ -565,7 +576,7 @@ func (s *Server) retryInboundDeployment(w http.ResponseWriter, r *http.Request) 
 		}
 		if !isKernelInstalled(node, kType) {
 			kt := kType
-			s.goBackground(func() { s.installKernelAndDeploy(nodeID, kt, depID) })
+			s.goBackground(func() { s.installKernelAndDeploy(epoch, session, dep, kt) })
 		} else {
 			kt := kType
 			s.goBackground(func() { s.backgroundSync(nodeID, kt) })

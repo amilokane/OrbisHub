@@ -13,6 +13,7 @@ export type TemplateDraft = {
   format: SubTemplate["format"];
   content: string;
   is_default?: boolean;
+  rules_json?: string;
 };
 
 interface VisualGroupRule {
@@ -160,10 +161,10 @@ export default function TemplateForm({
   const [content, setContent] = useState(seed?.content ?? "");
   const [invalid, setInvalid] = useState<"invalidJsonObject" | "invalidYaml">();
   const [previewUserId, setPreviewUserId] = useState("0");
-  const [visualRules, setVisualRules] = useState<SubVisualRules>(() => {
-    if (item?.rules_json) {
+  const [initialRules] = useState<SubVisualRules>(() => {
+    if (seed?.rules_json) {
       try {
-        const parsed = JSON.parse(item.rules_json) as SubVisualRules;
+        const parsed = JSON.parse(seed.rules_json) as SubVisualRules;
         return {
           order_mode: parsed.order_mode || "default",
           manual_order: Array.isArray(parsed.manual_order)
@@ -177,6 +178,7 @@ export default function TemplateForm({
     }
     return { order_mode: "default", groups: [] };
   });
+  const [visualRules, setVisualRules] = useState(initialRules);
 
   const users = useResource<User[]>("users", { staleTime: 30_000 });
   const previewSeqRef = useRef(0);
@@ -338,11 +340,13 @@ export default function TemplateForm({
                 is_default: isDefault,
                 expected_revision: item?.revision,
                 rules_json:
-                  visualRules.order_mode !== "default" ||
-                  (visualRules.manual_order?.length ?? 0) > 0 ||
-                  visualRules.groups.length > 0
-                    ? JSON.stringify(visualRules)
-                    : "",
+                  draft?.rules_json && visualRules === initialRules
+                    ? draft.rules_json
+                    : visualRules.order_mode !== "default" ||
+                        (visualRules.manual_order?.length ?? 0) > 0 ||
+                        visualRules.groups.length > 0
+                      ? JSON.stringify(visualRules)
+                      : "",
               },
             });
           }}

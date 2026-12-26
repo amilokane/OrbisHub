@@ -241,14 +241,16 @@ func (s *Server) runScheduledUnlockProbes(ctx context.Context, now time.Time) er
 					degraded = append(degraded, fmt.Sprintf("%s (%s)", label, svc.Status))
 				}
 			}
-			if len(degraded) > 0 {
-				nodeCopy := n
-				degCopy := degraded
+			if len(degraded) == 0 {
+				return nil
+			}
+			current, err := s.store.GetNodeConfig(n.ID)
+			if err == nil && !s.nodeAlertSuppressed(current, "unlock_alert", time.Now().Unix()) {
 				s.notifyRendered(
 					"unlock_alert",
-					fmt.Sprintf("unlock:%d", nodeCopy.ID),
+					fmt.Sprintf("unlock:%d", current.ID),
 					func(st model.SystemSettings, ts time.Time) notify.Message {
-						return notify.BuildUnlockDegraded(nodeCopy.ID, nodeCopy.Name, degCopy, st.HubPublicURL, ts)
+						return notify.BuildUnlockDegraded(current.ID, current.Name, degraded, st.HubPublicURL, ts)
 					},
 					6*time.Hour,
 				)

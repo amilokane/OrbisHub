@@ -807,6 +807,11 @@ func (b *Backup) validateTables(strict bool) error {
 				(tbl == "relays" && col == "extra_json")
 		}
 		for _, row := range *table.rows {
+			if b.SchemaVersion <= 25 && table.name == "entitlement_intervals" {
+				if quotaID, ok := backupInteger(row["node_quota_id"]); ok && quotaID == 0 {
+					row["node_quota_id"] = nil
+				}
+			}
 			id, _ := backupInteger(row[cols[0]])
 			for key := range row {
 				if !colSet[key] {
@@ -902,8 +907,13 @@ UPDATE external_nodes SET scope='paused',owner_id=0 WHERE owner_id>0 AND owner_i
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE nodes SET active_enrollment_id=0;
 		UPDATE inbound_publish_states
-		SET publish_status='unverified', deployment_id=0, expected_hash='', confirmed_hash='', last_error='runtime confirmation required after restore'
+		SET deployment_id=0, expected_hash='', confirmed_hash='';
+		UPDATE inbound_publish_states
+		SET publish_status='unverified', last_error='runtime confirmation required after restore'
 		WHERE isolated=0;
+		UPDATE certificates
+		SET sync_status='unknown', last_sync_at=0, sync_error=''
+		WHERE sync_status IN ('applied','partial');
 		INSERT OR IGNORE INTO inbound_publish_states
 			(inbound_id,node_id,kernel_type,publish_status,isolated,deployment_id,desired_revision,expected_hash,confirmed_hash,cert_fingerprint,last_error,updated_at)
 			SELECT id,node_id,kernel_type,'unverified',0,0,1,'','','','runtime confirmation required after restore',unixepoch()
@@ -932,9 +942,6 @@ UPDATE external_nodes SET scope='paused',owner_id=0 WHERE owner_id>0 AND owner_i
 		return err
 	}
 	if err := pruneUserPolicies(ctx, tx); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE entitlement_intervals SET node_quota_id=NULL WHERE node_quota_id=0`); err != nil {
 		return err
 	}
 	if err := rebuildEntitlements(ctx, tx); err != nil {

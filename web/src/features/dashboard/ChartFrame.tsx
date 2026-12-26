@@ -1,6 +1,7 @@
 import type { LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import "./charts.css";
 
 export type Metric = "total" | "download" | "upload";
 export type Traffic = { upload: number; download: number };

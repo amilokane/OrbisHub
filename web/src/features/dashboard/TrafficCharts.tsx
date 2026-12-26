@@ -33,7 +33,7 @@ type Range = TrafficSummary["range"];
 const hour = 3600;
 const day = 24 * hour;
 
-function trendBuckets(
+export function bucketTrafficSeries(
   series: TrafficPoint[],
   step: number,
   start?: number,
@@ -165,7 +165,7 @@ export function ObservatoryCard({
         3 * day);
   const bucketed = useMemo(
     () =>
-      trendBuckets(
+      bucketTrafficSeries(
         summary?.series ?? [],
         hourly ? hour : day,
         summary?.window_start,
@@ -521,7 +521,13 @@ export function TrafficTrend({
       series.length > 0 &&
       series[series.length - 1].hour - series[0].hour <= 3 * day);
   const data = useMemo(
-    () => trendBuckets(series, hourly ? hour : day, window_start, window_end),
+    () =>
+      bucketTrafficSeries(
+        series,
+        hourly ? hour : day,
+        window_start,
+        window_end,
+      ),
     [series, hourly, window_start, window_end],
   );
   const multipleYears =

@@ -42,6 +42,7 @@ type nodePatch struct {
 	Multiplier     *float64                      `json:"traffic_multiplier"`
 	Reset          *int                          `json:"reset_day"`
 	Expire         json.RawMessage               `json:"expire_at"`
+	AlertMute      json.RawMessage               `json:"alert_mute"`
 	Remark         *string                       `json:"remark"`
 	Initialization *model.NodeInitializationSpec `json:"initialization"`
 }
@@ -152,6 +153,19 @@ func (in nodePatch) applyWithContext(w http.ResponseWriter, n *model.Node, origi
 			return false, false
 		}
 	}
+	if in.AlertMute != nil {
+		var mute *model.NodeAlertMute
+		if err := json.Unmarshal(in.AlertMute, &mute); err != nil {
+			fail(w, 400, "invalid alert_mute")
+			return false, false
+		}
+		normalized, err := model.NormalizeNodeAlertMute(mute)
+		if err != nil {
+			fail(w, 400, err.Error())
+			return false, false
+		}
+		n.AlertMute = normalized
+	}
 	if in.Remark != nil {
 		n.Remark = *in.Remark
 	}
@@ -243,6 +257,9 @@ func (s *Server) nodes(w http.ResponseWriter, r *http.Request) {
 	if !deduped {
 		s.syncEntries(filtered)
 	}
+	if !created.AlertMute.Active(time.Now().Unix()) {
+		created.AlertMute = nil
+	}
 	reply(w, 201, created)
 }
 
@@ -292,9 +309,19 @@ func (s *Server) node(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPut && !body(w, r, &patch) {
 		return
 	}
+	if r.Method == http.MethodGet {
+		s.restoreMu.RLock()
+		node, err := s.store.GetNode(id)
+		if err == nil {
+			s.enrichNode(&node)
+		}
+		s.restoreMu.RUnlock()
+		result(w, node, err)
+		return
+	}
 	s.gate.Lock()
 	defer s.gate.Unlock()
-	if r.Method != http.MethodGet && !s.requestEpochCurrent(w, r) {
+	if !s.requestEpochCurrent(w, r) {
 		return
 	}
 	var entries []model.Inbound
@@ -423,6 +450,9 @@ func (s *Server) node(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if e == nil {
+		if r.Method == http.MethodPut && n.IsAlertMuted("host_offline", time.Now().Unix()) {
+			s.clearOfflineAlert(id)
+		}
 		s.enrichNode(&n)
 	}
 	if e == nil && r.Method == "DELETE" && n.PendingAction != "" {
@@ -876,8 +906,7 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 	result(w, m, e)
 	for _, id := range toProbe {
 		nodeID := id
-		s.goBackground(func() { s.probeInBackground(nodeID) })
-		s.goBackground(func() { s.routeInBackground(nodeID) })
+		s.scheduleAutomaticProbes(nodeID)
 	}
 }
 func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {

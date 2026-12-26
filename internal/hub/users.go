@@ -346,12 +346,20 @@ func ambiguousAccountTarget(u model.User) bool {
 	return len(u.NodeQuotas) > 0 || len(u.Memberships) > 1 || len(u.Memberships) == 1 && !u.PersonalAccessDisabled && u.Memberships[0].QuotaSource == model.QuotaSourceMembership
 }
 func resetAccountTraffic(store *db.Store, u model.User) (model.User, error) {
+	return resetAccountQuota(store, u, false)
+}
+
+func resetAccountQuota(store *db.Store, u model.User, clearSuspension bool) (model.User, error) {
 	if ambiguousAccountTarget(u) {
 		return u, db.ErrMultiGroupAmbiguous
 	}
 	if u.PersonalAccessDisabled && len(u.Memberships) == 1 {
 		m := u.Memberships[0]
-		if _, err := store.UpdateGroupMembership(m.ID, db.MembershipPatch{ResetTraffic: true, ExpectedRevision: &m.Revision}, model.UserActivityLog{}); err != nil {
+		if _, err := store.UpdateGroupMembership(m.ID, db.MembershipPatch{ResetTraffic: true, ClearSuspension: clearSuspension, ExpectedRevision: &m.Revision}, model.UserActivityLog{}); err != nil {
+			return u, err
+		}
+	} else if clearSuspension {
+		if err := store.ResetAndUnsuspendUser(u.ID, u.Username); err != nil {
 			return u, err
 		}
 	} else if err := store.ResetUserTraffic(u.ID); err != nil {
@@ -502,6 +510,19 @@ func (s *Server) syncUser(old, next model.User, kick bool, epoch uint64) {
 }
 
 func (c userSyncChange) collectTargets(n model.Node, inbounds []model.Inbound, now int64, targets map[db.NodeKernelRef]p.KickUserPayload) {
+	c.withSources(now).collect(n, inbounds, targets)
+}
+
+type preparedUserChange struct {
+	userSyncChange
+	before, after []model.EntitlementSource
+}
+
+func (change userSyncChange) withSources(now int64) preparedUserChange {
+	return preparedUserChange{change, model.UserEntitlementSources(change.old, change.old.Memberships, now), model.UserEntitlementSources(change.next, change.next.Memberships, now)}
+}
+
+func (c preparedUserChange) collect(n model.Node, inbounds []model.Inbound, targets map[db.NodeKernelRef]p.KickUserPayload) {
 	identityChanged := c.old.ID != 0 && c.next.ID != 0 &&
 		(c.old.Username != c.next.Username || c.old.UUID != c.next.UUID || c.old.Password != c.next.Password)
 	needsSync := map[string]bool{}
@@ -511,8 +532,8 @@ func (c userSyncChange) collectTargets(n model.Node, inbounds []model.Inbound, n
 		if !in.Enabled {
 			continue
 		}
-		before := c.old.ID != 0 && model.UserAllowsInbound(c.old, c.old.Memberships, n, in, now)
-		after := c.next.ID != 0 && model.UserAllowsInbound(c.next, c.next.Memberships, n, in, now)
+		before := c.old.ID != 0 && model.SourcesAllowInbound(c.old, c.before, n, in)
+		after := c.next.ID != 0 && model.SourcesAllowInbound(c.next, c.after, n, in)
 		if after {
 			retained[in.KernelType] = true
 		}
@@ -566,10 +587,12 @@ func (s *Server) syncUsersBatch(changes []userSyncChange, epoch uint64) {
 			break
 		}
 	}
-	for _, n := range ns {
-		ins := inboundsByNode[n.ID]
-		for _, change := range changes {
-			change.collectTargets(n, ins, now, targets)
+	for _, change := range changes {
+		prepared := change.withSources(now)
+		for _, node := range ns {
+			if ins := inboundsByNode[node.ID]; len(ins) > 0 {
+				prepared.collect(node, ins, targets)
+			}
 		}
 	}
 	s.syncTargets(targets, epoch)

@@ -107,7 +107,41 @@ func alpnList(s string) []string {
 	return strings.FieldsFunc(s, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
 }
 
+func hysteriaAuthority(line string) (string, string, error) {
+	prefix, rest, found := strings.Cut(line, "://")
+	if !found {
+		return line, "", errors.New("missing hysteria2 authority")
+	}
+	end := strings.IndexAny(rest, "/?#")
+	if end < 0 {
+		end = len(rest)
+	}
+	authority := rest[:end]
+	hostStart := strings.LastIndexByte(authority, '@') + 1
+	address := authority[hostStart:]
+	colon := strings.LastIndexByte(address, ':')
+	if colon < 0 || colon < strings.LastIndexByte(address, ']') {
+		return prefix + "://" + authority + ":443" + rest[end:], "", nil
+	}
+	ports := address[colon+1:]
+	if !strings.ContainsAny(ports, ",-") {
+		return line, "", nil
+	}
+	ranges, normalized, err := spec.ParsePortHopRanges(ports)
+	if err != nil || len(ranges) == 0 {
+		return line, "", errors.New("invalid hysteria2 port list")
+	}
+	return prefix + "://" + authority[:hostStart+colon+1] + strconv.Itoa(ranges[0].Start) + rest[end:], normalized, nil
+}
+
 func parseShareURL(line string, n *model.ExternalNode, c *model.ExternalNodeConfig) error {
+	if n.Protocol == "hysteria2" {
+		var err error
+		line, c.Hy2HopPorts, err = hysteriaAuthority(line)
+		if err != nil {
+			return err
+		}
+	}
 	u, err := url.Parse(line)
 	if err != nil {
 		return errors.New("invalid share URI address or escaping")
@@ -146,9 +180,10 @@ func parseShareURL(line string, n *model.ExternalNode, c *model.ExternalNodeConf
 	}
 	if n.Protocol == "hysteria2" {
 		c.Hy2ObfsPass = q.Get("obfs-password")
-		if mp := strings.TrimSpace(q.Get("mport")); mp != "" {
+		c.Hy2ObfsType = strings.ToLower(strings.TrimSpace(q.Get("obfs")))
+		if mp := strings.TrimSpace(q.Get("mport")); mp != "" && c.Hy2HopPorts == "" {
 			c.Hy2HopPorts = mp
-		} else if mp := strings.TrimSpace(q.Get("ports")); mp != "" {
+		} else if mp := strings.TrimSpace(q.Get("ports")); mp != "" && c.Hy2HopPorts == "" {
 			c.Hy2HopPorts = mp
 		}
 		for key, target := range map[string]*int{"upmbps": &c.Hy2UpMbps, "downmbps": &c.Hy2DownMbps} {
@@ -256,6 +291,14 @@ func normalizeExternalConfig(n model.ExternalNode, c model.ExternalNodeConfig) (
 			return c, errors.New("invalid IPv6 host")
 		}
 	}
+	if c.Hy2ObfsType != "" {
+		if n.Protocol != "hysteria2" || (c.Hy2ObfsType != "salamander" && c.Hy2ObfsType != "gecko") || c.Hy2ObfsPass == "" {
+			return c, errors.New("invalid hysteria2 obfs type or missing password")
+		}
+		if c.Hy2ObfsType == "salamander" {
+			c.Hy2ObfsType = ""
+		}
+	}
 	if c.Hy2DownMbps < 0 || c.Hy2UpMbps < 0 {
 		return c, errors.New("negative hysteria2 bandwidth")
 	}
@@ -332,5 +375,5 @@ func ExternalNodeToEndpoint(n model.ExternalNode) (Endpoint, error) {
 		cfg.RealityShortIDs = []string{c.RealityShortID}
 	}
 	ep := kernel.ProxyEndpoint{Name: n.Name, Protocol: n.Protocol, Host: n.Host, Port: n.Port, UUID: c.UUID, Password: c.Password, Config: cfg}
-	return Endpoint{ProxyEndpoint: ep, Source: "external", SubscriptionName: n.SubscriptionName, Insecure: c.Insecure, CertFingerprint: c.CertFingerprint, ClashExtra: c.ClashExtra, Node: model.Node{Name: n.Name, Tags: n.Tags}}, nil
+	return Endpoint{ProxyEndpoint: ep, Hy2ObfsType: c.Hy2ObfsType, Source: "external", SubscriptionName: n.SubscriptionName, Insecure: c.Insecure, CertFingerprint: c.CertFingerprint, ClashExtra: c.ClashExtra, Node: model.Node{Name: n.Name, Tags: n.Tags}}, nil
 }

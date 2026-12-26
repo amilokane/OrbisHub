@@ -21,7 +21,11 @@ import { relativeTime } from "../../relativeTime";
 import { MULTI_IP_ALERT_THRESHOLD, detectClientLabel } from "../clientDetect";
 import { status } from "../subscription";
 import { UserActions, type UserActionsProps } from "./UserActions";
-import { hasExternalAccess } from "./userOperations";
+import {
+  effectiveExpiry,
+  hasExternalAccess,
+  userQuotaSummary,
+} from "./userOperations";
 import "./user-seat-v3.css";
 
 type PolicyNames = {
@@ -324,7 +328,13 @@ function ExternalPrivilegeBadge({
 
 function hasVisualSeats(user: User, seats: SeatVisualItem[]) {
   return (
-    seats.length > 0 && (user.personal_access_disabled || seats.length > 1)
+    seats.length > 0 &&
+    (user.personal_access_disabled ||
+      seats.length > 1 ||
+      !user.memberships?.some(
+        (member) =>
+          member.status !== "left" && member.quota_source === "legacy_user",
+      ))
   );
 }
 
@@ -346,11 +356,23 @@ function UserTraffic({
   const { t, i18n } = useTranslation();
   const seats = collectVisualSeats(user);
   if (hasVisualSeats(user, seats)) {
-    const used = seats.reduce((n, x) => n + x.used, 0);
-    const finite = seats.filter((x) => x.limit > 0);
-    const limit = finite.reduce((n, x) => n + x.limit, 0);
-    const finiteUsed = finite.reduce((n, x) => n + x.used, 0);
-    const partial = finite.length < seats.length;
+    const {
+      traffic_used: used,
+      finiteLimit: limit,
+      finiteUsed,
+      traffic_limit,
+      hasPersonal,
+    } = userQuotaSummary(user);
+    const partial = !traffic_limit && limit > 0;
+    const breakdown = seats.map(
+      (seat) =>
+        `${seat.label}: ${bytes(seat.used)} / ${seat.limit ? bytes(seat.limit) : t("unlimited")}`,
+    );
+    if (hasPersonal) {
+      breakdown.unshift(
+        `${t("policyGroups.personalSource")}: ${bytes(user.traffic_used)} / ${user.traffic_limit ? bytes(user.traffic_limit) : t("unlimited")}`,
+      );
+    }
     const percent = limit
       ? (finiteUsed / limit).toLocaleString(i18n.language, {
           style: "percent",
@@ -363,18 +385,13 @@ function UserTraffic({
         className="userSeatSummary"
         onClick={onToggle}
         aria-expanded={expanded}
-        title={seats
-          .map(
-            (x) =>
-              `${x.label}: ${bytes(x.used)} / ${x.limit ? bytes(x.limit) : t("unlimited")}`,
-          )
-          .join("\n")}
+        title={breakdown.join("\n")}
       >
         <span className="userSeatSummaryTop">
           <strong>{bytes(used)}</strong>
           <span>
             {limit
-              ? ` / ${bytes(limit)}${finite.length < seats.length ? " + ∞" : ""}`
+              ? ` / ${bytes(limit)}${partial ? " + ∞" : ""}`
               : ` · ${t("unlimited")}`}
           </span>
           <small title={partial ? t("nodeQuotas.finiteUsage") : undefined}>
@@ -430,12 +447,8 @@ function UserExpiryCell({
   const { t } = useTranslation();
   const seats = collectVisualSeats(user);
   if (hasVisualSeats(user, seats)) {
-    const finite = seats
-      .map((x) => x.expireAt)
-      .filter((x) => x > 0)
-      .sort((x, y) => x - y);
-    if (!finite.length) return <span>{t("never")}</span>;
-    const earliest = finite[0];
+    const earliest = effectiveExpiry(user);
+    if (!earliest) return <span>{t("never")}</span>;
     const days = Math.ceil((earliest * 1000 - Date.now()) / 86400000);
     const date = formatIsoDate(new Date(earliest * 1000));
     return (
@@ -462,9 +475,7 @@ function UserExpiryCell({
       </div>
     );
   }
-  return (
-    <Expiry seconds={user.next_expire_at || user.expire_at} stacked={stacked} />
-  );
+  return <Expiry seconds={effectiveExpiry(user)} stacked={stacked} />;
 }
 function UserPolicyCell({
   user,
@@ -950,7 +961,9 @@ function SeatRows(props: RowProps) {
                 <button
                   type="button"
                   title={t("reset-traffic")}
-                  disabled={q.traffic_used <= 0 || !props.onResetNodeQuota}
+                  disabled={
+                    props.busy || q.traffic_used <= 0 || !props.onResetNodeQuota
+                  }
                   onClick={() => props.onResetNodeQuota?.(user, q)}
                 >
                   {t("nodeQuotas.clearSeatTraffic")}

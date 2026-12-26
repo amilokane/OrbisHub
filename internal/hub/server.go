@@ -48,7 +48,9 @@ type Server struct {
 	settingsMu            sync.Mutex
 	inboundMu             sync.Mutex
 	backupMu              sync.Mutex
-	syncLocks             [32]sync.Mutex
+	syncLocks             nodeSyncLocks
+	initCancels           map[int64]context.CancelFunc
+	pendingUpgrades       pendingUpgradeIndex
 	latencyProbes         nodeProbeLock
 	routeProbes           nodeProbeLock
 	unlockProbes          nodeProbeLock

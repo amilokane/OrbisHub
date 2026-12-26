@@ -26,6 +26,9 @@ import (
 type trafficOutbox struct {
 	db        *sql.DB
 	stream    string
+	persistMu sync.Mutex
+	flush     chan struct{}
+	wake      chan struct{}
 	mu        sync.Mutex
 	report    p.TrafficOutboxStats
 	lastLogAt time.Time
@@ -55,9 +58,12 @@ func openOutbox(dir string) (*trafficOutbox, error) {
 	db.SetMaxOpenConns(1)
 	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS batches(sequence INTEGER PRIMARY KEY AUTOINCREMENT,entries BLOB NOT NULL);
  CREATE TABLE IF NOT EXISTS stream(id INTEGER PRIMARY KEY CHECK(id=1),uuid TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS stream_owner(uuid TEXT PRIMARY KEY,hub_url TEXT NOT NULL,node_id INTEGER NOT NULL,token_hash TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS quarantined_batches(stream TEXT NOT NULL,sequence INTEGER NOT NULL,entries BLOB NOT NULL,
+ quarantined_at INTEGER NOT NULL,PRIMARY KEY(stream,sequence));
  CREATE TABLE IF NOT EXISTS overflow(id INTEGER PRIMARY KEY CHECK(id=1),batches INTEGER NOT NULL,
  upload INTEGER NOT NULL,download INTEGER NOT NULL,updated_at INTEGER NOT NULL);`)
-	box := &trafficOutbox{db: db}
+	box := &trafficOutbox{db: db, flush: make(chan struct{}, 1), wake: make(chan struct{}, 1)}
 	if err == nil {
 		_, err = db.Exec("INSERT OR IGNORE INTO stream VALUES(1,?)", uuid.NewString())
 	}
@@ -76,15 +82,76 @@ func openOutbox(dir string) (*trafficOutbox, error) {
 	return box, nil
 }
 
-func (box *trafficOutbox) collect(s *MultiKernelSupervisor) error {
-	var err error
-	for _, k := range s.kernels {
-		err = errors.Join(err, box.store(&k.collector))
+func (box *trafficOutbox) bind(hub, token string, nodeID int64) error {
+	box.persistMu.Lock()
+	defer box.persistMu.Unlock()
+	hub = normalizeHubURL(hub)
+	if hub == "" || token == "" {
+		return errors.New("missing traffic stream identity")
 	}
-	box.mu.Lock()
-	box.report.LastPersistError = persistenceErrorCode(err)
-	box.mu.Unlock()
-	return err
+	fingerprint := hashCode(token)
+	tx, err := box.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stream := box.stream
+	var oldHub, oldToken string
+	var oldNode int64
+	err = tx.QueryRow(`SELECT hub_url,node_id,token_hash FROM stream_owner WHERE uuid=?`, stream).Scan(&oldHub, &oldNode, &oldToken)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if oldHub == hub && oldToken == fingerprint && (nodeID == 0 || oldNode == nodeID) {
+		return nil
+	}
+	match := oldToken == fingerprint
+	if oldNode > 0 && nodeID > 0 {
+		match = oldNode == nodeID
+	}
+	var archived int64
+	if oldHub != hub || !match {
+		result, err := tx.Exec(`INSERT INTO quarantined_batches SELECT ?,sequence,entries,? FROM batches`, stream, time.Now().Unix())
+		if err != nil {
+			return err
+		}
+		if archived, err = result.RowsAffected(); err != nil {
+			return err
+		}
+		if _, err = tx.Exec(`DELETE FROM batches; DELETE FROM overflow; DELETE FROM sqlite_sequence WHERE name='batches'`); err != nil {
+			return err
+		}
+		stream = uuid.NewString()
+		if _, err = tx.Exec(`UPDATE stream SET uuid=? WHERE id=1`, stream); err != nil {
+			return err
+		}
+	} else if nodeID == 0 {
+		nodeID = oldNode
+	}
+	if _, err = tx.Exec(`INSERT OR REPLACE INTO stream_owner(uuid,hub_url,node_id,token_hash) VALUES(?,?,?,?)`, stream, hub, nodeID, fingerprint); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	if stream != box.stream {
+		box.stream = stream
+		box.mu.Lock()
+		box.report = p.TrafficOutboxStats{}
+		box.mu.Unlock()
+	}
+	if archived > 0 {
+		log.Printf("traffic stream identity changed or unknown: quarantined %d batches in traffic.db", archived)
+	}
+	return nil
+}
+
+func (box *trafficOutbox) collect(s *MultiKernelSupervisor) error {
+	collectors := make([]*TrafficCollector, 0, len(s.kernels))
+	for _, k := range s.kernels {
+		collectors = append(collectors, &k.collector)
+	}
+	return box.store(collectors...)
 }
 
 func persistenceErrorCode(err error) string {
@@ -107,27 +174,51 @@ func persistenceErrorCode(err error) string {
 	return "write"
 }
 
-func (box *trafficOutbox) store(c *TrafficCollector) error {
-	c.mu.Lock()
-	pending := c.pending
-	if len(pending) > 0 {
-		c.pending = nil
-		c.pendingHours = nil
+func (box *trafficOutbox) store(collectors ...*TrafficCollector) error {
+	box.persistMu.Lock()
+	defer box.persistMu.Unlock()
+	groups := make([]map[sampleKey]count, len(collectors))
+	hasSamples := false
+	for index, collector := range collectors {
+		collector.mu.Lock()
+		if len(collector.pending) > 0 {
+			groups[index] = collector.pending
+			collector.pending, collector.buckets, collector.bucketWidth = nil, nil, 0
+			if collector.flushTaken != nil {
+				close(collector.flushTaken)
+				collector.flushTaken = nil
+			}
+			hasSamples = true
+		}
+		collector.mu.Unlock()
 	}
-	c.mu.Unlock()
-	if len(pending) == 0 {
+	if !hasSamples {
 		return nil
 	}
-	if err := box.storePending(pending); err != nil {
-		box.mu.Lock()
+	err := box.storePending(groups...)
+	box.mu.Lock()
+	box.report.LastPersistError = persistenceErrorCode(err)
+	if err != nil {
 		box.report.PersistFailures++
-		box.mu.Unlock()
-		c.mu.Lock()
-		for k, v := range pending {
-			c.addAt(k.collectedAt, k.key, v.Upload, v.Download)
+	}
+	box.mu.Unlock()
+	if err != nil {
+		for index, pending := range groups {
+			collector := collectors[index]
+			collector.mu.Lock()
+			flush, taken := collector.flush, collector.flushTaken
+			collector.flush, collector.flushTaken = nil, nil
+			for sample, value := range pending {
+				collector.addAt(sample.collectedAt, sample.key, value.Upload, value.Download)
+			}
+			collector.flush, collector.flushTaken = flush, taken
+			collector.mu.Unlock()
 		}
-		c.mu.Unlock()
 		return err
+	}
+	select {
+	case box.wake <- struct{}{}:
+	default:
 	}
 	return nil
 }
@@ -146,7 +237,7 @@ func (box *trafficOutbox) stats(s *MultiKernelSupervisor) *p.TrafficOutboxStats 
 	}
 	return &st
 }
-func (box *trafficOutbox) storePending(pending map[sampleKey]count) error {
+func (box *trafficOutbox) storePending(groups ...map[sampleKey]count) error {
 	tx, err := box.db.Begin()
 	if err != nil {
 		return err
@@ -196,38 +287,40 @@ func (box *trafficOutbox) storePending(pending map[sampleKey]count) error {
 		queued++
 		return err
 	}
-	// Preserve collection order across batch boundaries when a quota runs out.
-	keys := slices.SortedFunc(maps.Keys(pending), func(a, b sampleKey) int {
-		return cmp.Compare(a.collectedAt, b.collectedAt)
-	})
-	for _, k := range keys {
-		v := pending[k]
-		entry := p.TrafficReportPayload{
-			InboundTag: k.tag, UserID: k.userID, UserIdentifier: k.user,
-			CollectedAt: k.collectedAt, Upload: v.Upload, Download: v.Download,
-		}
-		encoded, err := json.Marshal(entry)
-		if err != nil {
-			return err
-		}
-		extra := len(encoded) + 2 // ',' or '[' plus closing ']'
-		if batchCount > 0 && buf.Len()+extra > maxTrafficBatchBytes {
-			if err = flush(); err != nil {
+	for _, pending := range groups {
+		// Preserve collection order across batch boundaries when a quota runs out.
+		keys := slices.SortedFunc(maps.Keys(pending), func(a, b sampleKey) int {
+			return cmp.Compare(a.collectedAt, b.collectedAt)
+		})
+		for _, k := range keys {
+			v := pending[k]
+			entry := p.TrafficReportPayload{
+				InboundTag: k.tag, UserID: k.userID, UserIdentifier: k.user,
+				CollectedAt: k.collectedAt, Upload: v.Upload, Download: v.Download,
+			}
+			encoded, err := json.Marshal(entry)
+			if err != nil {
 				return err
 			}
+			extra := len(encoded) + 2 // ',' or '[' plus closing ']'
+			if batchCount > 0 && buf.Len()+extra > maxTrafficBatchBytes {
+				if err = flush(); err != nil {
+					return err
+				}
+			}
+			if batchCount == 0 {
+				buf.WriteByte('[')
+			} else {
+				buf.WriteByte(',')
+			}
+			buf.Write(encoded)
+			batchCount++
+			batchUpload += v.Upload
+			batchDownload += v.Download
 		}
-		if batchCount == 0 {
-			buf.WriteByte('[')
-		} else {
-			buf.WriteByte(',')
+		if err = flush(); err != nil {
+			return err
 		}
-		buf.Write(encoded)
-		batchCount++
-		batchUpload += v.Upload
-		batchDownload += v.Download
-	}
-	if err = flush(); err != nil {
-		return err
 	}
 	var overflowAt int64
 	if lostBatches > 0 {
@@ -258,6 +351,8 @@ func (box *trafficOutbox) storePending(pending map[sampleKey]count) error {
 	return nil
 }
 func (box *trafficOutbox) next() (*p.Envelope, error) {
+	box.persistMu.Lock()
+	defer box.persistMu.Unlock()
 	var seq int64
 	var raw json.RawMessage
 	err := box.db.QueryRow("SELECT sequence,entries FROM batches ORDER BY sequence LIMIT 1").Scan(&seq, &raw)
@@ -276,6 +371,8 @@ func (box *trafficOutbox) next() (*p.Envelope, error) {
 	return &env, err
 }
 func (box *trafficOutbox) acknowledge(id string) error {
+	box.persistMu.Lock()
+	defer box.persistMu.Unlock()
 	var seq int64
 	if _, err := fmt.Sscanf(id, box.stream+"/%d", &seq); err != nil || id != fmt.Sprintf("%s/%d", box.stream, seq) {
 		return nil
@@ -293,11 +390,34 @@ func (box *trafficOutbox) acknowledge(id string) error {
 	return err
 }
 func (box *trafficOutbox) run(ctx context.Context, s *MultiKernelSupervisor, interval time.Duration) {
+	for _, kernel := range s.kernels {
+		collector := &kernel.collector
+		collector.mu.Lock()
+		collector.flush = box.flush
+		if len(collector.pending) >= max(1, collector.pendingLimit()/2) {
+			collector.flushTaken = make(chan struct{})
+			select {
+			case box.flush <- struct{}{}:
+			default:
+			}
+		}
+		collector.mu.Unlock()
+		defer func() {
+			collector.mu.Lock()
+			collector.flush = nil
+			if collector.flushTaken != nil {
+				close(collector.flushTaken)
+				collector.flushTaken = nil
+			}
+			collector.mu.Unlock()
+		}()
+	}
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
 	for {
 		select {
 		case <-tick.C:
+		case <-box.flush:
 		case <-ctx.Done():
 			return
 		}

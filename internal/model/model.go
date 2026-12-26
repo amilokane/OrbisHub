@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -226,6 +227,7 @@ type ExternalNodeConfig struct {
 	SSMethod         string         `json:"ss_method,omitempty"`
 	Hy2UpMbps        int            `json:"hy2_up_mbps,omitempty"`
 	Hy2DownMbps      int            `json:"hy2_down_mbps,omitempty"`
+	Hy2ObfsType      string         `json:"hy2_obfs_type,omitempty"`
 	Hy2ObfsPass      string         `json:"hy2_obfs_pass,omitempty"`
 	Hy2HopPorts      string         `json:"hy2_hop_ports,omitempty"`
 	Hy2HopInterval   int            `json:"hy2_hop_interval,omitempty"`
@@ -303,6 +305,59 @@ type SyncResult struct {
 	RetryAt     int64  `json:"retry_at,omitempty"`
 }
 
+const (
+	AlertMuteOff   = ""
+	AlertMuteNoise = "noise"
+	AlertMuteAll   = "all"
+)
+
+type NodeAlertMute struct {
+	Mode  string `json:"mode"`
+	Until int64  `json:"until,omitempty"`
+}
+
+func NormalizeNodeAlertMute(mute *NodeAlertMute) (*NodeAlertMute, error) {
+	if mute == nil {
+		return nil, nil
+	}
+	mode := strings.ToLower(strings.TrimSpace(mute.Mode))
+	switch mode {
+	case AlertMuteOff:
+		return nil, nil
+	case AlertMuteNoise, AlertMuteAll:
+	default:
+		return nil, errors.New("invalid alert_mute mode")
+	}
+	if mute.Until < 0 {
+		return nil, errors.New("alert_mute until must be non-negative")
+	}
+	return &NodeAlertMute{Mode: mode, Until: mute.Until}, nil
+}
+
+func (mute *NodeAlertMute) Active(nowUnix int64) bool {
+	return mute != nil && (mute.Mode == AlertMuteNoise || mute.Mode == AlertMuteAll) && (mute.Until == 0 || nowUnix < mute.Until)
+}
+
+func (mute *NodeAlertMute) EffectiveMode(nowUnix int64) string {
+	if mute.Active(nowUnix) {
+		return mute.Mode
+	}
+	return AlertMuteOff
+}
+
+func (node Node) IsAlertMuted(eventType string, nowUnix int64) bool {
+	switch node.AlertMute.EffectiveMode(nowUnix) {
+	case AlertMuteAll:
+		return true
+	case AlertMuteNoise:
+		switch eventType {
+		case "host_offline", "host_online", "latency_alert", "ddns_change", "ddns_error", "unlock_alert":
+			return true
+		}
+	}
+	return false
+}
+
 type Node struct {
 	Provider               string                    `json:"provider,omitempty"`
 	Country                string                    `json:"country,omitempty"`
@@ -326,6 +381,7 @@ type Node struct {
 	StopConfirmed          bool                      `json:"stop_confirmed,omitempty"`
 	Routing                *NodeRouting              `json:"routing,omitempty"`
 	DDNS                   *NodeDDNSConfig           `json:"ddns,omitempty"`
+	AlertMute              *NodeAlertMute            `json:"alert_mute,omitempty"`
 	LastResetMonth         string                    `json:"last_reset_month,omitempty"`
 	LastResetAt            *time.Time                `json:"last_reset_at,omitempty"`
 	ID                     int64                     `json:"id"`

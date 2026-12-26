@@ -15,7 +15,7 @@ import {
   useState,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { Link, Navigate, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useBlocker, useSearchParams } from "react-router-dom";
 import { type Settings, useResource } from "../api";
 import { ConfirmDialog, ErrorState, PageHeader } from "../components/common";
 import { Skeleton } from "../components/ui";
@@ -67,7 +67,12 @@ export default function SettingsPage() {
     dirtyRef.current = value;
     setDirty(value);
   }, []);
-  const [target, setTarget] = useState<(typeof tabs)[number][0]>();
+  const blocker = useBlocker(
+    ({ currentLocation, nextLocation }) =>
+      dirtyRef.current &&
+      (currentLocation.pathname !== nextLocation.pathname ||
+        currentLocation.search !== nextLocation.search),
+  );
   useEffect(() => {
     if (!dirty) return;
     const warn = (event: BeforeUnloadEvent) => {
@@ -107,19 +112,6 @@ export default function SettingsPage() {
             key={tab}
             ref={active === tab ? activeLink : undefined}
             to={search(tab)}
-            onClick={(event) => {
-              if (
-                dirty &&
-                tab !== active &&
-                !event.ctrlKey &&
-                !event.metaKey &&
-                !event.shiftKey &&
-                !event.altKey
-              ) {
-                event.preventDefault();
-                setTarget(tab);
-              }
-            }}
             aria-current={active === tab ? "page" : undefined}
           >
             <Icon size={15} strokeWidth={1.75} aria-hidden="true" />
@@ -129,7 +121,9 @@ export default function SettingsPage() {
       </nav>
       <div className="settingsCanvas">
         <Suspense fallback={<Skeleton />}>
-          {active === "backup" ? (
+          {active === "backup" && settings.error && !data ? (
+            <ErrorState error={settings.error} retry={settings.refetch} />
+          ) : active === "backup" ? (
             <BackupSettingsTab
               hubPublicURL={data?.hub_public_url}
               settings={data}
@@ -164,16 +158,16 @@ export default function SettingsPage() {
           )}
         </Suspense>
       </div>
-      {target && (
+      {blocker.state === "blocked" && (
         <ConfirmDialog
           variant="danger"
           title={t("settingsUI.unsaved")}
           message={t("settingsUI.discardPrompt")}
           confirmLabel={t("settingsUI.discard")}
-          onClose={() => setTarget(undefined)}
+          onClose={blocker.reset}
           onConfirm={() => {
-            setParams(search(target).search);
-            setTarget(undefined);
+            changeDirty(false);
+            blocker.proceed();
           }}
         />
       )}

@@ -100,7 +100,12 @@ export function ConfigHistoryModal({
                 </div>
                 {isSel && (
                   <div className="stack">
-                    {previewQ.isLoading ? (
+                    {previewQ.error ? (
+                      <ErrorState
+                        error={previewQ.error}
+                        retry={previewQ.refetch}
+                      />
+                    ) : previewQ.isLoading ? (
                       <Skeleton />
                     ) : prev ? (
                       <>

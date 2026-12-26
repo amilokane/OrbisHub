@@ -87,7 +87,6 @@ func (s *Server) portalNodeQuotas(u model.User, nowUnix int64) []portalNodeQuota
 			COALESCE(CAST(json_extract(config,'$.traffic_multiplier') AS REAL), 1)
 			FROM nodes WHERE id IN (SELECT value FROM json_each(?))`, string(raw))
 		if err == nil {
-			defer rows.Close()
 			for rows.Next() {
 				var id int64
 				var name string
@@ -96,6 +95,7 @@ func (s *Server) portalNodeQuotas(u model.User, nowUnix int64) []portalNodeQuota
 					metas[id] = nodeMeta{name: name, mult: normalizeTrafficMultiplier(mult)}
 				}
 			}
+			rows.Close()
 		}
 	}
 	for _, q := range u.NodeQuotas {
@@ -206,25 +206,33 @@ func (s *Server) portalUserNodeUsage(u model.User, settings model.SystemSettings
 	if err != nil {
 		return res
 	}
-	defer rows.Close()
+	type usageRow struct {
+		nodeID int64
+		item   portalNodeUsageItem
+	}
+	var usage []usageRow
 	for rows.Next() {
-		var nodeID, up, down int64
-		var name string
-		var mult float64
-		if rows.Scan(&nodeID, &name, &mult, &up, &down) != nil {
-			continue
+		var row usageRow
+		item := &row.item
+		if rows.Scan(&row.nodeID, &item.NodeName, &item.TrafficMultiplier, &item.UploadUsed, &item.DownloadUsed) != nil {
+			rows.Close()
+			return res
 		}
-		if name == "" {
-			name = fmt.Sprintf("#%d", nodeID)
+		usage = append(usage, row)
+	}
+	if err := rows.Close(); err != nil || rows.Err() != nil {
+		return res
+	}
+	res.Items = make([]portalNodeUsageItem, 0, len(usage))
+	for _, row := range usage {
+		item := row.item
+		if item.NodeName == "" {
+			item.NodeName = fmt.Sprintf("#%d", row.nodeID)
 		}
-		res.Items = append(res.Items, portalNodeUsageItem{
-			NodeName:          name,
-			Online:            s.WS.online(nodeID),
-			TrafficMultiplier: normalizeTrafficMultiplier(mult),
-			UploadUsed:        up,
-			DownloadUsed:      down,
-			TrafficUsed:       up + down,
-		})
+		item.Online = s.WS.online(row.nodeID)
+		item.TrafficMultiplier = normalizeTrafficMultiplier(item.TrafficMultiplier)
+		item.TrafficUsed = item.UploadUsed + item.DownloadUsed
+		res.Items = append(res.Items, item)
 	}
 	return res
 }

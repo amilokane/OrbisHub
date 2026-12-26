@@ -45,6 +45,7 @@ import { HostCard } from "../features/hosts/HostCard";
 import { HostCloneModal } from "../features/hosts/HostCloneModal";
 import { HostImportConfigModal } from "../features/hosts/HostImportConfigModal";
 import { HostMaintenanceModal } from "../features/hosts/HostMaintenanceModal";
+import { HostMuteBadge, HostMuteModal } from "../features/hosts/HostMuteModal";
 import { HostRemoveDialog } from "../features/hosts/HostRemoveDialog";
 import {
   HostBilling,
@@ -545,7 +546,12 @@ export default function NodesPage() {
                 <tr key={n.id}>
                   <td>
                     <div className="hostTableIdentity">
-                      <HostIdentity node={n} />
+                      <HostIdentity node={n}>
+                        <HostMuteBadge
+                          node={n}
+                          onClick={() => onAction("mute", n.id)}
+                        />
+                      </HostIdentity>
                       <HostMetadata node={n} />
                     </div>
                   </td>
@@ -590,6 +596,9 @@ export default function NodesPage() {
       )}
       {modal?.action === "maintenance" && node && (
         <HostMaintenanceModal node={node} onClose={() => open(null)} />
+      )}
+      {modal?.action === "mute" && node && (
+        <HostMuteModal node={node} onClose={() => open(null)} />
       )}
       {modal?.action === "importConfig" && node && (
         <HostImportConfigModal node={node} onClose={() => open(null)} />

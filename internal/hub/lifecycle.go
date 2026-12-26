@@ -181,6 +181,9 @@ func (s *Server) enrichNodes(nodes []model.Node) {
 	for i := range nodes {
 		n := &nodes[i]
 		s.WS.merge(n)
+		if !n.AlertMute.Active(nowUnix) {
+			n.AlertMute = nil
+		}
 		if mw, ok := maint[n.ID]; ok {
 			cp := mw
 			n.Maintenance = &cp
@@ -212,14 +215,14 @@ func (s *Server) enrichNode(n *model.Node) {
 	}
 	nowUnix := time.Now().Unix()
 	s.WS.merge(n)
+	if !n.AlertMute.Active(nowUnix) {
+		n.AlertMute = nil
+	}
 	if mw, err := s.store.ActiveMaintenanceForNode(n.ID, nowUnix); err == nil && mw != nil {
 		n.Maintenance = mw
 	}
-	if badges, err := s.store.ListNodeTaskBadges(nowUnix - 86400); err == nil {
-		if b, ok := badges[n.ID]; ok {
-			cp := b
-			n.ActiveTask = &cp
-		}
+	if badge, err := s.store.NodeTaskBadge(n.ID, nowUnix-86400); err == nil {
+		n.ActiveTask = badge
 	}
 	latestEnroll, _ := s.store.LatestAgentEnrollment(n.ID)
 	initObj, _ := s.store.GetNodeInitialization(n.ID)

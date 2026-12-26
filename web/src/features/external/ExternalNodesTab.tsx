@@ -12,7 +12,7 @@ import {
   Trash2,
   Users,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
@@ -66,7 +66,7 @@ function formatIntervalLabel(mins: number, t: TFunction) {
   return t("externalNodes.intervalMinutes", { m: mins });
 }
 
-function SubscriptionCard({
+const SubscriptionCard = memo(function SubscriptionCard({
   sub,
   activeFilter,
   onToggleFilter,
@@ -74,7 +74,7 @@ function SubscriptionCard({
 }: {
   sub: ExternalSubscription;
   activeFilter: boolean;
-  onToggleFilter: () => void;
+  onToggleFilter: (id: number) => void;
   open: (modal: Modal) => void;
 }) {
   const { t, i18n } = useTranslation();
@@ -218,7 +218,7 @@ function SubscriptionCard({
         </Button>
         <Button
           className={activeFilter ? "primary" : undefined}
-          onClick={onToggleFilter}
+          onClick={() => onToggleFilter(sub.id)}
         >
           <Filter size={14} />
           {t(
@@ -265,9 +265,9 @@ function SubscriptionCard({
       </div>
     </Card>
   );
-}
+});
 
-function ExternalCard({
+const ExternalCard = memo(function ExternalCard({
   item,
   subName,
   selected,
@@ -390,7 +390,9 @@ function ExternalCard({
       </div>
     </Card>
   );
-}
+});
+
+const PAGE_SIZE = 24;
 
 export function ExternalNodesTab({
   headerActions,
@@ -403,9 +405,32 @@ export function ExternalNodesTab({
   const [preference, setPreference] = useState("");
   const [region, setRegion] = useState("");
   const [rate, setRate] = useState("");
-  const regions = [...new Set(nodes.data?.map((n) => n.region || "-") ?? [])];
-  const rates = [...new Set(nodes.data?.map((n) => multiplier(n.name)) ?? [])];
+  const { regions, rates } = useMemo(
+    () => ({
+      regions: [
+        ...new Set(nodes.data?.map((node) => node.region || "-") ?? []),
+      ],
+      rates: [
+        ...new Set(nodes.data?.map((node) => multiplier(node.name)) ?? []),
+      ],
+    }),
+    [nodes.data],
+  );
   const [sourceFilter, setSourceFilter] = useState("");
+  const [page, setPage] = useState({ filter: "", number: 1 });
+  const toggleSource = useCallback((id: number) => {
+    const key = `sub:${id}`;
+    setSourceFilter((current) => (current === key ? "" : key));
+  }, []);
+  const sourceOptions = useMemo(
+    () =>
+      subs.data?.map((source) => (
+        <option key={source.id} value={`sub:${source.id}`}>
+          {source.name} ({source.node_count})
+        </option>
+      )),
+    [subs.data],
+  );
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [modal, open] = useState<Modal | null>(null);
   const close = () => open((current) => (current === modal ? null : current));
@@ -521,7 +546,22 @@ export function ExternalNodesTab({
     ],
   );
 
-  const visibleSelectedCount = matches.reduce(
+  const filter = JSON.stringify([
+    query,
+    protocol,
+    preference,
+    region,
+    rate,
+    sourceFilter,
+  ]);
+  const pageCount = Math.max(1, Math.ceil(matches.length / PAGE_SIZE));
+  const currentPage =
+    page.filter === filter ? Math.min(page.number, pageCount) : 1;
+  const visible = useMemo(
+    () => matches.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE),
+    [matches, currentPage],
+  );
+  const visibleSelectedCount = visible.reduce(
     (count, n) => count + (selectedIds.has(n.id) ? 1 : 0),
     0,
   );
@@ -545,24 +585,24 @@ export function ExternalNodesTab({
     </span>
   );
   const allVisibleSelected =
-    matches.length > 0 && visibleSelectedCount === matches.length;
+    visible.length > 0 && visibleSelectedCount === visible.length;
 
-  const toggleSelect = (id: number) => {
+  const toggleSelect = useCallback((id: number) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
-  };
+  }, []);
 
   const toggleSelectAllVisible = () => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
       if (allVisibleSelected) {
-        for (const n of matches) next.delete(n.id);
+        for (const n of visible) next.delete(n.id);
       } else {
-        for (const n of matches) next.add(n.id);
+        for (const n of visible) next.add(n.id);
       }
       return next;
     });
@@ -595,11 +635,7 @@ export function ExternalNodesTab({
                     key={sub.id}
                     sub={sub}
                     activeFilter={sourceFilter === filterKey}
-                    onToggleFilter={() =>
-                      setSourceFilter((cur) =>
-                        cur === filterKey ? "" : filterKey,
-                      )
-                    }
+                    onToggleFilter={toggleSource}
                     open={open}
                   />
                 );
@@ -623,11 +659,7 @@ export function ExternalNodesTab({
           >
             <option value="">{t("externalNodes.allSources")}</option>
             <option value="manual">{t("externalNodes.manualSource")}</option>
-            {subs.data?.map((s) => (
-              <option key={s.id} value={`sub:${s.id}`}>
-                {s.name} ({s.node_count})
-              </option>
-            ))}
+            {sourceOptions}
           </Select>
           <Select
             aria-label={t("protocol")}
@@ -699,12 +731,42 @@ export function ExternalNodesTab({
               {selectedIds.size > 0
                 ? t("externalNodes.selectedCount", {
                     selected: visibleSelectedCount,
-                    total: matches.length,
+                    total: visible.length,
                   })
-                : t("externalNodes.selectAll", { n: matches.length })}
+                : t(
+                    pageCount > 1
+                      ? "externalNodes.selectPage"
+                      : "externalNodes.selectAll",
+                    { n: visible.length },
+                  )}
             </span>
           </label>
           {hiddenWarning}
+          {pageCount > 1 && (
+            <nav className="row wrap" aria-label={t("externalNodes.pages")}>
+              <Button
+                className="sm"
+                disabled={currentPage === 1}
+                onClick={() => setPage({ filter, number: currentPage - 1 })}
+              >
+                {t("usersUI.pagination.previous")}
+              </Button>
+              <span aria-live="polite">
+                {t("usersUI.pagination.page", {
+                  page: currentPage,
+                  total: pageCount,
+                })}{" "}
+                · {matches.length}
+              </span>
+              <Button
+                className="sm"
+                disabled={currentPage === pageCount}
+                onClick={() => setPage({ filter, number: currentPage + 1 })}
+              >
+                {t("usersUI.pagination.next")}
+              </Button>
+            </nav>
+          )}
           {selectedIds.size > 0 && (
             <div className="toolbarGroup">
               <Button
@@ -740,7 +802,7 @@ export function ExternalNodesTab({
         <ErrorState error={nodes.error} retry={nodes.refetch} />
       ) : matches.length ? (
         <div className="managementGrid">
-          {matches.map((item) => (
+          {visible.map((item) => (
             <ExternalCard
               key={item.id}
               item={item}

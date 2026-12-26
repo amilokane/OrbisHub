@@ -5,7 +5,7 @@
 <p><strong>轻量、单二进制、控制面与数据面分离的自托管代理节点与订阅管理平台</strong></p>
 
 <p>
-  <a href="internal/version/version.go"><img src="https://img.shields.io/badge/version-1.9.6-111111?style=flat-square" alt="Version" /></a>
+  <a href="internal/version/version.go"><img src="https://img.shields.io/badge/version-1.9.8-111111?style=flat-square" alt="Version" /></a>
   <a href="go.mod"><img src="https://img.shields.io/badge/Go-1.27+-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go" /></a>
   <a href="web/package.json"><img src="https://img.shields.io/badge/React_19-TypeScript-3178C6?style=flat-square&logo=react&logoColor=white" alt="Frontend" /></a>
   <a href="internal/db"><img src="https://img.shields.io/badge/SQLite-WAL-003B57?style=flat-square&logo=sqlite&logoColor=white" alt="SQLite" /></a>
@@ -84,7 +84,7 @@ curl -fsSL https://raw.githubusercontent.com/amilokane/OrbisHub/main/deploy/inst
 
 # 指定版本或使用 GitHub 加速代理
 curl -fsSL https://raw.githubusercontent.com/amilokane/OrbisHub/main/deploy/install.sh \
-  | sudo bash -s -- --mode systemd --version v1.9.6 --github-proxy https://ghproxy.example hub.example.com
+  | sudo bash -s -- --mode systemd --version v1.9.8 --github-proxy https://ghproxy.example hub.example.com
 ```
 
 **手动 Docker Compose 部署（配合已有反代）**：
@@ -136,6 +136,7 @@ docker run -d --name orbishub-agent-node-<NODE_ID> --restart unless-stopped \
 > [!NOTE]
 > - **Hub 资产校验缓存**：可在 **设置 → 系统更新** 预取并按官方 SHA-256 校验 `orbishub`、`singbox`、`xray`（`linux/amd64`、`linux/arm64`），受限网络节点安装 Agent 或部署内核时自动命中 Hub 缓存。
 > - **排障日志**：systemd 查看 `journalctl -u orbishub-agent -n 80 --no-pager`；Docker 查看 `docker logs --tail 80 <container>`。
+> - **主机告警免打扰**：创建、编辑主机或从主机菜单设置静音。Telegram 管理员可用 `/nodes` 查看 ID，`/mute 3 6h` 静音该主机的离线与恢复、延迟与丢包、DDNS 和解锁告警 6 小时，`/mute 3 all` 永久静音全部主机告警（含配额及到期提醒），`/unmute 3` 恢复通知。静音对 Telegram、Webhook 和 Bark 同时生效，不暂停探测或监控。
 
 ## 协议与内核支持
 

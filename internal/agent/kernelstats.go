@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log"
 	"net"
 	"os"
 	"os/exec"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gorilla/websocket"
 	wire "github.com/orbishub/orbishub/internal/agent/statswire"
 	"github.com/orbishub/orbishub/internal/crypto"
 	"google.golang.org/grpc"
@@ -210,13 +212,46 @@ func loopback(addr string) bool {
 	host, _, e := net.SplitHostPort(addr)
 	return e == nil && net.ParseIP(host).IsLoopback()
 }
+
+const statsReceiveLimit = 32 << 20
+
+func statsClient(addr string) (*grpc.ClientConn, error) {
+	return grpc.NewClient("passthrough:///"+addr, grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(statsReceiveLimit)))
+}
+
+func (c *TrafficCollector) recordResult(err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err == nil {
+		c.collectorError, c.failures = "", 0
+		return
+	}
+	c.failures++
+	code := status.Code(err)
+	switch {
+	case code == codes.ResourceExhausted && strings.Contains(status.Convert(err).Message(), "larger than max"), errors.Is(err, websocket.ErrReadLimit):
+		c.collectorError = "oversized"
+	case c.failures >= 3:
+		c.collectorError = "persistent_" + code.String()
+	default:
+		c.collectorError = "transient_" + code.String()
+		return
+	}
+	if time.Since(c.lastErrorLog) >= 30*time.Second {
+		log.Printf("kernel traffic collector %s: %s (%d consecutive failures)", c.addr, c.collectorError, c.failures)
+		c.lastErrorLog = time.Now()
+	}
+}
+
 func (c *TrafficCollector) singStats(ctx context.Context, cfg statConfig) {
 	addr, secret, native := cfg.endpoint()
 	if !loopback(addr) {
 		return
 	}
-	conn, err := grpc.NewClient("passthrough:///"+addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	conn, err := statsClient(addr)
 	if err != nil {
+		c.recordResult(err)
 		return
 	}
 	defer conn.Close()
@@ -225,8 +260,11 @@ func (c *TrafficCollector) singStats(ctx context.Context, cfg statConfig) {
 		seen := map[string]trackedConnection{}
 		for ctx.Err() == nil {
 			streamCtx, cancel := context.WithCancel(ctx)
-			c.readEvents(streamCtx, conn, seen)
+			err := c.readEvents(streamCtx, conn, seen)
 			cancel()
+			if ctx.Err() == nil {
+				c.recordResult(err)
+			}
 			select {
 			case <-ctx.Done():
 				return
@@ -249,7 +287,7 @@ func (c *TrafficCollector) singStats(ctx context.Context, cfg statConfig) {
 }
 
 func (c *TrafficCollector) xrayStats(ctx context.Context, addr, bin string) {
-	conn, err := grpc.NewClient("passthrough:///"+addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	conn, err := statsClient(addr)
 	if err == nil {
 		defer conn.Close()
 	}
@@ -279,8 +317,33 @@ func (c *TrafficCollector) xrayStats(ctx context.Context, addr, bin string) {
 }
 
 type trackedConnection struct {
-	key   key
-	total count
+	key    key
+	total  count
+	closed bool
+}
+
+const maxRetiredConnections = 8192
+
+type retiredConnections struct {
+	ids    []string
+	next   int
+	values map[string]trackedConnection
+}
+
+func (cache *retiredConnections) remember(id string, item trackedConnection) {
+	if cache.values == nil {
+		cache.values = make(map[string]trackedConnection)
+	}
+	if _, exists := cache.values[id]; !exists {
+		if len(cache.ids) == maxRetiredConnections {
+			delete(cache.values, cache.ids[cache.next])
+			cache.ids[cache.next] = id
+			cache.next = (cache.next + 1) % maxRetiredConnections
+		} else {
+			cache.ids = append(cache.ids, id)
+		}
+	}
+	cache.values[id] = item
 }
 
 func (c *TrafficCollector) readEvents(ctx context.Context, conn *grpc.ClientConn, seen map[string]trackedConnection) error {
@@ -294,21 +357,13 @@ func (c *TrafficCollector) readEvents(ctx context.Context, conn *grpc.ClientConn
 	if err = stream.CloseSend(); err != nil {
 		return err
 	}
-	limit := len(seen) + 4096
 	for {
 		var events wire.Events
 		if err = stream.RecvMsg(&events); err != nil {
 			return err
 		}
 		c.applyEvents(&events, seen)
-		// The initial snapshot contains the kernel's bounded closed-connection
-		// history. Periodic snapshots discard retired IDs without duplicate billing.
-		if events.GetReset_() {
-			limit = len(seen) + 4096
-		}
-		if len(seen) > limit {
-			return nil
-		}
+		c.recordResult(nil)
 	}
 }
 func (c *TrafficCollector) applyEvents(events *wire.Events, seen map[string]trackedConnection) {
@@ -323,8 +378,19 @@ func (c *TrafficCollector) applyEvents(events *wire.Events, seen map[string]trac
 	if c.nativeUsers == nil {
 		c.nativeUsers = make(map[string]key)
 	}
+	var closed []string
 	for _, event := range events.Events {
-		old := seen[event.Id]
+		if event == nil || event.Id == "" {
+			continue
+		}
+		old, present := current[event.Id]
+		duplicate := present && events.GetReset_()
+		if !present {
+			old, present = seen[event.Id]
+			if !present {
+				old = c.retired.values[event.Id]
+			}
+		}
 		item := old
 		if event.Connection != nil {
 			v := event.Connection
@@ -333,22 +399,35 @@ func (c *TrafficCollector) applyEvents(events *wire.Events, seen map[string]trac
 				item.key.tag = v.Inbound
 			}
 			item.total = count{v.Upload, v.Download}
-		} else {
+			if duplicate || old.closed {
+				item.total.Upload = max(item.total.Upload, old.total.Upload)
+				item.total.Download = max(item.total.Download, old.total.Download)
+			}
+		} else if !duplicate && !old.closed {
 			item.total.Upload += event.UploadDelta
 			item.total.Download += event.DownloadDelta
 		}
 		u, d := delta(item.total.Upload, old.total.Upload), delta(item.total.Download, old.total.Download)
 		c.addAt(collectedAt, item.key, u, d)
-		current[event.Id] = item
 		// Stock sing-box omits the user from its Clash snapshot. Both APIs
 		// use the same connection UUID, including for UDP connections.
 		const connectionEventClosed = 2 // daemon.ConnectionEventType
-		if event.Type == connectionEventClosed || event.Connection.GetClosedAt() != 0 {
+		if old.closed || event.Type == connectionEventClosed || event.Connection.GetClosedAt() != 0 {
+			item.closed = true
+			closed = append(closed, event.Id)
 			delete(c.nativeUsers, event.Id)
 		} else if item.key.userID > 0 || item.key.user != "" {
 			c.nativeUsers[event.Id] = item.key
 		}
+		current[event.Id] = item
 	}
+	for _, id := range closed {
+		if item, ok := current[id]; ok {
+			c.retired.remember(id, item)
+			delete(current, id)
+		}
+	}
+	c.finishStreamSample()
 	if events.GetReset_() {
 		clear(seen)
 		for id, v := range current {
@@ -426,6 +505,9 @@ func (c *TrafficCollector) pollStats(ctx context.Context, read func(context.Cont
 		job, cancel := context.WithTimeout(ctx, 8*time.Second)
 		next, err := read(job)
 		cancel()
+		if ctx.Err() == nil {
+			c.recordResult(err)
+		}
 		if err == nil {
 			collectedAt := time.Now().UnixNano()
 			c.mu.Lock()

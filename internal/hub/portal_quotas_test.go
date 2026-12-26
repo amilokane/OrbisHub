@@ -181,7 +181,6 @@ func TestPortalNodeQuotasPrivacyExhaustedAndMultiplier(t *testing.T) {
 
 func TestPortalSharedPoolNodeUsageAndPartialWindow(t *testing.T) {
 	f := setupWhitebox(t)
-	now := time.Now().UTC()
 
 	n1, err := f.store.CreateNode(model.Node{Name: "香港 BGP", Host: "203.0.113.10", Enabled: true, TrafficMultiplier: 1.5, Remark: "internal-hk"})
 	if err != nil {
@@ -217,6 +216,7 @@ func TestPortalSharedPoolNodeUsageAndPartialWindow(t *testing.T) {
 	}
 
 	// Book traffic on both nodes so traffic_hourly and user counters are populated.
+	now := time.Now().UTC()
 	if _, err := f.store.BookTraffic(n1.ID, []p.TrafficReportPayload{
 		{UserID: u.ID, UserIdentifier: u.Username, InboundTag: "in-1", Upload: 1000, Download: 5000, CollectedAt: now.UnixNano()},
 	}, now); err != nil {

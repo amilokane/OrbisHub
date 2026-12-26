@@ -35,8 +35,8 @@ import {
 import {
   AirportExclusions,
   PolicyFields,
+  SubscriptionFields,
   policyDraft,
-  useMatchedRoutePreview,
 } from "./PolicyFields";
 import { UserShareModal } from "./UserShareModal";
 import {
@@ -199,10 +199,7 @@ export default function UserForm({
   const [activeTab, setActiveTab] = useState<
     "basic" | "policy" | "credentials"
   >("basic");
-  const write = useWrite("users", () => {
-    void invalidateUserData();
-    onClose();
-  });
+  const write = useWrite("users", onClose, invalidateUserData);
   const groups = useResource<PolicyGroup[]>("policy-groups");
   const nodesRes = useResource<Node[]>("nodes");
   const proxyNodes = useMemo(
@@ -368,11 +365,6 @@ export default function UserForm({
     }
   }, [u]);
 
-  const routePreview = useMatchedRoutePreview(
-    policy,
-    personal ? u?.id : undefined,
-  );
-
   function draftBody() {
     const trimmedName = username.trim();
     if (!trimmedName) {
@@ -481,13 +473,18 @@ export default function UserForm({
   const added = diff?.after.filter((name) => !before.has(name)) ?? [];
   const removed = diff?.before.filter((name) => !after.has(name)) ?? [];
 
-  const routeTabPill = routePreview
-    ? policy.mode === "all"
-      ? t("usersUI.form.routePillAll", { count: routePreview.total })
-      : t("usersUI.form.routePillFiltered", { count: routePreview.total })
-    : policy.mode === "all"
-      ? t("usersUI.form.allRoutesShort")
-      : t("usersUI.form.filteredShort");
+  const [routeCount, setRouteCount] = useState<number>();
+  const routeTabPill =
+    routeCount !== undefined && activeTab === "policy"
+      ? t(
+          policy.mode === "all"
+            ? "usersUI.form.routePillAll"
+            : "usersUI.form.routePillFiltered",
+          { count: routeCount },
+        )
+      : policy.mode === "all"
+        ? t("usersUI.form.allRoutesShort")
+        : t("usersUI.form.filteredShort");
 
   const ipTabPill =
     (policy.max_online_ips ?? 0) > 0
@@ -945,36 +942,52 @@ export default function UserForm({
           </div>
 
           {/* TAB 2: 可用线路 */}
-          <div className="omTabPane" hidden={activeTab !== "policy"}>
-            {isPerNodeMode && (
-              <section className="omSection userModalTightSection">
-                <p className="muted" style={{ margin: 0 }}>
-                  {t("nodeQuotas.routesManagedHint")}
-                </p>
-              </section>
-            )}
-            {memberships.length > 0 && (
-              <MembershipRows memberships={memberships} edit={setEditing} />
-            )}
-            {(!canEditQuota || isPerNodeMode) && (
-              <section className="omSection userModalTightSection">
-                <AirportExclusions
-                  compact
+          {activeTab === "policy" && (
+            <div className="omTabPane">
+              {isPerNodeMode && (
+                <section className="omSection userModalTightSection">
+                  <p className="muted" style={{ margin: 0 }}>
+                    {t("nodeQuotas.routesManagedHint")}
+                  </p>
+                </section>
+              )}
+              {memberships.length > 0 && (
+                <MembershipRows memberships={memberships} edit={setEditing} />
+              )}
+              {(!canEditQuota || isPerNodeMode) && (
+                <section className="omSection userModalTightSection">
+                  <AirportExclusions
+                    compact
+                    policy={policy}
+                    set={(p) => {
+                      preview.reset();
+                      set(p);
+                    }}
+                  />
+                </section>
+              )}
+              {(canEditQuota ||
+                (!isPerNodeMode && existingNodeQuotas.length > 0)) && (
+                <PolicyFields
+                  layout="tabbed"
+                  account
+                  onRouteCount={setRouteCount}
+                  ownerId={personal ? currentUser?.id : undefined}
                   policy={policy}
                   set={(p) => {
                     preview.reset();
                     set(p);
                   }}
                 />
-              </section>
-            )}
-            {(canEditQuota ||
-              (!isPerNodeMode && existingNodeQuotas.length > 0)) && (
-              <PolicyFields
-                layout="tabbed"
-                account
-                section="routes"
-                ownerId={personal ? currentUser?.id : undefined}
+              )}
+            </div>
+          )}
+
+          {/* TAB 3: 订阅与安全 */}
+          <div className="omTabPane" hidden={activeTab !== "credentials"}>
+            {activeTab === "credentials" && (
+              <SubscriptionFields
+                groupOnly={isPerNodeMode || !canEditQuota}
                 policy={policy}
                 set={(p) => {
                   preview.reset();
@@ -982,20 +995,6 @@ export default function UserForm({
                 }}
               />
             )}
-          </div>
-
-          {/* TAB 3: 订阅与安全 */}
-          <div className="omTabPane" hidden={activeTab !== "credentials"}>
-            <PolicyFields
-              layout="tabbed"
-              section="subscription"
-              groupOnly={isPerNodeMode || !canEditQuota}
-              policy={policy}
-              set={(p) => {
-                preview.reset();
-                set(p);
-              }}
-            />
             {currentUser && (
               <Credentials
                 key={currentUser.id}
@@ -1012,7 +1011,10 @@ export default function UserForm({
           key={member.id}
           membership={{ ...member, username: currentUser.username }}
           onClose={() => setEditing(undefined)}
-          onSaved={() => preview.reset()}
+          onSaved={async () => {
+            preview.reset();
+            await invalidateUserData();
+          }}
         />
       )}
       {renewingNodes && currentUser && (

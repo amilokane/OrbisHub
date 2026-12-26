@@ -264,12 +264,11 @@ func (s *Server) renewCertificate(ctx context.Context, epoch uint64, c *model.Ce
 	c.LastRenewalSuccessAt = successAt
 	c.NextRenewalAt = 0
 	c.RenewalFailures = 0
-	refs, e := s.store.ListActiveNodesUsingCertificate(c.ID)
+	certID := c.ID
+	refs, e := s.store.ListActiveNodesUsingCertificate(certID)
 	if e == nil {
-		s.goBackground(func() { s.pushRefs(c.ID, refs, epoch) })
-	}
-	if e == nil {
-		*c, e = s.store.GetCertificate(c.ID)
+		s.goBackground(func() { s.pushRefs(certID, refs, epoch) })
+		*c, e = s.store.GetCertificate(certID)
 	}
 	return e
 }
@@ -455,16 +454,17 @@ func (s *Server) certificate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
+		certID := c.ID
 		e = s.store.UpdateCertificate(c)
 		if e == nil && issue {
 			var refs []db.NodeKernelRef
-			refs, e = s.store.ListActiveNodesUsingCertificate(c.ID)
+			refs, e = s.store.ListActiveNodesUsingCertificate(certID)
 			if e == nil {
-				s.goBackground(func() { s.pushRefs(c.ID, refs, epoch) })
+				s.goBackground(func() { s.pushRefs(certID, refs, epoch) })
 			}
 		}
 		if e == nil {
-			c, e = s.store.GetCertificate(c.ID)
+			c, e = s.store.GetCertificate(certID)
 		}
 	}
 	result(w, c, e)

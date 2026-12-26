@@ -37,18 +37,22 @@ import { Expiry } from "./UserViews";
 import { invalidateUserData } from "./userOperations";
 
 import { PolicyFields, policyDraft } from "./PolicyFields";
-function toLocalDate(seconds: number): string {
-  if (!seconds) return "";
-  const d = new Date(seconds * 1000);
-  return new Date(d.getTime() - d.getTimezoneOffset() * 60000)
-    .toISOString()
-    .slice(0, 10);
-}
+import { fromLocalDateString, toLocalDateString } from "./nodeQuotaDraft";
 
-function fromLocalDate(value: string): number {
-  if (!value) return 0;
-  const [y, m, d] = value.split("-").map(Number);
-  return Math.floor(new Date(y, m - 1, d, 23, 59, 59).getTime() / 1000);
+function useMembershipPreview(path: string, payload: object) {
+  const fingerprint = JSON.stringify([path, payload]);
+  const mutation = useMutation({
+    mutationFn: async () => ({
+      fingerprint,
+      result: await api<MembershipChangePreview>(path, "POST", payload),
+    }),
+    onError: (error) => toast.error(error.message),
+  });
+  const preview =
+    mutation.data?.fingerprint === fingerprint
+      ? mutation.data.result
+      : undefined;
+  return { ...mutation, preview };
 }
 
 function addDaysToDate(current: string, days: number): string {
@@ -57,7 +61,7 @@ function addDaysToDate(current: string, days: number): string {
   const base = current ? new Date(`${current}T00:00:00`) : today;
   const next = new Date(Math.max(today.getTime(), base.getTime()));
   next.setDate(next.getDate() + days);
-  return toLocalDate(next.getTime() / 1000);
+  return toLocalDateString(next.getTime() / 1000);
 }
 
 function membershipTone(st?: string): string {
@@ -166,14 +170,16 @@ export function EditMembershipModal({
 }: {
   membership: GroupMembership;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: () => Promise<void>;
 }) {
   const { t } = useTranslation();
   const [policy, setPolicy] = useState(() => policyDraft(membership.policy));
   const [original] = useState(membership);
   const [statusVal, setStatusVal] = useState(membership.status);
   const [holdSeat, setHoldSeat] = useState(membership.hold_seat);
-  const [expiry, setExpiry] = useState(() => toLocalDate(membership.expire_at));
+  const [expiry, setExpiry] = useState(() =>
+    toLocalDateString(membership.expire_at),
+  );
   const [quotaUnlimited, setQuotaUnlimited] = useState(
     membership.quota_unlimited,
   );
@@ -185,7 +191,6 @@ export function EditMembershipModal({
   );
   const [note, setNote] = useState(membership.note ?? "");
   const [resetTraffic, setResetTraffic] = useState(false);
-  const [preview, setPreview] = useState<MembershipChangePreview | null>(null);
 
   const buildPayload = () => ({
     expected_revision: original.revision,
@@ -196,9 +201,9 @@ export function EditMembershipModal({
     status: statusVal === membership.status ? undefined : statusVal,
     hold_seat: holdSeat === membership.hold_seat ? undefined : holdSeat,
     expire_at:
-      expiry === toLocalDate(membership.expire_at)
+      expiry === toLocalDateString(membership.expire_at)
         ? undefined
-        : fromLocalDate(expiry),
+        : fromLocalDateString(expiry),
     quota_unlimited:
       quotaUnlimited === membership.quota_unlimited
         ? undefined
@@ -214,16 +219,11 @@ export function EditMembershipModal({
     note: note.trim(),
   });
 
-  const runPreview = useMutation({
-    mutationFn: () =>
-      api<MembershipChangePreview>(
-        `memberships/${membership.id}/preview`,
-        "POST",
-        buildPayload(),
-      ),
-    onSuccess: setPreview,
-    onError: (e) => toast.error(e.message),
-  });
+  const runPreview = useMembershipPreview(
+    `memberships/${membership.id}/preview`,
+    buildPayload(),
+  );
+  const { preview } = runPreview;
 
   const save = useMutation({
     mutationFn: () =>
@@ -233,9 +233,8 @@ export function EditMembershipModal({
         buildPayload(),
       ),
     onSuccess: async () => {
-      await invalidateUserData();
+      await onSaved();
       toast.success(t("saved"));
-      onSaved();
       onClose();
     },
     onError: (e) => toast.error(e.message),
@@ -259,7 +258,7 @@ export function EditMembershipModal({
           <Button onClick={onClose}>{t("cancel")}</Button>
           <Button
             className="subtle"
-            disabled={runPreview.isPending}
+            disabled={runPreview.isPending || save.isPending}
             onClick={() => runPreview.mutate()}
           >
             <Eye size={14} aria-hidden="true" />
@@ -268,7 +267,9 @@ export function EditMembershipModal({
           <Button
             className="primary"
             disabled={
-              save.isPending || original.revision !== membership.revision
+              !preview ||
+              save.isPending ||
+              original.revision !== membership.revision
             }
             onClick={() => save.mutate()}
           >
@@ -277,7 +278,7 @@ export function EditMembershipModal({
         </>
       }
     >
-      <div className="stack" onChange={() => setPreview(null)}>
+      <div className="stack" onChange={() => runPreview.reset()}>
         {original.revision !== membership.revision && (
           <p role="alert">{t("usersUI.form.memberConflict")}</p>
         )}
@@ -406,7 +407,7 @@ export function EditMembershipModal({
               policy={policy}
               set={(p) => {
                 setPolicy(p);
-                setPreview(null);
+                runPreview.reset();
               }}
             />
           </section>
@@ -437,7 +438,6 @@ export function GroupMembersModal({
     "transfer",
   );
   const [transferUsage, setTransferUsage] = useState(true);
-  const [preview, setPreview] = useState<MembershipChangePreview | null>(null);
   const [editingMember, setEditingMember] = useState<GroupMembership | null>(
     null,
   );
@@ -447,7 +447,7 @@ export function GroupMembersModal({
   const addRequestId = useRef("");
 
   const resetDraftPreview = () => {
-    setPreview(null);
+    previewAdd.reset();
     addRequestId.current = "";
   };
 
@@ -480,25 +480,19 @@ export function GroupMembersModal({
     personal_access_action: selectedHasPersonal ? personalAction : "transfer",
     transfer_usage:
       selectedHasPersonal && personalAction === "transfer" && transferUsage,
-    expire_at: expiry ? fromLocalDate(expiry) : 0,
+    expire_at: expiry ? fromLocalDateString(expiry) : 0,
     priority: Math.max(1, Math.min(10000, Number(priority) || 100)),
   });
 
-  const previewAdd = useMutation({
-    mutationFn: () =>
-      api<MembershipChangePreview>(
-        `policy-groups/${group.id}/members/preview`,
-        "POST",
-        buildAddPayload(),
-      ),
-    onSuccess: setPreview,
-    onError: (e) => toast.error(e.message),
-  });
+  const previewAdd = useMembershipPreview(
+    `policy-groups/${group.id}/members/preview`,
+    buildAddPayload(),
+  );
+  const { preview } = previewAdd;
 
   const refreshAll = async () => {
     await Promise.all([
       invalidateUserData(),
-      client.invalidateQueries({ queryKey: [membersKey] }),
       client.invalidateQueries({
         queryKey: [`policy-groups/${group.id}/members`],
       }),
@@ -525,7 +519,7 @@ export function GroupMembersModal({
       setSelectedUserId("");
       setExpiry("");
       setPriority("100");
-      setPreview(null);
+      previewAdd.reset();
       addRequestId.current = "";
       await refreshAll();
       toast.success(t("policyGroups.memberAdded"));
@@ -545,9 +539,10 @@ export function GroupMembersModal({
   });
 
   const occupied =
-    (members.data ?? []).filter((m) => m.status !== "left" && m.occupies_seat)
-      .length ||
-    group.occupied_seats ||
+    members.data?.filter(
+      (member) => member.status !== "left" && member.occupies_seat,
+    ).length ??
+    group.occupied_seats ??
     0;
   const maxMembers = group.max_members ?? 0;
   const full = maxMembers > 0 && occupied >= maxMembers;
@@ -688,7 +683,9 @@ export function GroupMembersModal({
             <div className="row wrap">
               <Button
                 className="subtle sm"
-                disabled={!selectedUserId || previewAdd.isPending}
+                disabled={
+                  !selectedUser || addMember.isPending || previewAdd.isPending
+                }
                 onClick={() => previewAdd.mutate()}
               >
                 <Eye size={13} aria-hidden="true" />
@@ -696,7 +693,13 @@ export function GroupMembersModal({
               </Button>
               <Button
                 className="primary sm"
-                disabled={!selectedUserId || full || addMember.isPending}
+                disabled={
+                  !selectedUser ||
+                  !preview ||
+                  preview.group_full ||
+                  full ||
+                  addMember.isPending
+                }
                 onClick={() => addMember.mutate()}
               >
                 <Check size={13} aria-hidden="true" />
@@ -788,7 +791,7 @@ export function GroupMembersModal({
         <EditMembershipModal
           membership={editingMember}
           onClose={() => setEditingMember(null)}
-          onSaved={() => void refreshAll()}
+          onSaved={refreshAll}
         />
       )}
       {removingMember && (

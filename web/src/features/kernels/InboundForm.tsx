@@ -14,27 +14,26 @@ import {
   useCallback,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
 } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import {
-  type InboundDeployment,
   type InboundPreviewResponse,
   type Node,
   api,
   createIdempotencyKey,
-  useResource,
 } from "../../api";
-import { CopyButton } from "../../components/common";
+import { CopyButton, ErrorState } from "../../components/common";
 import { QRCodeSvg } from "../../components/common/QRCodeSvg";
 import { Badge, Button, Input, Select, Switch } from "../../components/ui";
 import type { Key } from "../../i18n";
 import { CertificateSelect } from "../certificates/CertificateSelect";
 import "../hosts/access.css";
 import { RealitySNIPicker, primaryDomain } from "./RealitySNIPicker";
-import { invalidateInbounds } from "./invalidateInbounds";
+import { invalidateInbounds, useInboundDeployment } from "./invalidateInbounds";
 import {
   type Credential,
   type Preset,
@@ -125,26 +124,13 @@ function DeploymentProgressPanel({
   onContinue: () => void;
 }) {
   const { t } = useTranslation();
-  const depQuery = useResource<InboundDeployment>(
-    `nodes/${nodeId}/inbound-deployments/${deploymentId}`,
-    {
-      staleTime: 0,
-      refetchInterval: 2000,
-    },
-  );
+  const depQuery = useInboundDeployment(nodeId, deploymentId);
   const dep = depQuery.data;
   const status = dep?.status ?? "syncing";
-  const terminal =
-    status === "deployed" || status === "failed" || status === "cancelled";
+  const terminal = depQuery.terminal;
   const [uri, setUri] = useState<string>("");
   const [uriBusy, setUriBusy] = useState(false);
   const [retrying, setRetrying] = useState(false);
-
-  useEffect(() => {
-    if (status === "deployed") {
-      invalidateInbounds(nodeId);
-    }
-  }, [status, nodeId]);
 
   async function retryDeploy() {
     setRetrying(true);
@@ -174,6 +160,8 @@ function DeploymentProgressPanel({
     }
   }
 
+  if (depQuery.error)
+    return <ErrorState error={depQuery.error} retry={depQuery.refetch} />;
   const item = dep?.items?.[0];
 
   return (
@@ -182,7 +170,7 @@ function DeploymentProgressPanel({
         <div className="row" style={{ gap: 8 }}>
           {status === "deployed" ? (
             <CircleCheck size={20} style={{ color: "var(--success)" }} />
-          ) : status === "failed" ? (
+          ) : terminal ? (
             <AlertTriangle size={20} style={{ color: "var(--destructive)" }} />
           ) : (
             <Loader2 size={20} className="uiSpin" />
@@ -190,18 +178,16 @@ function DeploymentProgressPanel({
           <strong>
             {status === "deployed"
               ? t("wizard.deployConfirmed")
-              : status === "failed"
+              : status === "failed" || status === "partial_failed"
                 ? t("wizard.deployFailed")
-                : t("wizard.deployProgressTitle")}
+                : terminal
+                  ? t(`wizard.deployStatus.${status}`, { defaultValue: status })
+                  : t("wizard.deployProgressTitle")}
           </strong>
         </div>
         <Badge
           className={
-            status === "deployed"
-              ? "success"
-              : status === "failed"
-                ? "danger"
-                : "warning"
+            status === "deployed" ? "success" : terminal ? "danger" : "warning"
           }
         >
           {t(`wizard.deployStatus.${status}`, { defaultValue: status })}
@@ -260,6 +246,7 @@ function DeploymentProgressPanel({
       <div className="row spread" style={{ marginTop: 8 }}>
         <div className="row" style={{ gap: 8 }}>
           {(status === "failed" ||
+            status === "partial_failed" ||
             status === "unverified" ||
             status === "waiting_host") && (
             <Button
@@ -384,7 +371,14 @@ export function InboundForm({
   });
   const submitModeRef = useRef<string>("deploy");
 
-  const [preview, setPreview] = useState<InboundPreviewResponse | null>(null);
+  const [previewResult, setPreview] = useState<{
+    request: object;
+    data?: InboundPreviewResponse;
+    error?: Error;
+  } | null>(null);
+  const [previewRetry, setPreviewRetry] = useState<{
+    request: object | null;
+  }>();
   const [activeDeploy, setActiveDeploy] = useState<{
     nodeId: number;
     inbound: Inbound;
@@ -418,84 +412,88 @@ export function InboundForm({
     };
   }, [generation, t]);
 
-  useEffect(() => {
-    if (!targetNodeId || !cap || !tr || !sec || activeDeploy) return;
-    let active = true;
-    const timer = window.setTimeout(async () => {
-      const cfg: Record<string, unknown> = {
-        transport: tr.type,
-        security: sec,
-      };
-      if (fields.flow) cfg.flow = fields.flow;
-      if (fields.sni || certificateName)
-        cfg.sni = fields.sni || certificateName;
-      if (fields.ss_method) cfg.ss_method = fields.ss_method;
-      if (fields.server_password) cfg.server_password = fields.server_password;
-      if (fields.default_uuid) cfg.default_uuid = fields.default_uuid;
-      if (fields.reality_dest) cfg.reality_dest = fields.reality_dest;
-      if (fields.reality_private_key)
-        cfg.reality_private_key = fields.reality_private_key;
-      if (fields.reality_public_key)
-        cfg.reality_public_key = fields.reality_public_key;
-      if (fields.reality_server_names) {
-        cfg.reality_server_names = normalizeSNIsForSubmit(
-          fields.reality_server_names,
-        );
-      }
-      if (fields.hy2_hop_ports) cfg.hy2_hop_ports = fields.hy2_hop_ports;
-      try {
-        const res = await api<InboundPreviewResponse>(
-          `nodes/${targetNodeId}/inbounds/preview`,
-          "POST",
-          {
-            id: item?.id ?? 0,
-            kernel_type: cap.type,
-            protocol: p,
-            name: name || "preview",
-            listen: listen || "0.0.0.0",
-            port: Number(port) || 0,
-            share_host: shareHost.trim(),
-            share_port: Number(sharePort) || 0,
-            cert_id: sec === "tls" ? certId : null,
-            enabled: true,
-            config_json: JSON.stringify(cfg),
-          },
-        );
-        if (active) setPreview(res);
-      } catch {
-        // Best-effort preview
-      }
-    }, 300);
-    return () => {
-      active = false;
-      window.clearTimeout(timer);
+  const previewRequest = useMemo(() => {
+    if (!targetNodeId || !cap || !tr || !sec || activeDeploy) return null;
+    const cfg: Record<string, unknown> = {
+      transport: tr.type,
+      security: sec,
+    };
+    if (fields.flow) cfg.flow = fields.flow;
+    if (fields.sni || certificateName) cfg.sni = fields.sni || certificateName;
+    if (fields.ss_method) cfg.ss_method = fields.ss_method;
+    if (fields.server_password) cfg.server_password = fields.server_password;
+    if (fields.default_uuid) cfg.default_uuid = fields.default_uuid;
+    if (fields.reality_dest) cfg.reality_dest = fields.reality_dest;
+    if (fields.reality_private_key)
+      cfg.reality_private_key = fields.reality_private_key;
+    if (fields.reality_public_key)
+      cfg.reality_public_key = fields.reality_public_key;
+    if (fields.reality_server_names) {
+      cfg.reality_server_names = normalizeSNIsForSubmit(
+        fields.reality_server_names,
+      );
+    }
+    if (fields.hy2_hop_ports) cfg.hy2_hop_ports = fields.hy2_hop_ports;
+    return {
+      nodeId: targetNodeId,
+      body: {
+        id: item?.id ?? 0,
+        kernel_type: cap.type,
+        protocol: p,
+        name: name || "preview",
+        listen: listen || "0.0.0.0",
+        port: Number(port) || 0,
+        share_host: shareHost.trim(),
+        share_port: Number(sharePort) || 0,
+        cert_id: sec === "tls" ? certId : null,
+        enabled: true,
+        config_json: JSON.stringify(cfg),
+      },
     };
   }, [
     targetNodeId,
     cap,
-    p,
     tr,
     sec,
+    activeDeploy,
+    fields,
+    certificateName,
+    item?.id,
+    name,
     port,
     listen,
     shareHost,
     sharePort,
     certId,
-    certificateName,
-    fields.flow,
-    fields.sni,
-    fields.ss_method,
-    fields.server_password,
-    fields.default_uuid,
-    fields.reality_dest,
-    fields.reality_private_key,
-    fields.reality_public_key,
-    fields.reality_server_names,
-    fields.hy2_hop_ports,
-    item?.id,
-    name,
-    activeDeploy,
+    p,
   ]);
+  const currentPreview =
+    previewResult?.request === previewRequest ? previewResult : null;
+  const preview = currentPreview?.data;
+  useEffect(() => {
+    if (!previewRequest) return;
+    let active = true;
+    const timer = window.setTimeout(
+      async () => {
+        try {
+          const data = await api<InboundPreviewResponse>(
+            `nodes/${previewRequest.nodeId}/inbounds/preview`,
+            "POST",
+            previewRequest.body,
+          );
+          if (active) setPreview({ request: previewRequest, data });
+        } catch (error) {
+          if (active)
+            setPreview({ request: previewRequest, error: error as Error });
+        }
+      },
+      previewRetry?.request === previewRequest ? 0 : 300,
+    );
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [previewRequest, previewRetry]);
 
   const credentials = credentialTypes(p, sec ?? "", method);
   const displayName =
@@ -642,6 +640,7 @@ export function InboundForm({
     const data = new FormData(event.currentTarget);
     const val = (key: string) => String(data.get(key) ?? "").trim();
     const isSaveOnly = !item && submitModeRef.current === "save_only";
+    if (!item && !isSaveOnly && !preview?.valid) return;
     if (!targetNodeId || !cap || !tr || !sec || !val("name"))
       return validate(t("invalid"), "proto");
     if (sec === "tls" && !val("cert_id") && !isSaveOnly)
@@ -1509,6 +1508,15 @@ export function InboundForm({
           </div>
         </div>
 
+        {currentPreview?.error && (
+          <ErrorState
+            error={currentPreview.error}
+            retry={() => {
+              setPreview(null);
+              setPreviewRetry({ request: previewRequest });
+            }}
+          />
+        )}
         {(validation ||
           !!preview?.errors?.filter((e) => e.field !== "port").length) && (
           <div className="wizardAlertStrip" role="alert">
@@ -1552,7 +1560,13 @@ export function InboundForm({
           <Button
             type="submit"
             className="primary"
-            disabled={!targetNodeId || !sec || generating || save.isPending}
+            disabled={
+              !targetNodeId ||
+              !sec ||
+              generating ||
+              save.isPending ||
+              (!item && !preview?.valid)
+            }
             onClick={() => {
               submitModeRef.current = primaryDeployMode;
             }}

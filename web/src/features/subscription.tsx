@@ -1,10 +1,14 @@
 import { useMutation } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { type PublicSubInfo, type User, api, client } from "../api";
+import { ApiError, type PublicSubInfo, type User, api, client } from "../api";
 import { ConfirmDialog } from "../components/common";
 import { Badge } from "../components/ui";
-export function useWrite(resource: string, done: () => void) {
+export function useWrite(
+  resource: string,
+  done: () => void,
+  invalidate?: () => Promise<unknown>,
+) {
   const { t } = useTranslation();
   return useMutation({
     mutationFn: ({
@@ -13,9 +17,22 @@ export function useWrite(resource: string, done: () => void) {
       body,
     }: { suffix?: string; method: string; body?: unknown }) =>
       api(resource + suffix, method, body),
-    onError: (e) => toast.error(e.message),
+    onError: (error) => {
+      if (
+        resource === "templates" &&
+        error instanceof ApiError &&
+        (error.status === 409 || error.code === "stale_revision")
+      ) {
+        void client.invalidateQueries({ queryKey: [resource] });
+        toast.error(t("templateConflict"));
+        return;
+      }
+      toast.error(error.message);
+    },
     onSuccess: async (_, vars) => {
-      await client.invalidateQueries({ queryKey: [resource] });
+      await (invalidate
+        ? invalidate()
+        : client.invalidateQueries({ queryKey: [resource] }));
       toast.success(t(vars.method === "DELETE" ? "deleted" : "saved"));
       done();
     },

@@ -17,6 +17,7 @@ import {
   createIdempotencyKey,
   useResource,
 } from "../api";
+import { HostMuteFields, useHostMute } from "../features/hosts/HostMuteModal";
 import { Button, Dialog, Input, Select, Switch } from "./ui";
 import "../features/hosts/access.css";
 
@@ -197,6 +198,7 @@ export function NodeForm({
   const { t, i18n } = useTranslation();
   const formId = useId();
   const isCreate = !n;
+  const mute = useHostMute(n);
   const hosts = useResource<Node[]>("nodes");
   const templates = useResource<HostTemplate[]>("host-templates", {
     enabled: isCreate,
@@ -234,7 +236,12 @@ export function NodeForm({
     useState<string>("reality_only");
 
   // Live preview state (duplicates, matched policies, template/clone preview)
-  const [preview, setPreview] = useState<NodePreviewResponse | null>(null);
+  const [previewResult, setPreview] = useState<{
+    source: string;
+    result: NodePreviewResponse;
+  } | null>(null);
+  const preview =
+    previewResult?.source === importValue ? previewResult.result : null;
   const [previewNonce, setPreviewNonce] = useState(0);
 
   const [review, setReview] = useState<{ impact: HostImpact; body: string }>();
@@ -365,7 +372,7 @@ export function NodeForm({
           source_type: wantSource ? parsedSource.type : "",
           source_id: wantSource ? parsedSource.id : 0,
         });
-        if (active) setPreview(res);
+        if (active) setPreview({ source: importValue, result: res });
       } catch {
         // Preview is best-effort assistance
       }
@@ -376,6 +383,7 @@ export function NodeForm({
     };
   }, [
     isCreate,
+    importValue,
     nameVal,
     hostVal,
     tagList,
@@ -628,6 +636,14 @@ export function NodeForm({
             payload.initialization = initSpec;
           }
         }
+        if (mute.dirty) {
+          try {
+            payload.alert_mute = mute.payload();
+          } catch (error) {
+            setActiveTab("basic");
+            throw error;
+          }
+        }
         const serialized = JSON.stringify(payload);
         if (
           n &&
@@ -685,6 +701,7 @@ export function NodeForm({
 
         if (isCreate && chosenAction === "continue") {
           setTagDraft("");
+          mute.reset();
           reset({
             name: "",
             host: "",
@@ -718,6 +735,7 @@ export function NodeForm({
             return;
           }
           if (e.code === "source_changed") {
+            setPreview(null);
             setPreviewNonce((v) => v + 1);
             toast.error(t("hostForm.sourceChangedRetry"));
             return;
@@ -788,7 +806,7 @@ export function NodeForm({
               type="submit"
               form={formId}
               className="primary"
-              disabled={isSubmitting || (!!n && !isDirty)}
+              disabled={isSubmitting || (!!n && !isDirty && !mute.dirty)}
             >
               {t(impact ? "hostForm.confirm" : "save")}
             </Button>
@@ -851,6 +869,7 @@ export function NodeForm({
                       value={importValue}
                       onChange={(e) => {
                         appliedSourceRef.current = "";
+                        setPreview(null);
                         setImportValue(e.target.value);
                       }}
                     >
@@ -1205,6 +1224,9 @@ export function NodeForm({
                 </section>
               )
             )}
+            <section className="omSection">
+              <HostMuteFields mute={mute} />
+            </section>
           </div>
 
           {/* TAB 2: 配额与计费 */}

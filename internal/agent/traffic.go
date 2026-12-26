@@ -18,7 +18,7 @@ import (
 
 type object = map[string]any
 
-func inject(kind string, raw []byte, version string, ids map[string]map[string]int64) ([]byte, error) {
+func inject(kind string, raw []byte, version string, ids map[string]map[string]int64, generation ...string) ([]byte, error) {
 	if kind != "singbox" && kind != "xray" {
 		return raw, nil
 	}
@@ -44,6 +44,9 @@ func inject(kind string, raw []byte, version string, ids map[string]map[string]i
 		}
 		exp["clash_api"] = object{"external_controller": addr, "secret": crypto.RandomHex(16)}
 	} else {
+		if len(generation) > 0 {
+			resolveXrayCertPaths(cfg, generation[0])
+		}
 		ins, _ := cfg["inbounds"].([]any)
 		cfg["inbounds"] = append(ins, object{"tag": "api-in", "protocol": "dokodemo-door", "listen": "127.0.0.1", "port": l.Addr().(*net.TCPAddr).Port, "settings": object{"address": "127.0.0.1"}})
 		cfg["stats"] = object{}
@@ -72,7 +75,8 @@ type key struct {
 	userID    int64
 }
 type connStat struct {
-	ID string
+	ID      string
+	sampled uint64
 	count
 	Metadata struct{ Inbound, InboundUser, InboundName, InboundTag, User string }
 }
@@ -85,17 +89,27 @@ const defaultMaxPendingSamples = 4096
 
 type TrafficCollector struct {
 	finalPoll       chan chan struct{}
+	streamSample    chan struct{}
+	streaming       bool
+	collectorError  string
+	failures        int
+	lastErrorLog    time.Time
+	retired         retiredConnections
 	statsEnabled    bool
 	seeded          bool
 	mu              sync.Mutex
 	pending         map[sampleKey]count
-	pendingHours    map[sampleKey]int64
+	buckets         map[sampleKey]int64
+	bucketWidth     int64
+	flush           chan<- struct{}
+	flushTaken      chan struct{}
 	maxPending      int
 	droppedSamples  int64
 	droppedUpload   int64
 	droppedDownload int64
 	lastDroppedAt   int64
 	prev            map[string]connStat
+	sampleID        uint64
 	nativeUsers     map[string]key
 	total, rate     count
 	last            time.Time
@@ -109,11 +123,9 @@ func (c *TrafficCollector) pendingLimit() int {
 	return defaultMaxPendingSamples
 }
 
-// Once the memory cap is reached, index one sample per identity per UTC
-// hour until the outbox drains. Never move bytes across a monthly reset.
-func (c *TrafficCollector) addHourly(k sampleKey, v count) {
-	hour := sampleKey{key: k.key, collectedAt: k.collectedAt / int64(time.Hour)}
-	if timestamp, ok := c.pendingHours[hour]; ok {
+func (c *TrafficCollector) addBucket(k sampleKey, v count) bool {
+	bucket := sampleKey{key: k.key, collectedAt: k.collectedAt / c.bucketWidth}
+	if timestamp, ok := c.buckets[bucket]; ok {
 		previous := sampleKey{key: k.key, collectedAt: timestamp}
 		old := c.pending[previous]
 		delete(c.pending, previous)
@@ -121,14 +133,11 @@ func (c *TrafficCollector) addHourly(k sampleKey, v count) {
 		v.Upload += old.Upload
 		v.Download += old.Download
 	} else if len(c.pending) >= c.pendingLimit() {
-		c.droppedSamples++
-		c.droppedUpload += v.Upload
-		c.droppedDownload += v.Download
-		c.lastDroppedAt = time.Now().Unix()
-		return
+		return false
 	}
-	c.pendingHours[hour] = k.collectedAt
+	c.buckets[bucket] = k.collectedAt
 	c.pending[k] = v
+	return true
 }
 
 func (c *TrafficCollector) addOutboxMetrics(st *p.TrafficOutboxStats) {
@@ -151,6 +160,18 @@ func (c *TrafficCollector) addAt(collectedAt int64, identity key, u, d int64) {
 	if u+d == 0 {
 		return
 	}
+	limit := c.pendingLimit()
+	if taken := c.flushTaken; taken != nil && len(c.pending) >= limit-1 {
+		c.mu.Unlock()
+		select {
+		case <-taken:
+		case <-time.After(100 * time.Millisecond):
+		}
+		c.mu.Lock()
+		if c.flushTaken == taken {
+			c.flushTaken = nil
+		}
+	}
 	if c.pending == nil {
 		c.pending = map[sampleKey]count{}
 	}
@@ -159,19 +180,40 @@ func (c *TrafficCollector) addAt(collectedAt int64, identity key, u, d int64) {
 		c.pending[k] = count{v.Upload + u, v.Download + d}
 		return
 	}
-	if c.pendingHours == nil && len(c.pending) < c.pendingLimit() {
+	if c.buckets == nil && len(c.pending) < limit {
 		c.pending[k] = count{u, d}
+		if c.flush != nil && len(c.pending) == max(1, limit/2) {
+			c.flushTaken = make(chan struct{})
+			select {
+			case c.flush <- struct{}{}:
+			default:
+			}
+		}
 		return
 	}
-	if c.pendingHours == nil {
+	value := count{u, d}
+	if c.buckets != nil && c.addBucket(k, value) {
+		return
+	}
+	for _, width := range [...]time.Duration{time.Second, 5 * time.Second, 15 * time.Second} {
+		if int64(width) <= c.bucketWidth {
+			continue
+		}
+		c.bucketWidth = int64(width)
 		previous := c.pending
 		c.pending = make(map[sampleKey]count, len(previous))
-		c.pendingHours = make(map[sampleKey]int64, len(previous))
+		c.buckets = make(map[sampleKey]int64, len(previous))
 		for sample, value := range previous {
-			c.addHourly(sample, value)
+			c.addBucket(sample, value)
+		}
+		if c.addBucket(k, value) {
+			return
 		}
 	}
-	c.addHourly(k, count{u, d})
+	c.droppedSamples++
+	c.droppedUpload += u
+	c.droppedDownload += d
+	c.lastDroppedAt = time.Now().Unix()
 }
 func (c *TrafficCollector) rates(u, d int64) {
 	now := time.Now()
@@ -202,45 +244,48 @@ func identity(v connStat) key {
 func (c *TrafficCollector) sample(s snapshot) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.statsEnabled {
+	if c.prev == nil {
 		c.prev = make(map[string]connStat, len(s.Connections))
-		for _, v := range s.Connections {
-			c.prev[v.ID] = v
-		}
-		// Clash provides node rates for both API generations.
-		if c.seeded {
-			c.rates(delta(s.UploadTotal, c.total.Upload), delta(s.DownloadTotal, c.total.Download))
-		}
-		c.total = count{s.UploadTotal, s.DownloadTotal}
-		c.seeded = true
-		return
 	}
-	if !c.seeded {
-		c.prev = map[string]connStat{}
-		for _, v := range s.Connections {
-			c.prev[v.ID] = v
-		}
-		c.total = count{s.UploadTotal, s.DownloadTotal}
-		c.seeded = true
-		c.last = time.Now()
-		return
-	}
-	next := map[string]connStat{}
+	c.sampleID++
 	collectedAt := time.Now().UnixNano()
 	var up, down int64
+	var present int
 	for _, v := range s.Connections {
 		old := c.prev[v.ID]
-		u, d := delta(v.Upload, old.Upload), delta(v.Download, old.Download)
-		c.addAt(collectedAt, identity(v), u, d)
-		up += u
-		down += d
-		next[v.ID] = v
+		if old.sampled != c.sampleID {
+			present++
+		}
+		if c.seeded && !c.statsEnabled {
+			u, d := delta(v.Upload, old.Upload), delta(v.Download, old.Download)
+			c.addAt(collectedAt, identity(v), u, d)
+			up += u
+			down += d
+		}
+		v.sampled = c.sampleID
+		c.prev[v.ID] = v
+	}
+	if len(c.prev) > present {
+		for id, entry := range c.prev {
+			if entry.sampled != c.sampleID {
+				delete(c.prev, id)
+			}
+		}
 	}
 	u, d := delta(s.UploadTotal, c.total.Upload), delta(s.DownloadTotal, c.total.Download)
-	c.addAt(collectedAt, key{}, max(0, u-up), max(0, d-down))
-	c.rates(max(up, u), max(down, d))
+	if c.seeded {
+		if !c.statsEnabled {
+			c.addAt(collectedAt, key{}, max(0, u-up), max(0, d-down))
+		}
+		c.rates(max(up, u), max(down, d))
+	} else {
+		c.last = time.Now()
+		c.seeded = true
+	}
+	if !c.statsEnabled {
+		c.finishStreamSample()
+	}
 	c.total = count{s.UploadTotal, s.DownloadTotal}
-	c.prev = next
 }
 func (c *TrafficCollector) clash(ctx context.Context, addr, secret string) {
 	for ctx.Err() == nil {
@@ -251,13 +296,19 @@ func (c *TrafficCollector) clash(ctx context.Context, addr, secret string) {
 			for {
 				var s snapshot
 				ws.SetReadDeadline(time.Now().Add(5 * time.Second))
-				if ws.ReadJSON(&s) != nil {
+				if e = ws.ReadJSON(&s); e != nil {
 					break
 				}
 				c.sample(s)
+				if !c.statsEnabled {
+					c.recordResult(nil)
+				}
 			}
 			stop()
 			ws.Close()
+		}
+		if !c.statsEnabled && ctx.Err() == nil {
+			c.recordResult(e)
 		}
 		select {
 		case <-ctx.Done():
@@ -349,7 +400,7 @@ func (c *TrafficCollector) run(ctx context.Context, kind, bin string, raw []byte
 	if !loopback(addr) {
 		return
 	}
-	statsAddr, _, _ := cfg.endpoint()
+	statsAddr, _, native := cfg.endpoint()
 	c.mu.Lock()
 	c.seeded = false
 	c.prev = nil
@@ -358,6 +409,8 @@ func (c *TrafficCollector) run(ctx context.Context, kind, bin string, raw []byte
 	c.last = time.Now()
 	c.addr, c.secret = addr, secret
 	c.statsEnabled = statsAddr != "" && loopback(statsAddr)
+	c.streaming = kind == "singbox" && secret != "" && (native || !c.statsEnabled)
+	c.collectorError, c.failures = "", 0
 	c.mu.Unlock()
 	defer func() {
 		c.mu.Lock()
@@ -367,6 +420,9 @@ func (c *TrafficCollector) run(ctx context.Context, kind, bin string, raw []byte
 		c.addr = ""
 		c.secret = ""
 		c.statsEnabled = false
+		c.streaming = false
+		c.finishStreamSample()
+		c.retired = retiredConnections{}
 		c.mu.Unlock()
 	}()
 	if kind == "singbox" && secret != "" {

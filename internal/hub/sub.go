@@ -2,6 +2,7 @@ package hub
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -483,17 +484,8 @@ func (s *Server) previewSubscription(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, err
 		}
-		if _, _, err = renderSubscriptionTemplate(req.Format, eps, tpl, sub.RenderOptions{AutoRegionGroups: settings.SubAutoRegionGroups}); err != nil {
-			return nil, err
-		}
-		if tpl.RulesJSON != "" {
-			rules, err := sub.ParseVisualRules(tpl.RulesJSON)
-			if err != nil {
-				return nil, err
-			}
-			eps = sub.OrderEndpoints(eps, rules)
-		}
-		return sub.ClientNames(req.Format, eps), nil
+		_, names, err := renderSubscriptionNames(req.Format, eps, tpl, sub.RenderOptions{AutoRegionGroups: settings.SubAutoRegionGroups})
+		return names, err
 	}
 	before, err := names(u, false)
 	if err != nil {
@@ -564,16 +556,23 @@ func (s *Server) previewSubscription(w http.ResponseWriter, r *http.Request) {
 	reply(w, 200, map[string][]string{"before": before, "after": after})
 }
 
-func renderSubscriptionTemplate(f string, eps []sub.Endpoint, t model.SubTemplate, opts sub.RenderOptions) ([]byte, int, error) {
-	if t.RulesJSON == "" {
-		return sub.RenderWithOptions(f, eps, t.Content, opts)
+func renderSubscriptionTemplate(format string, eps []sub.Endpoint, template model.SubTemplate, opts sub.RenderOptions) ([]byte, int, error) {
+	if template.RulesJSON == "" {
+		return sub.RenderWithOptions(format, eps, template.Content, opts)
 	}
-	rules, err := sub.ParseVisualRules(t.RulesJSON)
-	if err != nil {
-		return nil, 0, err
-	}
-	data, names, _, _, err := sub.RenderWithVisualRules(f, eps, t.Content, rules, opts)
+	data, names, err := renderSubscriptionNames(format, eps, template, opts)
 	return data, len(names), err
+}
+
+func renderSubscriptionNames(format string, eps []sub.Endpoint, template model.SubTemplate, opts sub.RenderOptions) ([]byte, []string, error) {
+	var rules model.SubVisualRules
+	if template.RulesJSON != "" {
+		if err := json.Unmarshal([]byte(template.RulesJSON), &rules); err != nil {
+			return nil, nil, err
+		}
+	}
+	data, names, _, _, err := sub.RenderWithVisualRules(format, eps, template.Content, rules, opts)
+	return data, names, err
 }
 func (s *Server) resolveSubscriptionTemplate(format string, u model.User, requested string) (model.SubTemplate, error) {
 	switch format {

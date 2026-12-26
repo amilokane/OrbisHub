@@ -48,16 +48,17 @@ func (d *accessDelivery) advance() {
 	d.sent = time.Time{}
 }
 
-func (d *accessDelivery) accept(reply p.Envelope) {
+func (d *accessDelivery) accept(reply p.Envelope) bool {
 	if d.id == "" || reply.RequestID != d.id {
-		return
+		return false
 	}
 	var ack p.CommandAckPayload
 	if json.Unmarshal(reply.Payload, &ack) != nil || !ack.OK {
 		d.failed()
-		return
+		return false
 	}
 	d.advance()
+	return true
 }
 
 func (d *accessDelivery) send(s *MultiKernelSupervisor, receipts bool, send func(p.Envelope) error) error {

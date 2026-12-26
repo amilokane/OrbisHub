@@ -473,11 +473,30 @@ func (s *Server) inbounds(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	status := 201
-	if r.Method == "POST" {
-		v, e = s.store.CreateInboundWithPendingPublishState(v)
+	status := http.StatusCreated
+	session := s.WS.currentPeer(n)
+	epoch := s.restoreEpoch.Load()
+	install := false
+	var dep model.InboundDeployment
+	if r.Method == http.MethodPost {
+		plan := db.InboundPlan{Inbounds: []model.Inbound{v}, Deployment: model.InboundDeployment{NodeID: n}, CertFingerprint: certFP,
+			AdminID: actor.ID, Scope: "single_inbound", Key: idemKey, RequestHash: reqHash,
+			Result: func(created []model.Inbound, _ model.InboundDeployment) any { return created[0] }}
+		if v.Enabled {
+			plan.Deployment.Kind = "single"
+			plan.Deployment.Status, plan.ItemStatus = "syncing", "syncing"
+			if session == nil || !isKernelInstalled(targetNode, v.KernelType) {
+				plan.Deployment.Status, plan.ItemStatus = "waiting_host", "waiting"
+				install = session != nil && deployMode == "install_and_deploy"
+			}
+		}
+		var created []model.Inbound
+		created, dep, e = s.store.CommitInboundPlan(r.Context(), plan)
+		if e == nil {
+			v = created[0]
+		}
 	} else {
-		status = 200
+		status = http.StatusOK
 		v.UpdatedAt = old.UpdatedAt
 		if v.Enabled {
 			e = s.store.UpdateInboundWithPendingPublishState(v, certFP)
@@ -487,81 +506,24 @@ func (s *Server) inbounds(w http.ResponseWriter, r *http.Request) {
 		if e == nil {
 			v, e = s.store.GetInbound(id)
 		}
+		if v.Enabled {
+			v.PublishStatus = model.PublishStatusPending
+			v.Isolated = false
+		}
 	}
 	if e != nil {
 		result(w, nil, e)
 		return
 	}
-	// Batch H / J publish gate & deployment tracking:
-	// Every newly created or modified enabled inbound must pass ConfigAck + running Heartbeat
-	// before becoming published in subscriptions or share URIs.
-	var depID int64
-	if v.Enabled {
-		depStatus := "syncing"
-		itemStatus := "syncing"
-		nodeOnline := s.WS.online(v.NodeID)
-		kernelInstalled := isKernelInstalled(targetNode, v.KernelType)
-		if !nodeOnline {
-			depStatus = "waiting_host"
-			itemStatus = "waiting"
-		} else if !kernelInstalled {
-			if deployMode == "install_and_deploy" {
-				depStatus = "installing_kernel"
-				itemStatus = "waiting"
-			} else {
-				depStatus = "waiting_host"
-				itemStatus = "waiting"
-			}
-		}
-		if r.Method == http.MethodPost {
-			dep, derr := s.store.CreateInboundDeployment(model.InboundDeployment{
-				NodeID: v.NodeID,
-				Kind:   "single",
-				Status: depStatus,
-				Items: []model.InboundDeploymentItem{
-					{
-						NodeID:          v.NodeID,
-						InboundID:       v.ID,
-						Name:            v.Name,
-						KernelType:      v.KernelType,
-						Protocol:        v.Protocol,
-						Port:            v.Port,
-						Status:          itemStatus,
-						PublishStatus:   model.PublishStatusPending,
-						CertFingerprint: certFP,
-					},
-				},
-			})
-			if derr == nil {
-				depID = dep.ID
-				v.DeploymentID = dep.ID
-				v.PublishStatus = model.PublishStatusPending
-			}
-		} else {
-			v.PublishStatus = model.PublishStatusPending
-			v.Isolated = false
-		}
-		if r.Method == http.MethodPost && deployMode == "install_and_deploy" && nodeOnline && !kernelInstalled {
-			nodeID := v.NodeID
-			kType := v.KernelType
-			dID := depID
-			s.goBackground(func() { s.installKernelAndDeploy(nodeID, kType, dID) })
-		} else {
-			s.syncEntries(append(entries, v))
-		}
-	} else {
-		if r.Method == http.MethodPost {
-			v.PublishStatus = model.PublishStatusPending
-		} else {
-			s.syncEntries(append(entries, v))
-		}
+	if install {
+		s.goBackground(func() { s.installKernelAndDeploy(epoch, session, dep, v.KernelType) })
+	} else if v.Enabled || r.Method != http.MethodPost {
+		s.syncEntries(append(entries, v))
 	}
 	if v.Protocol == "hysteria2" || old.Protocol == "hysteria2" {
 		s.syncNodePortHoppingAsync(v.NodeID)
 	}
-	if r.Method == http.MethodPost && idemKey != "" {
-		_ = s.store.SaveInboundIdempotency(actor.ID, "single_inbound", n, idemKey, reqHash, depID, v)
-	}
+
 	reply(w, status, v)
 }
 
@@ -763,9 +725,11 @@ func (s *Server) SyncNodeKernelConfig(ctx context.Context, id int64, t string) (
 }
 
 func (s *Server) syncPeerKernel(ctx context.Context, id int64, t string, session *peer) (string, error) {
-	lock := &s.syncLocks[uint64(id)%32]
-	lock.Lock()
-	defer lock.Unlock()
+	unlock, err := s.syncLocks.acquire(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	return s.syncKernelLocked(ctx, id, t, session, false, &nodeRenderInputs{})
 }
 
@@ -775,10 +739,13 @@ func (s *Server) syncKernelLocked(ctx context.Context, id int64, t string, sessi
 }
 
 func (s *Server) syncKernelWithOptions(ctx context.Context, id int64, t string, session *peer, compare bool, inputs *nodeRenderInputs, allowIsolate bool) (hash string, err error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	epoch := s.restoreEpoch.Load()
 	m := s.WS
 	m.mu.Lock()
-	if session == nil || m.peers[id] != session || session.stopping {
+	if session == nil || session.epoch != epoch || m.peers[id] != session || session.stopping {
 		m.mu.Unlock()
 		return "", errors.New("node is offline or stopping")
 	}
@@ -890,6 +857,9 @@ func (s *Server) syncKernelWithOptions(ctx context.Context, id int64, t string, 
 		}
 	}
 	failure = "persist"
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	fresh, e := s.store.MarkPlanInboundsSyncing(id, t, plan.inboundRevisions, v.ConfigHash)
 	if e != nil {
 		return "", e
@@ -999,9 +969,8 @@ func (s *Server) syncKernelWithOptions(ctx context.Context, id int64, t string, 
 		s.goBackground(func() {
 			rctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
-			lock := &s.syncLocks[uint64(id)%32]
-			lock.Lock()
-			defer lock.Unlock()
+			unlock := s.syncLocks.lock(id)
+			defer unlock()
 			_, _ = s.syncKernelWithOptions(rctx, id, t, session, false, &nodeRenderInputs{}, false)
 		})
 	}
@@ -1012,9 +981,8 @@ func (s *Server) syncKernelWithOptions(ctx context.Context, id int64, t string, 
 }
 
 func (s *Server) isolateRejectedPlanInbounds(id int64, t string, session *peer, failedPlan renderedRuntimePlan, failedHash, fallbackErr string) {
-	lock := &s.syncLocks[uint64(id)%32]
-	lock.Lock()
-	defer lock.Unlock()
+	unlock := s.syncLocks.lock(id)
+	defer unlock()
 
 	epoch := s.restoreEpoch.Load()
 	if s.WS.currentPeer(id) != session {

@@ -288,9 +288,9 @@ func (s *Server) processTelegramUpdate(ctx context.Context, source model.Telegra
 		return
 	}
 	switch cmd {
-	case "/user", "/reset", "/backup", "/status", "/nodes":
+	case "/user", "/reset", "/backup", "/status", "/nodes", "/mute", "/unmute":
 		entry := model.AuditLog{Actor: "telegram:" + admin.id, Action: "telegram_" + strings.TrimPrefix(cmd, "/"), Status: "ok"}
-		if cmd == "/user" || cmd == "/reset" {
+		if cmd == "/user" || cmd == "/reset" || cmd == "/mute" || cmd == "/unmute" {
 			entry.Target = arg
 		} else if cmd == "/backup" {
 			entry.Target = strings.Join(admin.backupTargets, ",")
@@ -386,7 +386,9 @@ func (s *Server) handleTelegramCommand(ctx context.Context, cmd, arg string, adm
 	case "/start", "/help":
 		return "<b>OrbisHub 控制台指令</b>\n\n" +
 			"• <code>/status</code> — 查看机群概览与实时速率\n" +
-			"• <code>/nodes</code> — 列出各主机在线状态与流量\n" +
+			"• <code>/nodes</code> — 查看主机 ID、在线状态、流量与静音状态\n" +
+			"• " + telegramMuteUsage + " — 默认永久静音波动，保留流量及到期提醒；all 静音全部主机告警。例：<code>/mute 3 24h all</code>\n" +
+			"• <code>/unmute &lt;主机ID或名称&gt;</code> — 恢复主机通知\n" +
 			"• <code>/user &lt;用户名&gt;</code> — 查看用户配额、到期与活跃 IP\n" +
 			"• <code>/reset &lt;用户名&gt;</code> — 重置用户流量并解除临时熔断\n" +
 			"• <code>/backup</code> — 立即备份到已配置的目标", true
@@ -430,6 +432,7 @@ func (s *Server) handleTelegramCommand(ctx context.Context, cmd, arg string, adm
 		}
 		var b strings.Builder
 		b.WriteString("<b>🖥 主机列表</b>\n")
+		nowUnix := time.Now().Unix()
 		for i := range ns {
 			s.WS.merge(&ns[i])
 			dot := "⚪"
@@ -442,9 +445,14 @@ func (s *Server) handleTelegramCommand(ctx context.Context, cmd, arg string, adm
 			if ns[i].TrafficLimit > 0 {
 				quota += " / " + notify.FormatBytes(ns[i].TrafficLimit)
 			}
-			fmt.Fprintf(&b, "\n%s <b>%s</b> · <code>%s</code>", dot, html.EscapeString(ns[i].Name), quota)
+			fmt.Fprintf(&b, "\n%s #%d <b>%s</b> · <code>%s</code>", dot, ns[i].ID, html.EscapeString(ns[i].Name), quota)
+			if ns[i].AlertMute.Active(nowUnix) {
+				b.WriteString(" · 🔕 " + telegramMuteLabel(ns[i].AlertMute))
+			}
 		}
 		return b.String(), true
+	case "/mute", "/unmute":
+		return s.telegramNodeMute(cmd, arg, admin)
 	case "/user", "/reset":
 		if arg == "" {
 			return "用法：<code>" + cmd + " &lt;用户名&gt;</code>", false
@@ -507,15 +515,19 @@ func (s *Server) handleTelegramCommand(ctx context.Context, cmd, arg string, adm
 			s.gate.Unlock()
 			return "⚠️ 用户已变更，请重新查询", false
 		}
-		if err = s.store.ResetAndUnsuspendUser(cur.ID, arg); err != nil {
+		if ambiguousAccountTarget(cur) {
+			s.gate.Unlock()
+			return "⚠️ 请在控制台选择具体的分组或节点配额进行重置。", false
+		}
+		next, err := resetAccountQuota(s.store, cur, true)
+		if err != nil {
 			s.gate.Unlock()
 			return "⚠️ 重置失败", false
 		}
 		if s.ipGuard != nil {
 			s.ipGuard.clearUser(cur.ID)
 		}
-		next := cur
-		next.TrafficUsed, next.UploadUsed, next.DownloadUsed, next.SuspendedUntil = 0, 0, 0, 0
+
 		s.recordUserActivity(nil, cur.ID, cur.Username, "admin", "tg_reset", "traffic reset & unsuspended via Telegram Bot")
 		s.gate.Unlock()
 		s.goBackground(func() { s.syncUser(cur, next, true, epoch) })
@@ -529,6 +541,156 @@ func (s *Server) handleTelegramCommand(ctx context.Context, cmd, arg string, adm
 	default:
 		return "未知指令，请发送 <code>/help</code> 查看支持的命令。", false
 	}
+}
+
+const telegramMuteUsage = "<code>/mute &lt;主机ID或名称&gt; [30m|1h|6h|24h|7d|forever] [noise|all]</code>"
+
+func telegramMuteLabel(mute *model.NodeAlertMute) string {
+	label := "静音波动"
+	if mute.Mode == model.AlertMuteAll {
+		label = "全部静音"
+	}
+	if mute.Until == 0 {
+		return label + "（永久）"
+	}
+	return label + "（至 " + time.Unix(mute.Until, 0).Format("2006-01-02 15:04:05 MST") + "）"
+}
+
+func parseTelegramMute(arg string) (string, string, time.Duration, bool) {
+	target := strings.TrimSpace(arg)
+	fields := strings.Fields(target)
+	mode := model.AlertMuteOff
+	var duration time.Duration
+	hasDuration := false
+options:
+	for len(fields) > 1 {
+		last := fields[len(fields)-1]
+		token := strings.ToLower(last)
+		switch token {
+		case "noise", "波动", "all", "全部":
+			if mode != model.AlertMuteOff {
+				return "", "", 0, false
+			}
+			mode = model.AlertMuteNoise
+			if token == "all" || token == "全部" {
+				mode = model.AlertMuteAll
+			}
+		case "forever", "永久":
+			if hasDuration {
+				return "", "", 0, false
+			}
+			hasDuration = true
+		default:
+			if len(token) < 2 || token[0] < '0' || token[0] > '9' {
+				break options
+			}
+			unit := map[byte]time.Duration{'m': time.Minute, 'h': time.Hour, 'd': 24 * time.Hour}[token[len(token)-1]]
+			if unit == 0 {
+				break options
+			}
+			count, err := strconv.ParseUint(token[:len(token)-1], 10, 32)
+			if hasDuration || err != nil || count == 0 || count > uint64(365*24*time.Hour/unit) {
+				return "", "", 0, false
+			}
+			duration = time.Duration(count) * unit
+			hasDuration = true
+		}
+		target = strings.TrimSpace(strings.TrimSuffix(target, last))
+		fields = fields[:len(fields)-1]
+	}
+	if mode == model.AlertMuteOff {
+		mode = model.AlertMuteNoise
+	}
+	return target, mode, duration, target != ""
+}
+
+func (s *Server) telegramNodeID(target string) (int64, string) {
+	if id, err := strconv.ParseInt(strings.TrimPrefix(target, "#"), 10, 64); err == nil {
+		return id, ""
+	}
+	nodes, err := s.store.ListNodes()
+	if err != nil {
+		return 0, "⚠️ 查询主机失败"
+	}
+	var exact, folded []int64
+	for _, node := range nodes {
+		if node.Name == target {
+			exact = append(exact, node.ID)
+		} else if strings.EqualFold(node.Name, target) {
+			folded = append(folded, node.ID)
+		}
+	}
+	if len(exact) == 0 {
+		exact = folded
+	}
+	switch len(exact) {
+	case 0:
+		return 0, "未找到主机：<code>" + html.EscapeString(target) + "</code>。请检查参数，或用 /nodes 查看主机 ID。"
+	case 1:
+		return exact[0], ""
+	default:
+		return 0, "匹配到多台同名主机，请用 /nodes 查看主机 ID 后重试。"
+	}
+}
+
+func (s *Server) telegramNodeMute(cmd, arg string, admin *telegramAdmin) (string, bool) {
+	target := strings.TrimSpace(arg)
+	var mode string
+	var duration time.Duration
+	if cmd == "/mute" {
+		var valid bool
+		target, mode, duration, valid = parseTelegramMute(arg)
+		if !valid {
+			return "用法：" + telegramMuteUsage + "。时长为 1 分钟至 365 天的整数分钟、小时或天，或永久。", false
+		}
+	} else if target == "" {
+		return "用法：<code>/unmute &lt;主机ID或名称&gt;</code>", false
+	}
+	s.gate.Lock()
+	defer s.gate.Unlock()
+	if s.restoreEpoch.Load() != admin.epoch {
+		return "⚠️ 数据已恢复，请重新查询", false
+	}
+	current, err := s.cachedSettings()
+	if err != nil || !admin.authorized(current.Telegram) {
+		return "", false
+	}
+	id, message := s.telegramNodeID(target)
+	if message != "" {
+		return message, false
+	}
+	cur, err := s.store.GetNode(id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "未找到主机：<code>" + html.EscapeString(target) + "</code>。请用 /nodes 查看主机 ID。", false
+	}
+	if err != nil {
+		return "⚠️ 查询主机失败", false
+	}
+	now := time.Now()
+	name := fmt.Sprintf("<b>%s</b> (#%d)", html.EscapeString(cur.Name), cur.ID)
+	wasMuted := cur.AlertMute.Active(now.Unix())
+	if cmd == "/unmute" {
+		if cur.AlertMute == nil {
+			return name + " 当前未静音。", true
+		}
+		cur.AlertMute = nil
+	} else {
+		cur.AlertMute = &model.NodeAlertMute{Mode: mode}
+		if duration > 0 {
+			cur.AlertMute.Until = now.Add(duration).Unix()
+		}
+	}
+	if err := s.store.UpdateNode(cur); err != nil {
+		return "⚠️ 更新主机静音设置失败", false
+	}
+	if cur.AlertMute == nil && !wasMuted {
+		return name + " 当前未静音。", true
+	}
+	s.clearOfflineAlert(cur.ID)
+	if cur.AlertMute == nil {
+		return "🔔 " + name + " 已取消静音，恢复通知。", true
+	}
+	return fmt.Sprintf("🔕 %s 已设置%s。\n恢复通知：<code>/unmute %d</code>", name, telegramMuteLabel(cur.AlertMute), cur.ID), true
 }
 
 func telegramStatusDot(status string, expireAt, nowUnix int64) string {

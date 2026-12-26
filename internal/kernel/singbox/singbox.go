@@ -304,8 +304,11 @@ func buildSingboxDNS(custom []string, ipStrategy string) (obj, string, error) {
 					}
 				}
 				srv["server_port"] = port
-				if u.Path != "" && u.Path != "/dns-query" {
-					srv["path"] = u.Path
+				if u.Path == "" {
+					u.Path = "/dns-query"
+				}
+				if path := u.RequestURI(); path != "/dns-query" {
+					srv["path"] = path
 				}
 			} else {
 				srv["type"] = "tls"

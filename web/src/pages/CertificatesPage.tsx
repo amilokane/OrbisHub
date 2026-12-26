@@ -1,10 +1,10 @@
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
-import { type Certificate, api, client, useResource } from "../api";
+import { type Certificate, api, client } from "../api";
 import {
   ConfirmDialog,
   EmptyState,
@@ -35,12 +35,12 @@ const certificateStatuses = [
 ] as const;
 export default function CertificatesPage() {
   const { t } = useTranslation();
-  const q = useResource<Certificate[]>("certificates");
-  useEffect(() => {
-    if (!q.data?.some((cert) => cert.sync_status === "pending")) return;
-    const timer = window.setTimeout(() => void q.refetch(), 3000);
-    return () => window.clearTimeout(timer);
-  }, [q.data, q.refetch]);
+  const q = useQuery({
+    queryKey: ["certificates"],
+    queryFn: () => api<Certificate[]>("certificates"),
+    refetchInterval: ({ state }) =>
+      state.data?.some((cert) => cert.sync_status === "pending") ? 3000 : false,
+  });
   const [params, setParams] = useSearchParams();
   const focused = q.data?.find(
     (cert) => String(cert.id) === params.get("certificate"),

@@ -278,12 +278,12 @@ func probeSingleRealitySNI(ctx context.Context, job sniProbeJob, timeout time.Du
 		return res
 	}
 
-	if checkHTTP {
-		if probeRealityHTTPHead(ctx, &res, min(timeout, 2500*time.Millisecond), allowLocal) {
-			return res
-		}
+	probeCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if checkHTTP && probeRealityHTTPHead(probeCtx, &res, allowLocal) {
+		return res
 	}
-	dialer := &net.Dialer{Timeout: timeout}
+	dialer := &net.Dialer{}
 	if !allowLocal {
 		dialer.Control = checkProbeAddress
 	}
@@ -294,9 +294,6 @@ func probeSingleRealitySNI(ctx context.Context, job sniProbeJob, timeout time.Du
 		MinVersion: tls.VersionTLS12,
 		RootCAs:    realityProbeRootCAs,
 	}
-
-	probeCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 
 	start := time.Now()
 	rawConn, err := dialer.DialContext(probeCtx, "tcp", addr)
@@ -337,8 +334,9 @@ func setRealityTLS(res *p.RealitySNIProbeResult, state tls.ConnectionState, elap
 	res.OK = state.Version == tls.VersionTLS13 && res.ALPN == "h2"
 }
 
-func probeRealityHTTPHead(ctx context.Context, res *p.RealitySNIProbeResult, timeout time.Duration, allowLocal bool) bool {
-	dialer := &net.Dialer{Timeout: timeout}
+func probeRealityHTTPHead(ctx context.Context, res *p.RealitySNIProbeResult, allowLocal bool) bool {
+	deadline, _ := ctx.Deadline()
+	dialer := &net.Dialer{Deadline: deadline}
 	if !allowLocal {
 		dialer.Control = checkProbeAddress
 	}
@@ -346,7 +344,7 @@ func probeRealityHTTPHead(ctx context.Context, res *p.RealitySNIProbeResult, tim
 		DisableKeepAlives: true, ForceAttemptHTTP2: true,
 		TLSClientConfig:     &tls.Config{RootCAs: realityProbeRootCAs, MinVersion: tls.VersionTLS12},
 		DialContext:         dialer.DialContext,
-		TLSHandshakeTimeout: timeout,
+		TLSHandshakeTimeout: time.Until(deadline),
 	}
 	if port := realityProbeDialPort; port != "443" {
 		tr.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
@@ -361,14 +359,11 @@ func probeRealityHTTPHead(ctx context.Context, res *p.RealitySNIProbeResult, tim
 
 	client := &http.Client{
 		Transport: tr,
-		Timeout:   timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
 	}
-	reqCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodHead, "https://"+res.Domain+"/", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, "https://"+res.Domain+"/", nil)
 	if err != nil {
 		return false
 	}
@@ -411,14 +406,14 @@ func probeRealityHTTPHead(ctx context.Context, res *p.RealitySNIProbeResult, tim
 	}
 	mu.Unlock()
 	if err != nil {
-		if !handshakeOK {
-			if os.IsTimeout(err) || reqCtx.Err() != nil {
-				res.Error = "timeout"
-			} else {
-				res.Error = err.Error()
-			}
+		if handshakeOK {
+			return true
 		}
-		return true
+		if ctx.Err() != nil {
+			res.Error = "timeout"
+			return true
+		}
+		return false
 	}
 	resp.Body.Close()
 	res.HTTPStatus = resp.StatusCode

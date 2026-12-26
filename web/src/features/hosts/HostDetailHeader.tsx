@@ -14,6 +14,7 @@ import {
   expirySummary,
   hostNetworkSummary,
 } from "./HostDetailTelemetry";
+import { HostMuteBadge } from "./HostMuteModal";
 import { HostRoleBadges } from "./HostRoleBadges";
 import {
   AgentInfo,
@@ -180,6 +181,7 @@ export function HostDetailHeader({
               })}
             </Badge>
           )}
+          <HostMuteBadge node={node} onClick={() => onAction("mute")} />
           <HostRoleBadges node={node} />
           <HostLifecycleBadge node={node} />
           <HostPendingAction node={node} />

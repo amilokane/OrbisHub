@@ -342,29 +342,24 @@ func (s *Server) syncNodeDDNS(parent context.Context, nodeID int64, force bool) 
 	})
 	nowUnix := time.Now().Unix()
 	cfg.LastCheckedAt = nowUnix
-	if err != nil {
-		cfg.LastError = err.Error()
-		_, _, _, applied, _ := s.persistDDNSOutcome(nodeID, epoch, orig, "", cfg)
-		if applied && !force {
-			s.notifyDDNSError(n, cfg.LastError)
+	recordFailure := func(reason string) {
+		cfg.LastError = reason
+		updated, _, _, applied, persistErr := s.persistDDNSOutcome(nodeID, epoch, orig, "", cfg)
+		if persistErr == nil && applied && !force {
+			s.notifyDDNSError(updated, reason)
 		}
+	}
+	if err != nil {
+		recordFailure(err.Error())
 		return n, false, err
 	}
 	var resp p.DetectPublicIPAckPayload
 	if err := json.Unmarshal(ack.Payload, &resp); err != nil {
-		cfg.LastError = "invalid IP detect response"
-		_, _, _, applied, _ := s.persistDDNSOutcome(nodeID, epoch, orig, "", cfg)
-		if applied && !force {
-			s.notifyDDNSError(n, cfg.LastError)
-		}
+		recordFailure("invalid IP detect response")
 		return n, false, errors.New(cfg.LastError)
 	}
 	if !resp.OK {
-		cfg.LastError = resp.Error
-		_, _, _, applied, _ := s.persistDDNSOutcome(nodeID, epoch, orig, "", cfg)
-		if applied && !force {
-			s.notifyDDNSError(n, cfg.LastError)
-		}
+		recordFailure(resp.Error)
 		return n, false, errors.New(resp.Error)
 	}
 
@@ -385,11 +380,7 @@ func (s *Server) syncNodeDDNS(parent context.Context, nodeID int64, force bool) 
 		if writeV4 || writeV6 {
 			prov, creds, _, err := s.resolveDDNSCredentials(nodeID, &cfg, nil)
 			if err != nil {
-				cfg.LastError = err.Error()
-				_, _, _, applied, _ := s.persistDDNSOutcome(nodeID, epoch, orig, "", cfg)
-				if applied && !force {
-					s.notifyDDNSError(n, err.Error())
-				}
+				recordFailure(err.Error())
 				return n, false, err
 			}
 			if prov == "" {
@@ -455,7 +446,7 @@ func (s *Server) syncNodeDDNS(parent context.Context, nodeID int64, force bool) 
 			return n, hostUpdated, persistErr
 		}
 		if applied && !force {
-			s.notifyDDNSError(n, cfg.LastError)
+			s.notifyDDNSError(updated, cfg.LastError)
 		}
 		return updated, dnsUpdated || hostUpdated, errors.New(cfg.LastError)
 	}
@@ -483,7 +474,7 @@ func (s *Server) syncNodeDDNS(parent context.Context, nodeID int64, force bool) 
 func (s *Server) notifyDDNSChange(n model.Node, oldV4, oldV6, newV4, newV6 string) <-chan bool {
 	changedV4 := newV4 != "" && newV4 != oldV4
 	changedV6 := newV6 != "" && newV6 != oldV6
-	if !changedV4 && !changedV6 {
+	if (!changedV4 && !changedV6) || s.nodeAlertSuppressed(n, "ddns_change", time.Now().Unix()) {
 		ch := make(chan bool)
 		close(ch)
 		return ch
@@ -498,6 +489,11 @@ func (s *Server) notifyDDNSChange(n model.Node, oldV4, oldV6, newV4, newV6 strin
 }
 
 func (s *Server) notifyDDNSError(n model.Node, reason string) <-chan bool {
+	if s.nodeAlertSuppressed(n, "ddns_error", time.Now().Unix()) {
+		ch := make(chan bool)
+		close(ch)
+		return ch
+	}
 	recordDomain, provider := "", ""
 	if n.DDNS != nil {
 		recordDomain = n.DDNS.RecordDomain

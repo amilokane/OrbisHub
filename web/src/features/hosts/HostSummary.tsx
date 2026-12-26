@@ -1,4 +1,5 @@
 import { ArrowDown, ArrowUp } from "lucide-react";
+import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import { type Node, bytes } from "../../api";
@@ -54,7 +55,8 @@ export function HostIdentity({
   node,
   wideLink = false,
   card = false,
-}: { node: Node; wideLink?: boolean; card?: boolean }) {
+  children,
+}: { node: Node; wideLink?: boolean; card?: boolean; children?: ReactNode }) {
   const { t } = useTranslation();
   return (
     <div className={card ? "hostIdentity isCardIdentity" : "hostIdentity"}>
@@ -74,6 +76,7 @@ export function HostIdentity({
       <HostRoleBadges node={node} roleOnly={card} />
       <HostLifecycleBadge node={node} />
       <HostPendingAction node={node} />
+      {children}
       {!card && !!node.tags?.length && (
         <Badge className="hostTag" title={node.tags[0]}>
           {node.tags[0]}

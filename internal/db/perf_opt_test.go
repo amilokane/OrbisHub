@@ -113,7 +113,7 @@ func TestBookTrafficBatchAggregationAndCrossingOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	now := time.Date(2026, 6, 10, 12, 15, 0, 0, time.UTC)
+	now := time.Now().UTC()
 	tag := "in-" + string(rune('0'+in.ID))
 	if in.ID >= 10 {
 		t.Fatalf("unexpected inbound id %d", in.ID)

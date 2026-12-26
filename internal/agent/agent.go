@@ -55,34 +55,6 @@ func (c *Client) Run(ctx context.Context) (runErr error) {
 	u.Path = u.JoinPath("ws/agent").Path
 	u.RawQuery = ""
 	u.Fragment = ""
-	var outbox *trafficOutbox
-	if c.Supervisor != nil {
-		outbox, e = openOutbox(c.Config.DataDir)
-		if e != nil {
-			return e
-		}
-		defer outbox.db.Close()
-		interval := c.Config.TrafficInterval
-		if interval <= 0 {
-			interval = 10 * time.Second
-		}
-		worker, stop := context.WithCancel(ctx)
-		done := make(chan struct{})
-		go func() { defer close(done); outbox.run(worker, c.Supervisor, interval) }()
-		defer func() {
-			// The worker may already be committing a periodic batch when the
-			// last kernel exits. Drain again after both it and the producers stop.
-			stop()
-			c.Supervisor.Close()
-			<-done
-			if err := outbox.collect(c.Supervisor); err != nil {
-				runErr = errors.Join(runErr, fmt.Errorf("persist final traffic counters: %w", err))
-			}
-		}()
-	}
-	if ctx.Err() != nil {
-		return nil
-	}
 	startupID := uuid.NewString()
 	normHub := normalizeHubURL(c.Config.HubURL)
 	codeHash := ""
@@ -120,6 +92,59 @@ func (c *Client) Run(ctx context.Context) (runErr error) {
 	start := time.Now()
 	delay := time.Second
 	uncertain := pending && !register
+	var outbox *trafficOutbox
+	var bindOutbox func(string) error
+	if c.Supervisor != nil {
+		outbox, e = openOutbox(c.Config.DataDir)
+		if e != nil {
+			c.Supervisor.Close()
+			return e
+		}
+		defer outbox.db.Close()
+		worker, stop := context.WithCancel(ctx)
+		var workers sync.WaitGroup
+		started := false
+		bindOutbox = func(token string) error {
+			if err := outbox.bind(normHub, token, c.nodeID(token)); err != nil {
+				return err
+			}
+			if !started {
+				started = true
+				interval := c.Config.TrafficInterval
+				if interval <= 0 {
+					interval = 10 * time.Second
+				}
+				workers.Go(func() { outbox.run(worker, c.Supervisor, interval) })
+			}
+			return nil
+		}
+		defer func() {
+			stop()
+			c.Supervisor.Close()
+			workers.Wait()
+			if !started {
+				var pending p.TrafficOutboxStats
+				for _, kernel := range c.Supervisor.kernels {
+					kernel.collector.addOutboxMetrics(&pending)
+				}
+				if pending.PendingSamples == 0 {
+					return
+				}
+				if err := outbox.bind(normHub, startupID, 0); err != nil {
+					runErr = errors.Join(runErr, fmt.Errorf("isolate unconfirmed traffic: %w", err))
+					return
+				}
+			}
+			if err := outbox.collect(c.Supervisor); err != nil {
+				runErr = errors.Join(runErr, fmt.Errorf("persist final traffic counters: %w", err))
+			}
+		}()
+		if !register {
+			if err := bindOutbox(c.Config.NodeToken); err != nil {
+				return err
+			}
+		}
+	}
 	for ctx.Err() == nil {
 		if register {
 			token, cand, err := c.resolveEnrollmentDetail(ctx, nil)
@@ -133,6 +158,11 @@ func (c *Client) Run(ctx context.Context) (runErr error) {
 			usingCandidate = cand
 			pending = cand
 			c.Config.NodeToken = token
+			if bindOutbox != nil {
+				if err := bindOutbox(token); err != nil {
+					return err
+				}
+			}
 			register = false
 		}
 		conn, resp, e := websocket.DefaultDialer.DialContext(ctx, u.String(), http.Header{"Authorization": []string{"Bearer " + c.Config.NodeToken}})
@@ -140,15 +170,13 @@ func (c *Client) Run(ctx context.Context) (runErr error) {
 			log.Printf("agent connected to %s", u.Redacted())
 			connected := time.Now()
 			c.accessReceipts = resp != nil && resp.Header.Get(p.AccessLogReceiptHeader) == "1"
-			confirmed, sawConfirm := c.sessionWithIdentity(ctx, conn, start, startupID, codeHash, usingCandidate, outbox)
+			confirmed, healthy := c.sessionWithIdentity(ctx, conn, start, startupID, codeHash, usingCandidate, outbox)
 			if confirmed {
 				usingCandidate = false
 				pending = false
 				uncertain = false
-				delay = time.Second
-			} else if sawConfirm || time.Since(connected) > time.Minute {
-				delay = time.Second
 			}
+			delay = sessionBackoff(delay, healthy, time.Since(connected))
 		} else {
 			status := 0
 			if resp != nil {
@@ -181,6 +209,46 @@ func (c *Client) Run(ctx context.Context) (runErr error) {
 	}
 	return nil
 }
+
+func (c *Client) nodeID(token string) int64 {
+	for _, load := range []func(string, string) (persistedAgentIdentity, bool){loadConfirmedIdentity, loadCandidateIdentity} {
+		if id, ok := load(c.Config.DataDir, c.Config.HubURL); ok && id.NodeToken == token {
+			return id.NodeID
+		}
+	}
+	return 0
+}
+
+func sessionBackoff(delay time.Duration, healthy bool, uptime time.Duration) time.Duration {
+	if healthy || uptime >= time.Minute {
+		return time.Second
+	}
+	return delay
+}
+
+func hubControl(kind string) bool {
+	switch kind {
+	case p.Ping, p.StopNode, p.PushKernelConfig, p.RestartKernel, p.InstallKernel, p.UpgradeAgent, p.FetchLogs,
+		p.KickUser, p.ProbeLatency, p.ProbeRealitySNI, p.TraceRoute, p.DetectPublicIP, p.ProbeUnlock, p.LinkTest, p.PortHopping:
+		return true
+	}
+	return false
+}
+
+type sessionReadiness struct {
+	modern, stopped, written bool
+}
+
+func (ready *sessionReadiness) legacy(kind string) bool {
+	switch kind {
+	case p.IdentityConfirm:
+		ready.modern = true
+	case p.StopNode:
+		ready.stopped = true
+	}
+	return !ready.modern && !ready.stopped && !ready.written && hubControl(kind)
+}
+
 func (c *Client) session(parent context.Context, conn *websocket.Conn, start time.Time, outbox *trafficOutbox) {
 	_, _ = c.sessionWithIdentity(parent, conn, start, "", "", false, outbox)
 }
@@ -243,7 +311,18 @@ func (c *Client) sessionWithIdentity(parent context.Context, conn *websocket.Con
 		c.accessDelivery.failed()
 	}
 	var links linkService
-	commands := make(chan p.Envelope, 16)
+	type work struct {
+		ctx context.Context
+		env p.Envelope
+	}
+	commands := make(chan work, 16)
+	stops := make(chan work, 1)
+	drain := make(chan chan struct{})
+	var wake <-chan struct{}
+	if outbox != nil {
+		wake = outbox.wake
+	}
+	var trafficReady atomic.Bool
 	committed := make(chan string, 1)
 	accessReplies := make(chan p.Envelope, 1)
 	probes := make(chan p.Envelope, 1)
@@ -252,8 +331,37 @@ func (c *Client) sessionWithIdentity(parent context.Context, conn *websocket.Con
 	go func() {
 		defer wg.Done()
 		defer cancel()
-		awaitingLegacyHello := managed
-		var readyWritten bool
+		var commandCtx context.Context
+		var interrupt context.CancelFunc
+		beginCommands := func() {
+			if interrupt != nil {
+				interrupt()
+			}
+			commandCtx, interrupt = context.WithCancel(ctx)
+		}
+		beginCommands()
+		defer func() { interrupt() }()
+		var ready sessionReadiness
+		var confirmedNode int64
+		authorize := func(nodeID int64) bool {
+			if nodeID > 0 && confirmedNode > 0 && confirmedNode != nodeID {
+				return false
+			}
+			if outbox != nil && nodeID > 0 && confirmedNode == 0 {
+				if err := outbox.bind(c.Config.HubURL, c.Config.NodeToken, nodeID); err != nil {
+					log.Printf("cannot bind traffic stream: %v", err)
+					return false
+				}
+				confirmedNode = nodeID
+			}
+			if !trafficReady.Swap(true) && outbox != nil {
+				select {
+				case outbox.wake <- struct{}{}:
+				default:
+				}
+			}
+			return true
+		}
 		for {
 			_ = conn.SetReadDeadline(time.Now().Add(wsReadTimeout))
 			var m p.Envelope
@@ -263,7 +371,7 @@ func (c *Client) sessionWithIdentity(parent context.Context, conn *websocket.Con
 				}
 				return
 			}
-			sawMsgAtomic.Store(true)
+			legacy := ready.legacy(m.Type)
 			if m.Type == p.IdentityConfirm {
 				var ic p.IdentityConfirmPayload
 				if json.Unmarshal(m.Payload, &ic) == nil {
@@ -274,13 +382,18 @@ func (c *Client) sessionWithIdentity(parent context.Context, conn *websocket.Con
 					if ic.TokenFingerprint != "" && ic.TokenFingerprint != hashCode(c.Config.NodeToken) {
 						continue
 					}
-					if ic.Stage == "hello_confirmed" || ic.Stage == "agent_ready" {
-						if usingCandidate || !confirmedAtomic.Load() {
-							if err := promoteCandidateIdentity(c.Config.DataDir, c.Config.HubURL, c.Config.NodeToken, codeHash, ic.NodeID, ic.EnrollmentID); err != nil {
-								log.Printf("agent failed to promote confirmed identity: %v", err)
-							} else {
-								confirmedAtomic.Store(true)
-							}
+					if ic.NodeID <= 0 || (ic.Stage != "hello_confirmed" && ic.Stage != "agent_ready") {
+						continue
+					}
+					if !authorize(ic.NodeID) {
+						return
+					}
+					sawMsgAtomic.Store(true)
+					if !confirmedAtomic.Load() {
+						if err := promoteCandidateIdentity(c.Config.DataDir, c.Config.HubURL, c.Config.NodeToken, codeHash, ic.NodeID, ic.EnrollmentID); err != nil {
+							log.Printf("agent failed to promote confirmed identity: %v", err)
+						} else {
+							confirmedAtomic.Store(true)
 						}
 					}
 					if ic.Stage == "hello_confirmed" {
@@ -289,23 +402,24 @@ func (c *Client) sessionWithIdentity(parent context.Context, conn *websocket.Con
 						default:
 						}
 					}
-					if ic.Stage == "agent_ready" && !readyWritten {
-						if writeAgentReadyMarkers(c.Config.DataDir, managed, startupID, ic) {
-							readyWritten = true
-							awaitingLegacyHello = false
-						}
+					if ic.Stage == "agent_ready" && !ready.written && !ready.stopped && confirmedAtomic.Load() {
+						ready.written = writeAgentReadyMarkers(c.Config.DataDir, managed, startupID, ic)
 					}
 				}
 				continue
 			}
 			// Legacy Hub compatibility: an older Hub without IdentityConfirm confirms
 			// the session by sending normal control frames after Hello.
-			if awaitingLegacyHello && !readyWritten {
-				if writeLegacyConnectedMarker() {
-					awaitingLegacyHello = false
+			if hubControl(m.Type) {
+				sawMsgAtomic.Store(true)
+				if !ready.modern && !authorize(0) {
+					return
 				}
 			}
-			if usingCandidate && !confirmedAtomic.Load() {
+			if legacy && managed {
+				ready.written = writeLegacyConnectedMarker()
+			}
+			if legacy && usingCandidate && !confirmedAtomic.Load() {
 				// Fallback promotion only when talking to a legacy Hub that sent a
 				// post-Hello control message without supporting IdentityConfirm.
 				if err := promoteCandidateIdentity(c.Config.DataDir, c.Config.HubURL, c.Config.NodeToken, codeHash, 0, 0); err == nil {
@@ -313,6 +427,16 @@ func (c *Client) sessionWithIdentity(parent context.Context, conn *websocket.Con
 				}
 			}
 			switch m.Type {
+			case p.StopNode:
+				beginCommands()
+				select {
+				case stops <- work{ctx, m}:
+				default:
+					busy, _ := p.NewEnvelope(p.CommandAck, m.RequestID, p.CommandAckPayload{Error: "stop already pending"})
+					if send(busy) != nil {
+						return
+					}
+				}
 			case p.LinkTest:
 				if !linuxNode {
 					continue
@@ -439,7 +563,7 @@ func (c *Client) sessionWithIdentity(parent context.Context, conn *websocket.Con
 				}
 			default:
 				select {
-				case commands <- m:
+				case commands <- work{commandCtx, m}:
 				default:
 					if env, err := p.NewEnvelope(p.CommandAck, m.RequestID, p.CommandAckPayload{Error: "agent command queue full"}); err == nil && send(env) != nil {
 						return
@@ -481,68 +605,79 @@ func (c *Client) sessionWithIdentity(parent context.Context, conn *websocket.Con
 	go func() {
 		defer wg.Done()
 		for {
+			var job work
 			select {
 			case <-ctx.Done():
 				return
-			case m := <-commands:
-				var env p.Envelope
-				var e error
-				if m.Type == p.UpgradeAgent {
-					env, e = c.handleUpgradeAgent(ctx, m)
-				} else if c.Handler != nil {
-					env, e = c.Handler(ctx, m)
-				} else {
-					e = errors.New("unsupported command")
-				}
-				if e != nil {
-					env, _ = p.NewEnvelope(p.CommandAck, m.RequestID, p.CommandAckPayload{Error: e.Error()})
-				}
-				env.RequestID = m.RequestID
-				sendErr := send(env)
-				if m.Type == p.PushKernelConfig && e == nil && sendErr == nil {
-					// Immediately follow a successful ConfigAck with a live Heartbeat so
-					// Hub can confirm the running kernel hash without waiting HeartbeatInterval.
-					select {
-					case heartbeatNow <- struct{}{}:
-					default:
-					}
-				}
-				if m.Type == p.UpgradeAgent && e == nil && !managed {
-					updater.RequestRestart()
-					if c.OnRestart != nil {
-						time.AfterFunc(400*time.Millisecond, c.OnRestart)
-					}
-					if sendErr != nil {
-						cancel()
-					}
+			case job = <-stops:
+			default:
+				select {
+				case <-ctx.Done():
 					return
+				case job = <-stops:
+				case job = <-commands:
+				}
+			}
+			m := job.env
+			env, e := c.executeCommand(job.ctx, m, &wg, outbox, drain)
+			if e != nil {
+				env, _ = p.NewEnvelope(p.CommandAck, m.RequestID, p.CommandAckPayload{Error: e.Error()})
+			}
+			env.RequestID = m.RequestID
+			sendErr := send(env)
+			if m.Type == p.PushKernelConfig && e == nil && sendErr == nil {
+				// Immediately follow a successful ConfigAck with a live Heartbeat so
+				// Hub can confirm the running kernel hash without waiting HeartbeatInterval.
+				select {
+				case heartbeatNow <- struct{}{}:
+				default:
+				}
+			}
+			if m.Type == p.UpgradeAgent && e == nil && !managed {
+				updater.RequestRestart()
+				if c.OnRestart != nil {
+					time.AfterFunc(400*time.Millisecond, c.OnRestart)
 				}
 				if sendErr != nil {
 					cancel()
-					return
 				}
+				return
+			}
+			if sendErr != nil {
+				cancel()
+				return
 			}
 		}
 	}()
 	inFlight := ""
 	lastSend := time.Time{}
+	var draining chan struct{}
 	sendNext := func() error {
 		if inFlight != "" && time.Since(lastSend) < 30*time.Second {
 			return nil
 		}
-		if outbox == nil {
+		if outbox == nil || !trafficReady.Load() {
 			return nil
 		}
 		env, err := outbox.next()
 		if err != nil || env == nil {
+			if err == nil && draining != nil {
+				close(draining)
+				draining = nil
+			}
 			return err
 		}
 		inFlight = env.RequestID
 		lastSend = time.Now()
 		return send(*env)
 	}
-	if sendNext() != nil {
-		return
+	accessBudget := 0
+	sendAccess := func() error {
+		if c.Supervisor == nil || accessBudget == 0 {
+			return nil
+		}
+		accessBudget--
+		return c.accessDelivery.send(c.Supervisor, c.accessReceipts, send)
 	}
 	sendHeartbeat := func() error {
 		h := s.sample(c.Config.DataDir)
@@ -569,8 +704,18 @@ func (c *Client) sessionWithIdentity(parent context.Context, conn *websocket.Con
 			if sendHeartbeat() != nil {
 				return
 			}
+		case <-wake:
+			if sendNext() != nil {
+				return
+			}
+		case draining = <-drain:
+			if sendNext() != nil {
+				return
+			}
 		case reply := <-accessReplies:
-			c.accessDelivery.accept(reply)
+			if c.accessDelivery.accept(reply) && sendAccess() != nil {
+				return
+			}
 		case id := <-committed:
 			if id != inFlight {
 				continue
@@ -588,16 +733,71 @@ func (c *Client) sessionWithIdentity(parent context.Context, conn *websocket.Con
 			if sendNext() != nil {
 				return
 			}
-			if c.Supervisor != nil {
-				if err := c.accessDelivery.send(c.Supervisor, c.accessReceipts, send); err != nil {
-					return
-				}
+			accessBudget = maxAccessBatchesPerCycle
+			if sendAccess() != nil {
+				return
 			}
 		case <-tick.C:
 			if sendHeartbeat() != nil {
 				return
 			}
 		}
+	}
+}
+
+func (c *Client) executeCommand(ctx context.Context, command p.Envelope, workers *sync.WaitGroup, box *trafficOutbox, drain chan<- chan struct{}) (p.Envelope, error) {
+	if err := ctx.Err(); err != nil {
+		return p.Envelope{}, err
+	}
+	if command.Type == p.UpgradeAgent {
+		return c.handleUpgradeAgent(ctx, command)
+	}
+	if c.Handler == nil {
+		return p.Envelope{}, errors.New("unsupported command")
+	}
+	switch command.Type {
+	case p.InstallKernel:
+		done := make(chan struct{})
+		var reply p.Envelope
+		var err error
+		workers.Go(func() {
+			defer close(done)
+			reply, err = c.Handler(ctx, command)
+		})
+		select {
+		case <-done:
+		case <-ctx.Done():
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				return p.Envelope{}, ctx.Err()
+			}
+		}
+		return reply, err
+	case p.StopNode:
+		stopCtx, cancel := context.WithTimeout(ctx, 19*time.Second)
+		defer cancel()
+		reply, err := c.Handler(stopCtx, command)
+		if box == nil || c.Supervisor == nil {
+			return reply, err
+		}
+		if persistErr := box.collect(c.Supervisor); persistErr != nil {
+			return p.Envelope{}, errors.Join(err, fmt.Errorf("persist final traffic: %w", persistErr))
+		}
+		delivery, finish := context.WithTimeout(ctx, 3*time.Second)
+		defer finish()
+		done := make(chan struct{})
+		select {
+		case drain <- done:
+			select {
+			case <-done:
+			case <-delivery.Done():
+			}
+		case <-delivery.Done():
+		}
+		return reply, err
+	default:
+		return c.Handler(ctx, command)
 	}
 }
 
@@ -677,8 +877,15 @@ func writeFileAtomic(dest string, data []byte, mode os.FileMode) error {
 	}
 	name := tmp.Name()
 	defer os.Remove(name)
-	_ = tmp.Chmod(mode)
+	if err := tmp.Chmod(mode); err != nil {
+		tmp.Close()
+		return err
+	}
 	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
 		tmp.Close()
 		return err
 	}

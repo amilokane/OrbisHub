@@ -9,10 +9,12 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/go-acme/lego/v4/certificate"
+	"github.com/go-acme/lego/v4/challenge/dns01"
 	"github.com/go-acme/lego/v4/lego"
 	"github.com/go-acme/lego/v4/registration"
 	"github.com/orbishub/orbishub/internal/model"
@@ -25,6 +27,7 @@ type issueRequest struct {
 }
 
 type issueEvent struct {
+	Challenges      []string
 	Token, Answer   string
 	CertPEM, KeyPEM string
 	Error           string
@@ -80,6 +83,12 @@ func (i *LegoIssuer) runWorker(ctx context.Context, cmd *exec.Cmd, req issueRequ
 		return "", "", err
 	}
 	defer output.Close()
+	var release func()
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
 	if err = cmd.Start(); err != nil {
 		return "", "", err
 	}
@@ -103,6 +112,19 @@ func (i *LegoIssuer) runWorker(ctx context.Context, cmd *exec.Cmd, req issueRequ
 		}
 		if err != nil {
 			return "", "", err
+		}
+		if len(event.Challenges) > 0 {
+			if release != nil {
+				return "", "", errors.New("duplicate ACME challenge reservation")
+			}
+			release, err = i.reserveChallenges(ctx, event.Challenges)
+			if err != nil {
+				return "", "", err
+			}
+			if err = writer.Encode(true); err != nil {
+				return "", "", err
+			}
+			continue
 		}
 		if event.Token == "" {
 			result = event
@@ -186,6 +208,18 @@ func issueWithLego(req issueRequest, handler *workerHTTP01) (*certificate.Resour
 		p, e := dnsProvider(req.Challenge, req.DNSConfig)
 		if e != nil {
 			return nil, e
+		}
+		names := make([]string, 0, len(req.Domains))
+		for _, domain := range req.Domains {
+			info := dns01.GetChallengeInfo(strings.TrimPrefix(domain, "*."), "")
+			names = append(names, strings.ToLower(strings.TrimSuffix(info.EffectiveFQDN, ".")))
+		}
+		if err = handler.out.Encode(issueEvent{Challenges: names}); err != nil {
+			return nil, err
+		}
+		var ack bool
+		if err = handler.in.Decode(&ack); err != nil {
+			return nil, err
 		}
 		err = client.Challenge.SetDNS01Provider(p)
 	}

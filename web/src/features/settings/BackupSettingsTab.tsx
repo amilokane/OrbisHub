@@ -117,12 +117,28 @@ export function BackupSettingsTab({
   const [exportCapacity, setExportCapacity] = useState<BackupCapacity>();
   const [restoring, setRestoring] = useState(false);
 
-  const [schedDraft, setSchedDraft] = useState<ScheduleDraft | null>(null);
+  const [schedDraft, setSchedDraft] = useState<Partial<ScheduleDraft>>({});
   const [retentionText, setRetentionText] = useState<string | null>(null);
-  const schedule = schedDraft ?? defaultSchedule(settings?.backup_schedule);
-  const schedDirty = schedDraft !== null || retentionText !== null;
-  const patchSchedule = (p: Partial<ScheduleDraft>) =>
-    setSchedDraft((cur) => ({ ...(cur ?? schedule), ...p }));
+  const savedSchedule = defaultSchedule(settings?.backup_schedule);
+  const schedule = { ...savedSchedule, ...schedDraft };
+  const parsed = Number.parseInt(retentionText ?? "", 10);
+  const retention = Number.isFinite(parsed)
+    ? Math.min(90, Math.max(1, parsed))
+    : schedule.retention;
+  const changes = Object.fromEntries(
+    Object.entries({ ...schedDraft, retention }).filter(
+      ([key, value]) => value !== savedSchedule[key as keyof ScheduleDraft],
+    ),
+  );
+  const schedDirty = Object.keys(changes).length > 0;
+  const patchSchedule = (patch: Partial<ScheduleDraft>) =>
+    setSchedDraft((current) => {
+      const updated = { ...current, ...patch };
+      for (const key of Object.keys(updated) as (keyof ScheduleDraft)[]) {
+        if (updated[key] === savedSchedule[key]) delete updated[key];
+      }
+      return updated;
+    });
 
   useEffect(() => {
     onDirtyChange?.(schedDirty);
@@ -133,26 +149,17 @@ export function BackupSettingsTab({
   const snapshotItems = snapshots.data ?? [];
 
   const saveSchedule = useMutation({
-    mutationFn: () => {
-      const parsed =
-        retentionText !== null
-          ? Number.parseInt(retentionText, 10)
-          : schedule.retention;
-      const retention = Number.isFinite(parsed)
-        ? Math.min(90, Math.max(1, parsed))
-        : schedule.retention;
-      return api<Settings>("settings", "PUT", {
-        backup_schedule: { ...schedule, retention },
-      });
-    },
+    mutationFn: (patch: Partial<ScheduleDraft>) =>
+      api<Settings>("settings", "PUT", { backup_schedule: patch }),
     onSuccess: (updated) => {
       client.setQueryData(["settings"], updated);
-      setSchedDraft(null);
+      setSchedDraft({});
       setRetentionText(null);
       toast.success(t("saved"));
     },
     onError: (e) => toast.error(e.message),
   });
+  const scheduleLocked = !settings || saveSchedule.isPending;
 
   const runNow = useMutation({
     mutationFn: () =>
@@ -536,9 +543,7 @@ export function BackupSettingsTab({
             {schedule.enabled && (
               <Button
                 className="subtle sm"
-                disabled={
-                  runNow.isPending || saveSchedule.isPending || schedDirty
-                }
+                disabled={runNow.isPending || scheduleLocked || schedDirty}
                 onClick={() => runNow.mutate()}
               >
                 <Play size={13} aria-hidden="true" />
@@ -551,6 +556,7 @@ export function BackupSettingsTab({
             )}
             <Switch
               aria-label={t("backupSettings.schedule.enable")}
+              disabled={scheduleLocked}
               checked={schedule.enabled}
               onChange={(e) => patchSchedule({ enabled: e.target.checked })}
             />
@@ -565,7 +571,8 @@ export function BackupSettingsTab({
                 className="backupScheduleForm"
                 onSubmit={(e) => {
                   e.preventDefault();
-                  saveSchedule.mutate();
+                  if (!scheduleLocked && schedDirty)
+                    saveSchedule.mutate(changes);
                 }}
               >
                 {savedStatus?.last_error &&
@@ -582,6 +589,7 @@ export function BackupSettingsTab({
                     </Label>
                     <Select
                       id="backup-interval"
+                      disabled={scheduleLocked}
                       value={schedule.interval}
                       onChange={(e) =>
                         patchSchedule({
@@ -606,22 +614,13 @@ export function BackupSettingsTab({
                       type="number"
                       min={1}
                       max={90}
+                      disabled={scheduleLocked}
                       value={retentionText ?? String(schedule.retention)}
                       onChange={(e) => setRetentionText(e.target.value)}
-                      onBlur={(e) => {
-                        const raw = e.target.value.trim();
-                        if (!raw) {
-                          setRetentionText(null);
-                          return;
-                        }
-                        const parsed = Number.parseInt(raw, 10);
-                        const clamped = Number.isFinite(parsed)
-                          ? Math.min(90, Math.max(1, parsed))
-                          : schedule.retention;
+                      onBlur={() => {
                         setRetentionText(null);
-                        if (clamped !== schedule.retention) {
-                          patchSchedule({ retention: clamped });
-                        }
+                        if (retention !== schedule.retention)
+                          patchSchedule({ retention });
                       }}
                     />
                   </div>
@@ -641,6 +640,7 @@ export function BackupSettingsTab({
                       id="backup-sched-pass"
                       type="password"
                       autoComplete="new-password"
+                      disabled={scheduleLocked}
                       value={schedule.passphrase}
                       placeholder={
                         savedStatus?.passphrase_configured
@@ -657,6 +657,7 @@ export function BackupSettingsTab({
                 <div className="backupTargetsRow">
                   <Label className="backupTargetToggle">
                     <Switch
+                      disabled={scheduleLocked}
                       checked={schedule.target_local}
                       onChange={(e) =>
                         patchSchedule({ target_local: e.target.checked })
@@ -666,6 +667,7 @@ export function BackupSettingsTab({
                   </Label>
                   <Label className="backupTargetToggle">
                     <Switch
+                      disabled={scheduleLocked}
                       checked={schedule.target_telegram}
                       onChange={(e) =>
                         patchSchedule({ target_telegram: e.target.checked })
@@ -690,9 +692,9 @@ export function BackupSettingsTab({
 
                 <UnsavedBar
                   dirty={schedDirty}
-                  busy={saveSchedule.isPending}
+                  busy={scheduleLocked}
                   onDiscard={() => {
-                    setSchedDraft(null);
+                    setSchedDraft({});
                     setRetentionText(null);
                   }}
                 />

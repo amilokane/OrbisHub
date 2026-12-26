@@ -20,7 +20,6 @@ import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import {
-  type TrafficPoint,
   type TrafficSummary,
   type User,
   type UserOnlineIPsResponse,
@@ -41,12 +40,19 @@ import {
   colors,
   metricValue,
 } from "../dashboard/ChartFrame";
-import { ProtocolBreakdown, TrafficTrend } from "../dashboard/TrafficCharts";
+import {
+  ProtocolBreakdown,
+  TrafficTrend,
+  bucketTrafficSeries,
+} from "../dashboard/TrafficCharts";
 import { status } from "../subscription";
-import type { UserActionsProps } from "./UserActions";
+import { type UserActionsProps, useUserQuickActions } from "./UserActions";
 import { Expiry, UserStatus } from "./UserViews";
-import { invalidateUserData } from "./userOperations";
-import "../dashboard/charts.css";
+import {
+  effectiveExpiry,
+  invalidateUserData,
+  userQuotaSummary,
+} from "./userOperations";
 import "./user-details.css";
 
 const periods = ["24h", "7d", "30d", "all"] as const;
@@ -55,32 +61,6 @@ type DrawerTab = "trend" | "nodes" | "protocols" | "online";
 
 const HOUR_SEC = 3600;
 const DAY_SEC = 24 * HOUR_SEC;
-
-function bucketSeries(
-  series: TrafficPoint[],
-  step: number,
-  start?: number,
-  end?: number,
-) {
-  if (!series.length) return [];
-  const first = start ?? series[0].hour;
-  const last = end ?? series[series.length - 1].hour;
-  const origin = start ?? 0;
-  const bucket = (time: number) =>
-    origin + Math.floor((time - origin) / step) * step;
-  const map = new Map<number, TrafficPoint>();
-  for (let time = bucket(first); time <= last; time += step) {
-    map.set(time, { hour: time, upload: 0, download: 0 });
-  }
-  for (const pt of series) {
-    const row = map.get(bucket(pt.hour));
-    if (row) {
-      row.upload += pt.upload;
-      row.download += pt.download;
-    }
-  }
-  return Array.from(map.values());
-}
 
 function PeriodDeltaBadge({
   summary,
@@ -114,7 +94,7 @@ function QuotaForecastBadge({
   summary,
   range,
 }: {
-  user: User;
+  user: Pick<User, "traffic_limit" | "traffic_used">;
   summary?: TrafficSummary;
   range: Period;
 }) {
@@ -180,7 +160,7 @@ function TrendTabPanel({
         3 * DAY_SEC);
 
   const { peakVal, avgVal } = useMemo(() => {
-    const buckets = bucketSeries(
+    const buckets = bucketTrafficSeries(
       data.series ?? [],
       hourly ? HOUR_SEC : DAY_SEC,
       data.window_start,
@@ -444,12 +424,19 @@ export function UserTrafficDrawer({
   busy,
   onEdit,
   onQuickChange,
+  onRenewNodeQuotas,
   onAudit,
   onLogs,
   onClose,
 }: Pick<
   UserActionsProps,
-  "user" | "busy" | "onEdit" | "onQuickChange" | "onAudit" | "onLogs"
+  | "user"
+  | "busy"
+  | "onEdit"
+  | "onQuickChange"
+  | "onAudit"
+  | "onLogs"
+  | "onRenewNodeQuotas"
 > & {
   onClose: () => void;
 }) {
@@ -484,17 +471,24 @@ export function UserTrafficDrawer({
     onlineIPs.data?.max_online_ips ?? user.policy?.max_online_ips ?? 0;
   const ipOverLimit = maxOnline > 0 && onlineCount > maxOnline;
 
-  const limited = user.traffic_limit > 0;
+  const { renewLabel, renew, capacity } = useUserQuickActions({
+    user,
+    onEdit,
+    onQuickChange,
+    onRenewNodeQuotas,
+  });
+  const quota = userQuotaSummary(user);
+  const limited = quota.traffic_limit > 0;
   const usedRatio = limited
-    ? Math.min(1, Math.max(0, user.traffic_used / user.traffic_limit))
+    ? Math.min(1, Math.max(0, quota.traffic_used / quota.traffic_limit))
     : 0;
   const downRatio = limited
-    ? Math.min(1, Math.max(0, user.download_used / user.traffic_limit))
+    ? Math.min(1, Math.max(0, quota.download_used / quota.traffic_limit))
     : 0;
   const upRatio = limited
     ? Math.min(
         Math.max(0, 1 - downRatio),
-        Math.max(0, user.upload_used / user.traffic_limit),
+        Math.max(0, quota.upload_used / quota.traffic_limit),
       )
     : 0;
   const quotaPct = limited
@@ -534,10 +528,7 @@ export function UserTrafficDrawer({
           <div className="userTrafficMetaCluster">
             <UserStatus user={user} />
             <span className="userTrafficExpiryWrap">
-              <Expiry
-                seconds={user.next_expire_at || user.expire_at}
-                countdown
-              />
+              <Expiry seconds={effectiveExpiry(user)} countdown />
             </span>
           </div>
           <div className="userTrafficCompactActions">
@@ -551,22 +542,18 @@ export function UserTrafficDrawer({
                 {t("usersUI.ipGuard.unsuspend")}
               </Button>
             )}
-            <Button
-              className="sm"
-              disabled={busy}
-              onClick={() => onQuickChange(user, "plus30")}
-            >
-              <CalendarPlus size={13} aria-hidden="true" />
-              {t("usersUI.form.plus30")}
-            </Button>
-            <Button
-              className="sm"
-              disabled={busy}
-              onClick={() => onQuickChange(user, "capacity")}
-            >
-              <DatabaseZap size={13} aria-hidden="true" />
-              {t("userDetails.quickCapacity")}
-            </Button>
+            {renew && (
+              <Button className="sm" disabled={busy} onClick={renew}>
+                <CalendarPlus size={13} aria-hidden="true" />
+                {renewLabel}
+              </Button>
+            )}
+            {capacity && (
+              <Button className="sm" disabled={busy} onClick={capacity}>
+                <DatabaseZap size={13} aria-hidden="true" />
+                {t("userDetails.quickCapacity")}
+              </Button>
+            )}
             <ActionMenu
               aria-label={t("userDetails.moreActions")}
               triggerClassName="sm"
@@ -608,15 +595,20 @@ export function UserTrafficDrawer({
           <div className="userTrafficQuotaHead">
             <div className="userTrafficQuotaNums">
               <span className="muted">{t("quota")}</span>
-              <strong>{bytes(user.traffic_used)}</strong>
+              <strong>{bytes(quota.traffic_used)}</strong>
               <span className="muted">
-                / {limited ? bytes(user.traffic_limit) : t("unlimited")}
+                /{" "}
+                {limited
+                  ? bytes(quota.traffic_limit)
+                  : quota.finiteLimit
+                    ? `${bytes(quota.finiteLimit)} + ∞`
+                    : t("unlimited")}
               </span>
               {quotaPct && <small className="muted">({quotaPct})</small>}
             </div>
             <div className="userTrafficQuotaRight">
               <QuotaForecastBadge
-                user={user}
+                user={quota}
                 summary={traffic.data}
                 range={range}
               />
@@ -641,7 +633,7 @@ export function UserTrafficDrawer({
           {limited ? (
             <div
               className="userTrafficQuotaTrack"
-              title={`${t("download")} ${bytes(user.download_used)} · ${t("upload")} ${bytes(user.upload_used)}`}
+              title={`${t("download")} ${bytes(quota.download_used)} · ${t("upload")} ${bytes(quota.upload_used)}`}
               aria-hidden="true"
             >
               {downRatio > 0 && (
@@ -665,11 +657,11 @@ export function UserTrafficDrawer({
             <div className="userTrafficBreakdown">
               <span>
                 <ArrowDown size={11} aria-hidden="true" />
-                {bytes(user.download_used)}
+                {bytes(quota.download_used)}
               </span>
               <span>
                 <ArrowUp size={11} aria-hidden="true" />
-                {bytes(user.upload_used)}
+                {bytes(quota.upload_used)}
               </span>
             </div>
           )}

@@ -11,7 +11,8 @@ import (
 	"github.com/orbishub/orbishub/internal/model"
 )
 
-const certSelect = `SELECT id,name,domain,san_domains,provider,acme_challenge,acme_email,dns_config_json,cert_pem,key_pem,not_after,auto_renew,last_error,last_renewal_attempt_at,last_renewal_success_at,next_renewal_at,renewal_failures,last_sync_at,sync_status,sync_error,created_at,updated_at,((SELECT count(*) FROM inbounds WHERE cert_id=c.id AND enabled) + (SELECT count(*) FROM nodes WHERE json_extract(config,'$.ddns.cert_id')=c.id AND json_extract(config,'$.ddns.enabled')=1)) FROM certificates c `
+const certSelectColumns = `SELECT id,name,domain,san_domains,provider,acme_challenge,acme_email,dns_config_json,cert_pem,key_pem,not_after,auto_renew,last_error,last_renewal_attempt_at,last_renewal_success_at,next_renewal_at,renewal_failures,last_sync_at,sync_status,sync_error,created_at,updated_at,`
+const certSelect = certSelectColumns + `((SELECT count(*) FROM inbounds WHERE cert_id=c.id AND enabled) + (SELECT count(*) FROM nodes WHERE json_extract(config,'$.ddns.cert_id')=c.id AND json_extract(config,'$.ddns.enabled')=1)) FROM certificates c `
 
 func scanCert(r interface{ Scan(...any) error }) (c model.Certificate, e error) {
 	var san string
@@ -38,7 +39,7 @@ func (s *Store) GetCertificate(id int64) (model.Certificate, error) {
 	return c, err
 }
 func (s *Store) ListCertificates() ([]model.Certificate, error) {
-	r, e := s.Reader().Query(certSelect + `ORDER BY id`)
+	r, e := s.Reader().Query(certSelectColumns + `0 FROM certificates ORDER BY id`)
 	if e != nil {
 		return nil, e
 	}
@@ -58,59 +59,68 @@ func (s *Store) ListCertificates() ([]model.Certificate, error) {
 	if err := r.Close(); err != nil {
 		return nil, err
 	}
-	for i := range out {
-		out[i].References, e = s.ListCertificateReferences(out[i].ID)
-		if e != nil {
-			return nil, e
+	if len(out) == 0 {
+		return out, nil
+	}
+	refs, err := s.certificateReferences(0)
+	if err != nil {
+		return nil, err
+	}
+	for index := range out {
+		cert := &out[index]
+		cert.References = refs[cert.ID]
+		if cert.References == nil {
+			cert.References = []model.CertificateReference{}
+		}
+		for _, ref := range cert.References {
+			if ref.Enabled {
+				cert.InUseCount++
+			}
 		}
 	}
 	return out, nil
 }
 
 func (s *Store) ListCertificateReferences(id int64) ([]model.CertificateReference, error) {
-	rows, err := s.Reader().Query(`SELECT i.id,i.node_id,COALESCE(json_extract(n.config,'$.name'),''),i.name,i.enabled,COALESCE(p.publish_status,'')
-		FROM inbounds i JOIN nodes n ON n.id=i.node_id
-		LEFT JOIN inbound_publish_states p ON p.inbound_id=i.id
-		WHERE i.cert_id=? ORDER BY i.node_id,i.sort_order,i.id`, id)
+	refs, err := s.certificateReferences(id)
+	if err != nil {
+		return nil, err
+	}
+	if refs[id] == nil {
+		return []model.CertificateReference{}, nil
+	}
+	return refs[id], nil
+}
+
+func (s *Store) certificateReferences(id int64) (map[int64][]model.CertificateReference, error) {
+	inboundFilter := "i.cert_id IS NOT NULL"
+	ddnsFilter := "json_extract(config,'$.ddns.cert_id') IS NOT NULL"
+	var args []any
+	if id > 0 {
+		inboundFilter = "i.cert_id=?"
+		ddnsFilter = "json_extract(config,'$.ddns.cert_id')=?"
+		args = []any{id, id}
+	}
+	rows, err := s.Reader().Query(`SELECT i.cert_id AS cert_id,'inbound' AS kind,i.id AS ref_id,i.node_id AS node_id,COALESCE(json_extract(n.config,'$.name'),''),i.name,i.enabled,COALESCE(p.publish_status,''),i.sort_order AS sort_order
+ FROM inbounds i JOIN nodes n ON n.id=i.node_id LEFT JOIN inbound_publish_states p ON p.inbound_id=i.id WHERE `+inboundFilter+`
+ UNION ALL
+ SELECT json_extract(config,'$.ddns.cert_id'),'ddns',id,id,COALESCE(json_extract(config,'$.name'),''),'DDNS',COALESCE(json_extract(config,'$.ddns.enabled'),0),'',0 FROM nodes WHERE `+ddnsFilter+`
+ ORDER BY cert_id,kind DESC,node_id,sort_order,ref_id`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	references := make([]model.CertificateReference, 0)
+	references := make(map[int64][]model.CertificateReference)
 	for rows.Next() {
+		var certID int64
 		var ref model.CertificateReference
-		ref.Kind = "inbound"
-		if err := rows.Scan(&ref.ID, &ref.NodeID, &ref.NodeName, &ref.Name, &ref.Enabled, &ref.SyncStatus); err != nil {
+		var sortOrder int
+		if err := rows.Scan(&certID, &ref.Kind, &ref.ID, &ref.NodeID, &ref.NodeName, &ref.Name, &ref.Enabled, &ref.SyncStatus, &sortOrder); err != nil {
 			return nil, err
 		}
-		references = append(references, ref)
+		references[certID] = append(references[certID], ref)
 	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return nil, err
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	ddnsRows, err := s.Reader().Query(`SELECT id,COALESCE(json_extract(config,'$.name'),''),json_extract(config,'$.ddns.enabled')
-		FROM nodes WHERE json_extract(config,'$.ddns.cert_id')=? ORDER BY id`, id)
-	if err != nil {
-		return nil, err
-	}
-	defer ddnsRows.Close()
-	for ddnsRows.Next() {
-		var ref model.CertificateReference
-		var enabled bool
-		ref.Kind = "ddns"
-		if err := ddnsRows.Scan(&ref.NodeID, &ref.NodeName, &enabled); err != nil {
-			return nil, err
-		}
-		ref.ID = ref.NodeID
-		ref.Name = "DDNS"
-		ref.Enabled = enabled
-		references = append(references, ref)
-	}
-	return references, ddnsRows.Err()
+	return references, rows.Err()
 }
 func certArgs(c model.Certificate) []any {
 	if c.SANDomains == nil {
@@ -307,6 +317,10 @@ func recomputeCertificateSyncStateTx(tx *sql.Tx, certID, nowUnix int64) error {
 		_, err = tx.Exec(`UPDATE certificates SET last_sync_at=?, sync_status='partial', sync_error=? WHERE id=?`, nowUnix, nextErr, certID)
 		return err
 	default:
+		if cert.SyncStatus == "applied" || cert.SyncStatus == "partial" {
+			_, err = tx.Exec(`UPDATE certificates SET last_sync_at=?, sync_status='unknown' WHERE id=?`, nowUnix, certID)
+			return err
+		}
 		return nil
 	}
 }

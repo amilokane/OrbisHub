@@ -121,6 +121,7 @@ type Endpoint struct {
 	Favorite         bool
 	Insecure         bool
 	CertFingerprint  string
+	Hy2ObfsType      string
 	ClashExtra       map[string]any
 	NodeRole         string
 	AccessMode       string
@@ -147,10 +148,7 @@ func ExportAll(u model.User, ns []model.Node, ins []model.Inbound, exts []model.
 			nodes[n.ID] = n
 		}
 	}
-	used := map[string]bool{"PROXY": true, "Auto": true, "DIRECT": true, "direct": true, "GLOBAL": true, "REJECT": true, residentialGroup: true}
-	for _, rg := range regionCatalog {
-		used[rg.label] = true
-	}
+	used := make(map[string]bool)
 	add := func(ep Endpoint, base string) (Endpoint, bool) {
 		normHost, ok := model.IsConnectableHost(ep.Host)
 		if !ok || ep.Port <= 0 || ep.Port > 65535 {
@@ -158,7 +156,7 @@ func ExportAll(u model.User, ns []model.Node, ins []model.Inbound, exts []model.
 		}
 		ep.Host = normHost
 		ep.Name = base
-		for j := 2; used[ep.Name]; j++ {
+		for j := 2; used[ep.Name] || reservedOutbound(strings.TrimSpace(ep.Name)); j++ {
 			ep.Name = fmt.Sprintf("%s-%d", base, j)
 		}
 		used[ep.Name] = true
@@ -238,6 +236,12 @@ func ExportAll(u model.User, ns []model.Node, ins []model.Inbound, exts []model.
 			}
 			if !ok {
 				continue
+			}
+			if exit.Config.SNI == "" && (supportsTLSInsecure(exit.Protocol, exit.Config.Security) || exit.Config.Security == "reality") {
+				exit.Config.SNI = exit.ServerName()
+				if exit.Config.SNI == "" {
+					exit.Config.SNI = strings.Trim(exit.Host, "[]")
+				}
 			}
 			exit.Host = entry.Node.Host
 			exit.Port = r.ListenPort
@@ -363,7 +367,11 @@ func (e Endpoint) URI() string {
 			add("downmbps", strconv.Itoa(c.Hy2DownMbps))
 		}
 		if c.Hy2ObfsPass != "" {
-			add("obfs", "salamander")
+			obfs := e.Hy2ObfsType
+			if obfs == "" {
+				obfs = "salamander"
+			}
+			add("obfs", obfs)
 			add("obfs-password", c.Hy2ObfsPass)
 		}
 		if c.Hy2HopPorts != "" {
@@ -407,7 +415,11 @@ func (e Endpoint) URI() string {
 	} else {
 		host = strings.Trim(strings.TrimSpace(host), "[]")
 	}
-	u := url.URL{Scheme: scheme, User: auth, Host: net.JoinHostPort(host, strconv.Itoa(e.Port)), RawQuery: q.Encode(), Fragment: e.Name}
+	port := strconv.Itoa(e.Port)
+	if scheme == "hysteria2" && c.Hy2HopPorts != "" {
+		port = c.Hy2HopPorts
+	}
+	u := url.URL{Scheme: scheme, User: auth, Host: net.JoinHostPort(host, port), RawQuery: q.Encode(), Fragment: e.Name}
 	return u.String()
 }
 func opt(m obj, k, v string) {
@@ -554,6 +566,10 @@ func RenderWithOptions(format string, eps []Endpoint, tmpl string, opts RenderOp
 		return nil, 0, errors.New("unknown format")
 	}
 	rendered, groups := clientNodes(format, eps)
+	return renderClientNodes(format, rendered, groups, tmpl, opts, nil)
+}
+
+func renderClientNodes(format string, rendered []clientNode, groups proxyGroups, tmpl string, opts RenderOptions, visual []obj) ([]byte, int, error) {
 	if (format == "mihomo" || format == "singbox") && strings.TrimSpace(tmpl) == "" && !opts.visualGroups {
 		groups.selectFavorites(rendered)
 	}
@@ -608,6 +624,12 @@ func RenderWithOptions(format string, eps []Endpoint, tmpl string, opts RenderOp
 		data, err := yaml.Marshal(cfg)
 		return data, len(nodes), err
 	}
+	for _, group := range visual {
+		if group["name"] == "Auto" || group["tag"] == "Auto" {
+			groups.auto = nil
+			break
+		}
+	}
 	if format == "mihomo" {
 		cfg["mixed-port"] = 7890
 		cfg["mode"] = "rule"
@@ -637,7 +659,7 @@ func RenderWithOptions(format string, eps []Endpoint, tmpl string, opts RenderOp
 		if len(groups.residential) > 0 {
 			generated = append(generated, obj{"name": residentialGroup, "type": "select", "proxies": groups.residential})
 		}
-		cfg["proxy-groups"] = mergeNamed(generated, cfg["proxy-groups"], "name")
+		cfg["proxy-groups"] = mergeNamed(append(visual, generated...), cfg["proxy-groups"], "name")
 		data, err := yaml.Marshal(cfg)
 		return data, len(nodes), err
 	}
@@ -668,7 +690,7 @@ func RenderWithOptions(format string, eps []Endpoint, tmpl string, opts RenderOp
 		out = append(out, obj{"type": "selector", "tag": residentialGroup, "outbounds": groups.residential})
 	}
 	out = append(append(out, nodes...), obj{"tag": "direct", "type": "direct"})
-	cfg["outbounds"] = mergeNamed(out, cfg["outbounds"], "tag")
+	cfg["outbounds"] = mergeNamed(append(visual, out...), cfg["outbounds"], "tag")
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	return data, len(nodes), err
 }

@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/orbishub/orbishub/internal/kernel"
@@ -90,10 +91,53 @@ func (s *Server) scheduleConfigCheck(id int64, q *peer) {
 	})
 }
 
+type nodeSyncLock struct {
+	held chan struct{}
+	refs int
+}
+
+type nodeSyncLocks struct {
+	mu    sync.Mutex
+	nodes map[int64]*nodeSyncLock
+}
+
+func (locks *nodeSyncLocks) lock(id int64) func() {
+	release, _ := locks.acquire(context.Background(), id)
+	return release
+}
+
+func (locks *nodeSyncLocks) acquire(ctx context.Context, id int64) (func(), error) {
+	locks.mu.Lock()
+	if locks.nodes == nil {
+		locks.nodes = make(map[int64]*nodeSyncLock)
+	}
+	entry := locks.nodes[id]
+	if entry == nil {
+		entry = &nodeSyncLock{held: make(chan struct{}, 1)}
+		locks.nodes[id] = entry
+	}
+	entry.refs++
+	locks.mu.Unlock()
+	drop := func() {
+		locks.mu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(locks.nodes, id)
+		}
+		locks.mu.Unlock()
+	}
+	select {
+	case entry.held <- struct{}{}:
+		return func() { <-entry.held; drop() }, nil
+	case <-ctx.Done():
+		drop()
+		return nil, ctx.Err()
+	}
+}
+
 func (s *Server) syncNodeKinds(id int64, q *peer, kinds map[string]bool, compare bool) {
-	lock := &s.syncLocks[uint64(id)%32]
-	lock.Lock()
-	defer lock.Unlock()
+	unlock := s.syncLocks.lock(id)
+	defer unlock()
 	inputs := &nodeRenderInputs{}
 	for kind := range kinds {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

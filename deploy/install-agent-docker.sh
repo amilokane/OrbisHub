@@ -131,17 +131,24 @@ container_name="orbishub-agent-$install_id"
 volume_name="${container_name}-data"
 project_name="orbishub-agent-$install_id"
 
-wait_container_ready() {
-  local target_exec=("$@")
-  local min_ts=$((start_ts - 2))
-  for attempt in {1..60}; do
-    if "${target_exec[@]}" sh -c "test -f /agent-data/agent-ready.json && ts=\$(awk -F'\"ready_at\":' '{print \$2}' /agent-data/agent-ready.json | tr -dc '0-9'); [ \"\${ts:-0}\" -ge \"$min_ts\" ]" >/dev/null 2>&1; then
+wait_container_ready() (
+  min_ts=$((start_ts - 2))
+  ready_pattern='s/.*"ready_at"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\)[[:space:]]*[,}].*/\1/p'
+  attempt=0
+  while [ "$attempt" -lt 60 ]; do
+    if "$@" sh -c '
+      min_ts=$1
+      ts=$(sed -n "$2" /agent-data/agent-ready.json) || exit 1
+      case "$ts" in *[!0-9]*) exit 1 ;; esac
+      [ "${ts:-0}" -ge "$min_ts" ]
+    ' sh "$min_ts" "$ready_pattern" >/dev/null 2>&1; then
       return 0
     fi
+    attempt=$((attempt + 1))
     sleep 1
   done
   return 1
-}
+)
 
 if [[ $mode == "plain" ]]; then
   report_event "preflight" "done"
@@ -246,6 +253,7 @@ fi
 installer=$(mktemp)
 env_backup=""
 compose_backup=""
+prev_image_ref=""
 cleanup_managed() {
   local rc=$?
   trap - EXIT
@@ -253,12 +261,22 @@ cleanup_managed() {
   rm -f -- "$installer"
   if ((rc != 0)) && [[ -n $env_backup && -f $env_backup ]]; then
     cp -a "$env_backup" "$install_dir/.env"
+    if [[ -n $prev_image_ref ]]; then
+      if grep -q '^ORBISHUB_AGENT_IMAGE=' "$install_dir/.env" 2>/dev/null; then
+        sed -i "s|^ORBISHUB_AGENT_IMAGE=.*|ORBISHUB_AGENT_IMAGE=$prev_image_ref|" "$install_dir/.env"
+      else
+        printf 'ORBISHUB_AGENT_IMAGE=%s\n' "$prev_image_ref" >> "$install_dir/.env"
+      fi
+    fi
     if [[ -n $compose_backup && -f $compose_backup ]]; then
       cp -a "$compose_backup" "$install_dir/deploy/docker-compose.agent.yml"
     fi
-    docker compose --project-name "$project_name" --env-file "$install_dir/.env" \
-      -f "$install_dir/deploy/docker-compose.agent.yml" up -d >/dev/null 2>&1 || true
-    echo "Restored previous Compose configuration in $install_dir." >&2
+    if docker compose --project-name "$project_name" --env-file "$install_dir/.env" \
+      -f "$install_dir/deploy/docker-compose.agent.yml" up -d >/dev/null 2>&1; then
+      echo "Restored previous Compose configuration in $install_dir." >&2
+    else
+      echo "WARNING: Failed to restore previous Compose configuration in $install_dir." >&2
+    fi
   fi
   [[ -z $env_backup ]] || rm -f -- "$env_backup"
   [[ -z $compose_backup ]] || rm -f -- "$compose_backup"
@@ -284,6 +302,17 @@ fi
 if [[ -f $install_dir/deploy/docker-compose.agent.yml ]]; then
   compose_backup=$(mktemp)
   cp -a "$install_dir/deploy/docker-compose.agent.yml" "$compose_backup"
+  prev_cid=$(docker compose --project-name "$project_name" --env-file "$install_dir/.env" \
+    -f "$install_dir/deploy/docker-compose.agent.yml" ps -q agent 2>/dev/null | head -n1 || true)
+  if [[ -n $prev_cid ]]; then
+    prev_img_id=$(docker inspect -f '{{.Image}}' "$prev_cid" 2>/dev/null || true)
+    if [[ -n $prev_img_id ]]; then
+      prev_image_ref=$(docker inspect -f '{{if .RepoDigests}}{{index .RepoDigests 0}}{{end}}' "$prev_img_id" 2>/dev/null || true)
+      if [[ -z $prev_image_ref ]]; then
+        prev_image_ref="$prev_img_id"
+      fi
+    fi
+  fi
 fi
 
 cat > "$install_dir/.env" <<EOF

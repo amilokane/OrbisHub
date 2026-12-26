@@ -58,9 +58,49 @@ type Issuer interface {
 }
 type LegoIssuer struct {
 	HTTP01ChallengeHandler
-	dataDir  string
-	mu       sync.Mutex
-	accounts map[string]*ecdsa.PrivateKey
+	dataDir    string
+	mu         sync.Mutex
+	accounts   map[string]*ecdsa.PrivateKey
+	challenges map[string]chan struct{}
+}
+
+func (i *LegoIssuer) reserveChallenges(ctx context.Context, names []string) (func(), error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		i.mu.Lock()
+		var busy chan struct{}
+		for _, name := range names {
+			if busy = i.challenges[name]; busy != nil {
+				break
+			}
+		}
+		if busy == nil {
+			if i.challenges == nil {
+				i.challenges = make(map[string]chan struct{})
+			}
+			done := make(chan struct{})
+			for _, name := range names {
+				i.challenges[name] = done
+			}
+			i.mu.Unlock()
+			return func() {
+				i.mu.Lock()
+				defer i.mu.Unlock()
+				for _, name := range names {
+					delete(i.challenges, name)
+				}
+				close(done)
+			}, nil
+		}
+		i.mu.Unlock()
+		select {
+		case <-busy:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 }
 
 func NewLegoIssuer(dataDir string) *LegoIssuer {

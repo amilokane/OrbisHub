@@ -153,10 +153,8 @@ export default function TemplatesPage() {
                         method: "PUT",
                         suffix: `/${x.id}`,
                         body: {
-                          name: x.name,
-                          format: x.format,
-                          content: x.content,
                           is_default: true,
+                          expected_revision: x.revision,
                         },
                       })
                     }
@@ -177,6 +175,7 @@ export default function TemplatesPage() {
                           name: `${x.name} (${t("templateUI.copySuffix")})`,
                           format: x.format,
                           content: x.content,
+                          rules_json: x.rules_json,
                           is_default: false,
                         },
                       })

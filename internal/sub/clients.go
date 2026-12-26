@@ -18,6 +18,9 @@ type clientNode struct {
 
 func (e Endpoint) clientNode(format string) clientNode {
 	node := clientNode{endpoint: e}
+	if e.Hy2ObfsType == "gecko" {
+		return node
+	}
 	switch format {
 	case "mihomo":
 		node.config = e.proxy(true)
@@ -135,7 +138,7 @@ func clientNodes(format string, eps []Endpoint) ([]clientNode, proxyGroups) {
 		node := nodes[i]
 		ok := node.config != nil || node.line != ""
 		if hop, exists := byName[node.endpoint.DialerProxy]; ok && exists && node.endpoint.DialerProxy != "" {
-			ok = available(hop)
+			ok = ok && available(hop)
 			// Loon supports gRPC for standalone nodes but not chain hops.
 			if format == "loon" && eps[hop].Config.Transport == "grpc" {
 				ok = false

@@ -110,3 +110,25 @@ func TestCustomDNSRejectsDoTAndRendersSupportedServers(t *testing.T) {
 		t.Fatalf("rendered Xray config missing DNS servers: %s", string(raw))
 	}
 }
+
+func TestCustomDNSIPPortsAreStructured(t *testing.T) {
+	servers := []string{"1.1.1.1:5353", "[2001:db8::1]:5300", "2001:db8::2", "https://dns.example:444/dns-query"}
+	raw, err := New().RenderServerConfig(spec.RenderContext{Node: model.Node{Routing: &model.NodeRouting{CustomDNS: servers}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct{ DNS struct{ Servers []any } }
+	if err := json.Unmarshal(raw, &result); err != nil {
+		t.Fatal(err)
+	}
+	got := result.DNS.Servers
+	if len(got) != 4 || got[2] != servers[2] || got[3] != servers[3] {
+		t.Fatal(got)
+	}
+	for index, name := range []string{"1.1.1.1", "2001:db8::1"} {
+		server, ok := got[index].(obj)
+		if !ok || server["address"] != name || server["port"] != []float64{5353, 5300}[index] {
+			t.Fatal(got)
+		}
+	}
+}

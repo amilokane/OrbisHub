@@ -11,6 +11,15 @@ import (
 	"github.com/orbishub/orbishub/internal/model"
 )
 
+func (s *Server) scheduleAutomaticProbes(id int64) {
+	window, err := s.store.ActiveMaintenanceForNode(id, time.Now().Unix())
+	if err != nil || window != nil && window.PauseProbes {
+		return
+	}
+	s.goBackground(func() { s.probeInBackground(id) })
+	s.goBackground(func() { s.routeInBackground(id) })
+}
+
 func (s *Server) probeNow(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if !s.WS.online(id) {
@@ -92,8 +101,7 @@ func (s *Server) nodeLatencyTargets(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		s.WS.merge(&node)
 		if changed && node.Online && len(current) > 0 {
-			s.goBackground(func() { s.probeInBackground(id) })
-			s.goBackground(func() { s.routeInBackground(id) })
+			s.scheduleAutomaticProbes(id)
 		}
 	}
 	result(w, node, err)

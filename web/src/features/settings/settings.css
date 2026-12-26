@@ -364,12 +364,6 @@
 .settingsActions .btn:disabled {
   cursor: default;
 }
-.settingsIdentity {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  overflow-wrap: anywhere;
-}
 
 @container (max-width: 820px) {
   .settingsTwoCol {

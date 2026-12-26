@@ -228,10 +228,10 @@ func (s *Server) StartScheduler(parent context.Context) func() {
 		}
 		var ids []int64
 		for uid := range expiredByUser {
-			if err := s.store.SyncUserEntitlementIntervals(uid, "grant_expired"); err != nil {
-				log.Printf("sync expired grants for user %d: %v", uid, err)
-			}
 			ids = append(ids, uid)
+		}
+		if err := s.store.SyncExpiredEntitlements(ids, now); err != nil {
+			return err
 		}
 		lastPackCheck = now.Unix()
 		users = next
@@ -455,7 +455,10 @@ func (s *Server) pruneHistory(now time.Time) error {
 }
 
 func (s *Server) forOnlineNodes(ctx context.Context, probe func(int64) error) error {
-	maint, _ := s.store.ActiveMaintenanceMap(time.Now().Unix())
+	maint, err := s.store.ActiveMaintenanceMap(time.Now().Unix())
+	if err != nil {
+		return err
+	}
 	s.WS.mu.Lock()
 	ids := make([]int64, 0, len(s.WS.peers))
 	for id, q := range s.WS.peers {

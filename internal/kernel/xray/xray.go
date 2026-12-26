@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"github.com/orbishub/orbishub/internal/kernel/spec"
 	"github.com/orbishub/orbishub/internal/model"
+	"net"
+	"strconv"
 	"strings"
 )
 
@@ -101,7 +103,7 @@ func (a Adapter) RenderServerConfig(ctx spec.RenderContext) ([]byte, error) {
 	}
 	cfg := obj{"log": obj{"loglevel": "warning"}}
 	if len(routing.CustomDNS) > 0 {
-		servers := make([]string, 0, len(routing.CustomDNS))
+		servers := make([]any, 0, len(routing.CustomDNS))
 		for _, raw := range routing.CustomDNS {
 			s := strings.TrimSpace(raw)
 			if s == "" {
@@ -110,7 +112,15 @@ func (a Adapter) RenderServerConfig(ctx spec.RenderContext) ([]byte, error) {
 			if strings.HasPrefix(strings.ToLower(s), "tls://") {
 				return nil, fmt.Errorf("xray does not support DNS-over-TLS server %q; use https:// (DoH) or IP[:port]", s)
 			}
-			servers = append(servers, s)
+			if host, port, err := net.SplitHostPort(s); err == nil && net.ParseIP(host) != nil {
+				number, err := strconv.Atoi(port)
+				if err != nil || number < 1 || number > 65535 {
+					return nil, fmt.Errorf("invalid DNS port in %q", s)
+				}
+				servers = append(servers, obj{"address": host, "port": number})
+			} else {
+				servers = append(servers, s)
+			}
 		}
 		if len(servers) > 0 {
 			cfg["dns"] = obj{"servers": servers}

@@ -2,6 +2,7 @@ package hub_test
 
 import (
 	"fmt"
+	"io"
 	"math"
 	"testing"
 	"time"
@@ -9,6 +10,45 @@ import (
 	"github.com/orbishub/orbishub/internal/model"
 	p "github.com/orbishub/orbishub/internal/protocol"
 )
+
+func TestTrafficPackExpiryValidationAndBackup(t *testing.T) {
+	fixture := setup(t)
+	fixture.login("first-password", 200)
+	var group model.PolicyGroup
+	fixture.request("POST", "/api/policy-groups", `{"name":"pack-group","traffic_limit":100,"policy":{"mode":"all"}}`, 201, &group)
+	var user model.User
+	fixture.request("POST", "/api/users", `{"username":"pack-user","enabled":true}`, 201, &user)
+	var member model.GroupMembership
+	fixture.request("POST", fmt.Sprintf("/api/policy-groups/%d/members", group.ID), fmt.Sprintf(`{"user_id":%d,"personal_access_action":"transfer"}`, user.ID), 201, &member)
+	path := fmt.Sprintf("/api/memberships/%d/packs", member.ID)
+	fixture.request("POST", "/api/memberships/999999/packs", `{"total_bytes":10,"expire_at":-1}`, 400, nil)
+	fixture.request("POST", path, `{"total_bytes":10,"expire_at":-1}`, 400, nil)
+	if _, err := fixture.store.CreateTrafficPack(model.TrafficPack{MembershipID: member.ID, TotalBytes: 10, ExpireAt: -1}); err == nil {
+		t.Fatal("store accepted a negative pack expiry")
+	}
+	expiries := []int64{0, time.Now().Add(time.Hour).Unix()}
+	for _, expiry := range expiries {
+		fixture.request("POST", path, fmt.Sprintf(`{"total_bytes":10,"expire_at":%d}`, expiry), 201, nil)
+	}
+	backup, err := fixture.store.ExportBackup(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := backup.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if len(backup.Data.TrafficPacks) != len(expiries) {
+		t.Fatalf("unexpected packs in backup: %+v", backup.Data.TrafficPacks)
+	}
+	for index, expiry := range expiries {
+		if got := backup.Data.TrafficPacks[index]["expire_at"]; got != expiry {
+			t.Fatalf("pack expiry = %v, want %d", got, expiry)
+		}
+	}
+	if _, err := fixture.store.StreamExportBackup(t.Context(), io.Discard, 0); err != nil {
+		t.Fatalf("stream export failed: %v", err)
+	}
+}
 
 func TestFixedQuotaPackAndBackupReplay(t *testing.T) {
 	f := setup(t)

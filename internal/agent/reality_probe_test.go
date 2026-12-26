@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -187,5 +188,58 @@ func TestRealityPartialTimeout(t *testing.T) {
 	ack := probeRealitySNIs(ctx, p.ProbeRealitySNIPayload{Domains: []string{"fe80::zz%", "127.0.0.1"}}, true)
 	if !ack.OK || len(ack.Results) != 2 || ack.Results[0].Error == "" || ack.Results[0].Error == "timeout" || ack.Results[1].Error != "timeout" || ack.Results[1].Domain != "127.0.0.1" || ack.Results[1].Group != "custom" {
 		t.Fatalf("partial ack: %+v", ack)
+	}
+}
+
+func TestRealityHTTPUsesEntireTargetDeadline(t *testing.T) {
+	oldPort, oldRoots := realityProbeDialPort, realityProbeRootCAs
+	defer func() { realityProbeDialPort, realityProbeRootCAs = oldPort, oldRoots }()
+	realityProbeDialPort, realityProbeRootCAs = startLocalH2Server(t, tls.VersionTLS13, func(writer http.ResponseWriter, request *http.Request) {
+		select {
+		case <-time.After(2700 * time.Millisecond):
+			writer.WriteHeader(http.StatusNoContent)
+		case <-request.Context().Done():
+		}
+	})
+	result := probeSingleRealitySNI(t.Context(), sniProbeJob{domain: "127.0.0.1"}, 4*time.Second, true, true)
+	if !result.OK || result.HTTPStatus != http.StatusNoContent {
+		t.Fatal("HEAD was capped prematurely", result)
+	}
+}
+
+func TestRealityTLSFallbackSharesDeadline(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	oldPort := realityProbeDialPort
+	_, realityProbeDialPort, _ = net.SplitHostPort(listener.Addr().String())
+	defer func() { realityProbeDialPort = oldPort }()
+	fallback := make(chan struct{})
+	go func() {
+		first, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		time.Sleep(500 * time.Millisecond)
+		first.Close()
+		second, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		close(fallback)
+		defer second.Close()
+		<-t.Context().Done()
+	}()
+	start := time.Now()
+	result := probeSingleRealitySNI(t.Context(), sniProbeJob{domain: "127.0.0.1"}, time.Second, true, true)
+	select {
+	case <-fallback:
+	default:
+		t.Fatal("did not use remaining TLS budget")
+	}
+	if !strings.Contains(result.Error, "timeout") || time.Since(start) > 1350*time.Millisecond {
+		t.Fatal(result, time.Since(start))
 	}
 }

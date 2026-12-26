@@ -66,18 +66,6 @@ type TaskItem struct {
 	FinishedAt      int64  `json:"finished_at,omitempty"`
 }
 
-type TaskAttempt struct {
-	ID            int64  `json:"id"`
-	TaskItemID    int64  `json:"task_item_id"`
-	Attempt       int    `json:"attempt"`
-	ExecutionID   string `json:"execution_id"`
-	Status        string `json:"status"`
-	ActualVersion string `json:"actual_version,omitempty"`
-	Error         string `json:"error,omitempty"`
-	Detail        string `json:"detail,omitempty"`
-	CreatedAt     int64  `json:"created_at"`
-}
-
 type NodeTaskSummary struct {
 	TaskID        int64  `json:"task_id"`
 	TaskType      string `json:"task_type"`

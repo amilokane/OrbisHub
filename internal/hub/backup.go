@@ -233,7 +233,7 @@ func (s *Server) downloadBackupSnapshot(w http.ResponseWriter, r *http.Request) 
 		fail(w, http.StatusBadRequest, "invalid snapshot path")
 		return
 	}
-	data, err := os.ReadFile(full)
+	file, err := os.Open(full)
 	if errors.Is(err, os.ErrNotExist) {
 		fail(w, http.StatusNotFound, "snapshot not found")
 		return
@@ -242,10 +242,16 @@ func (s *Server) downloadBackupSnapshot(w http.ResponseWriter, r *http.Request) 
 		result(w, nil, err)
 		return
 	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		result(w, nil, err)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, name))
-	w.Write(data)
+	http.ServeContent(w, r, name, info.ModTime(), file)
 }
 
 func (s *Server) runBackupNow(w http.ResponseWriter, r *http.Request) {
@@ -650,17 +656,6 @@ func (s *Server) installBackup(ctx context.Context, b *db.Backup) error {
 		return err
 	}
 	s.restoreEpoch.Add(1)
-	s.externalPreviews = nil
-	if s.ipGuard != nil {
-		s.ipGuard.clearAll()
-	}
-	if restoredSettings, serr := s.store.GetAll(); serr == nil {
-		s.setSettingsCache(restoredSettings)
-	} else {
-		s.settingsSnap.Store(nil)
-	}
-	s.setWebMount(b.Data.Settings["hub_public_url"])
-	s.setSubPath(b.Data.Settings["sub_path"])
 	restored := make(map[string]bool, len(b.Data.Nodes))
 	for _, row := range b.Data.Nodes {
 		if tok, ok := row["token"].(string); ok {
@@ -689,12 +684,25 @@ func (s *Server) installBackup(ctx context.Context, b *db.Backup) error {
 	clear(m.routes)
 	clear(m.unlockProbes)
 	m.rates = nil
+	m.mu.Unlock()
+	s.externalPreviews = nil
+	if s.ipGuard != nil {
+		s.ipGuard.clearAll()
+	}
+	s.setWebMount(b.Data.Settings["hub_public_url"])
+	s.setSubPath(b.Data.Settings["sub_path"])
+	if restoredSettings, serr := s.store.GetAll(); serr == nil {
+		s.setSettingsCache(restoredSettings)
+	} else {
+		s.settingsSnap.Store(nil)
+	}
 	if routes, rerr := s.store.ListNodeRoutes(); rerr == nil {
+		m.mu.Lock()
 		m.routes = routes
+		m.mu.Unlock()
 	} else {
 		log.Printf("reload node routes after restore: %v", rerr)
 	}
-	m.mu.Unlock()
 	s.discardLinkTests(0)
 	for _, q := range stops {
 		s.beginNodeStop(model.Node{}, q)

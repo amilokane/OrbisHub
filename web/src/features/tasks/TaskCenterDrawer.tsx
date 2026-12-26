@@ -40,20 +40,23 @@ function statusTone(status: string): string {
   }
 }
 
+export const taskListPath = "tasks?limit=30";
+
 export function TaskCenterDrawer({ onClose }: { onClose: () => void }) {
   const { t, i18n } = useTranslation();
   const [tab, setTab] = useState<"tasks" | "auto">("tasks");
   const [selectedId, setSelectedId] = useState<number | null>(null);
-  const tasksQ = useResource<BackgroundTask[]>("tasks?limit=30", {
+  const tasksQ = useResource<BackgroundTask[]>(taskListPath, {
+    enabled: tab === "tasks",
     staleTime: 0,
-    refetchInterval: 4000,
+    refetchInterval: tab === "tasks" ? 4000 : undefined,
   });
   const detailQ = useResource<BackgroundTask>(
     selectedId ? `tasks/${selectedId}` : "",
     {
-      enabled: Boolean(selectedId),
+      enabled: tab === "tasks" && Boolean(selectedId),
       staleTime: 0,
-      refetchInterval: selectedId ? 4000 : undefined,
+      refetchInterval: tab === "tasks" && selectedId ? 4000 : undefined,
     },
   );
   const policyQ = useResource<AutoUpdatePolicy>("auto-update", {
@@ -66,7 +69,7 @@ export function TaskCenterDrawer({ onClose }: { onClose: () => void }) {
     mutationFn: (id: number) =>
       api<BackgroundTask>(`tasks/${id}/retry`, "POST"),
     onSuccess: (res) => {
-      void client.invalidateQueries({ queryKey: ["tasks?limit=30"] });
+      void client.invalidateQueries({ queryKey: [taskListPath] });
       void client.invalidateQueries({ queryKey: [`tasks/${res.id}`] });
       toast.success(t("tasks.retried"));
     },
@@ -76,7 +79,7 @@ export function TaskCenterDrawer({ onClose }: { onClose: () => void }) {
   const cancelMut = useMutation({
     mutationFn: (id: number) => api(`tasks/${id}/cancel`, "POST"),
     onSuccess: (_, id) => {
-      void client.invalidateQueries({ queryKey: ["tasks?limit=30"] });
+      void client.invalidateQueries({ queryKey: [taskListPath] });
       void client.invalidateQueries({ queryKey: [`tasks/${id}`] });
       toast.success(t("tasks.cancelledMsg"));
     },
@@ -215,7 +218,14 @@ export function TaskCenterDrawer({ onClose }: { onClose: () => void }) {
                         </Button>
                       )}
                     </div>
-                    {isSelected && detail && (
+                    {isSelected && detailQ.error && (
+                      <ErrorState
+                        error={detailQ.error}
+                        retry={detailQ.refetch}
+                      />
+                    )}
+                    {isSelected && detailQ.isLoading && <Skeleton />}
+                    {isSelected && !detailQ.error && detail && (
                       <div className="tableWrap">
                         <table>
                           <thead>
@@ -255,6 +265,8 @@ export function TaskCenterDrawer({ onClose }: { onClose: () => void }) {
               })}
             </div>
           )
+        ) : policyQ.error ? (
+          <ErrorState error={policyQ.error} retry={policyQ.refetch} />
         ) : !activePolicy ? (
           <Skeleton />
         ) : (

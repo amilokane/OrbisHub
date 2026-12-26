@@ -243,7 +243,10 @@ func TestR8XrayCertPathResolutionCustomDataDir(t *testing.T) {
 			}
 		}]
 	}`)
-	resolved := resolveXrayCertPaths(raw, customDir)
+	resolved, err := inject("xray", raw, "", nil, customDir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	wantCert := filepath.Join(customDir, "certs", "12.crt")
 	wantKey := filepath.Join(customDir, "certs", "12.key")
 	var parsed map[string]any

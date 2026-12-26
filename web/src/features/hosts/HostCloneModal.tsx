@@ -8,6 +8,7 @@ import {
   type Node,
   api,
   client,
+  createIdempotencyKey,
   useResource,
 } from "../../api";
 import {
@@ -54,39 +55,45 @@ export function HostCloneModal({
   const [includeLatency, setIncludeLatency] = useState(false);
   const [conflictMode, setConflictMode] = useState<"fail" | "skip">("fail");
   const [templateName, setTemplateName] = useState("");
-  const [preview, setPreview] = useState<ClonePreview | null>(null);
-  const [idemKey] = useState(
-    () =>
-      `clone-${node.id}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-  );
-
+  const request = {
+    target_node_id: Number(targetId),
+    include_inbounds: includeInbounds,
+    include_routing: includeRouting,
+    include_latency_targets: includeLatency,
+    conflict_mode: conflictMode,
+  };
+  const fingerprint = JSON.stringify([node.id, request]);
+  const [idemKey, setIdemKey] = useState(createIdempotencyKey);
   const previewMut = useMutation({
-    mutationFn: () =>
-      api<ClonePreview>(`nodes/${node.id}/clone/preview`, "POST", {
-        target_node_id: Number(targetId),
-        include_inbounds: includeInbounds,
-        include_routing: includeRouting,
-        include_latency_targets: includeLatency,
-        conflict_mode: conflictMode,
-      }),
-    onSuccess: (res) => setPreview(res),
-    onError: (e) => toast.error(e.message),
+    mutationFn: async () => ({
+      fingerprint,
+      result: await api<ClonePreview>(
+        `nodes/${node.id}/clone/preview`,
+        "POST",
+        request,
+      ),
+    }),
+    onError: (error) => toast.error(error.message),
   });
+  const preview =
+    previewMut.data?.fingerprint === fingerprint
+      ? previewMut.data.result
+      : null;
+  function resetPreview() {
+    previewMut.reset();
+    setIdemKey(createIdempotencyKey());
+  }
 
   const applyMut = useMutation({
-    mutationFn: () =>
+    mutationFn: (payload: typeof request) =>
       api<{ created_inbounds: number }>(`nodes/${node.id}/clone`, "POST", {
-        target_node_id: Number(targetId),
-        include_inbounds: includeInbounds,
-        include_routing: includeRouting,
-        include_latency_targets: includeLatency,
-        conflict_mode: conflictMode,
-        idempotency_key: idemKey,
+        ...payload,
+        idempotency_key: `clone-${node.id}-${idemKey}`,
       }),
-    onSuccess: (res) => {
+    onSuccess: (res, payload) => {
       void client.invalidateQueries({ queryKey: ["nodes"] });
       void client.invalidateQueries({
-        queryKey: [`nodes/${Number(targetId)}/inbounds`],
+        queryKey: [`nodes/${payload.target_node_id}/inbounds`],
       });
       toast.success(t("clone.applied", { count: res.created_inbounds }));
       onClose();
@@ -123,10 +130,11 @@ export function HostCloneModal({
         <Label>
           {t("clone.targetHost")}
           <Select
+            disabled={applyMut.isPending}
             value={targetId}
             onChange={(e) => {
               setTargetId(e.target.value);
-              setPreview(null);
+              resetPreview();
             }}
           >
             <option value="">{t("clone.selectTarget")}</option>
@@ -140,40 +148,44 @@ export function HostCloneModal({
         <Label className="row spread">
           <span>{t("clone.includeInbounds")}</span>
           <Switch
+            disabled={applyMut.isPending}
             checked={includeInbounds}
             onChange={(e) => {
               setIncludeInbounds(e.target.checked);
-              setPreview(null);
+              resetPreview();
             }}
           />
         </Label>
         <Label className="row spread">
           <span>{t("clone.includeRouting")}</span>
           <Switch
+            disabled={applyMut.isPending}
             checked={includeRouting}
             onChange={(e) => {
               setIncludeRouting(e.target.checked);
-              setPreview(null);
+              resetPreview();
             }}
           />
         </Label>
         <Label className="row spread">
           <span>{t("clone.includeLatency")}</span>
           <Switch
+            disabled={applyMut.isPending}
             checked={includeLatency}
             onChange={(e) => {
               setIncludeLatency(e.target.checked);
-              setPreview(null);
+              resetPreview();
             }}
           />
         </Label>
         <Label>
           {t("clone.conflictMode")}
           <Select
+            disabled={applyMut.isPending}
             value={conflictMode}
             onChange={(e) => {
               setConflictMode(e.target.value as "fail" | "skip");
-              setPreview(null);
+              resetPreview();
             }}
           >
             <option value="fail">{t("clone.conflictFail")}</option>
@@ -222,7 +234,7 @@ export function HostCloneModal({
           <div className="row">
             <Button
               type="button"
-              disabled={!targetId || previewMut.isPending}
+              disabled={!targetId || previewMut.isPending || applyMut.isPending}
               onClick={() => previewMut.mutate()}
             >
               {t("clone.preview")}
@@ -230,8 +242,10 @@ export function HostCloneModal({
             <Button
               type="button"
               className="primary"
-              disabled={!preview || !preview.valid || applyMut.isPending}
-              onClick={() => applyMut.mutate()}
+              disabled={
+                !preview?.valid || previewMut.isPending || applyMut.isPending
+              }
+              onClick={() => preview?.valid && applyMut.mutate(request)}
             >
               <Copy size={14} />
               {t("clone.apply")}

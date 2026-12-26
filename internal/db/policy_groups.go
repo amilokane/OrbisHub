@@ -149,10 +149,6 @@ func (s *Store) CreatePolicyGroup(g model.PolicyGroup) (model.PolicyGroup, error
 	return s.GetPolicyGroup(id)
 }
 
-func (s *Store) UpdatePolicyGroup(g model.PolicyGroup) (model.PolicyGroup, error) {
-	return s.UpdatePolicyGroupWithRevision(g, nil)
-}
-
 func (s *Store) UpdatePolicyGroupWithRevision(g model.PolicyGroup, expectedRevision *int64) (model.PolicyGroup, error) {
 	raw, err := json.Marshal(g.Policy)
 	if err != nil {
@@ -254,10 +250,6 @@ func (s *Store) PolicyGroupMembers(id int64) ([]model.User, error) {
 	return users, nil
 }
 
-func (s *Store) ApplyPolicyGroupToMembers(groupID int64, includeQuota bool, activity model.UserActivityLog) ([]model.User, error) {
-	return s.ApplyPolicyGroupToMembersWithScope(groupID, "all", includeQuota, activity)
-}
-
 // ApplyPolicyGroupToMembersWithScope applies group defaults to current group members.
 // scope == "inherited" updates only non-customized fields; scope == "all" overwrites
 // overrides and resets the customized flags.
@@ -303,6 +295,7 @@ func (s *Store) ApplyPolicyGroupToMembersWithScope(groupID int64, scope string, 
 
 	touchedUserIDs := make([]int64, 0, len(memberships))
 	seenUser := make(map[int64]bool, len(memberships))
+	var inventory entitlementInventory
 	for _, m := range memberships {
 		updatePolicy := scope == "all" || !m.PolicyCustomized
 		updateQuota := includeQuota && (scope == "all" || !m.QuotaCustomized)
@@ -364,7 +357,7 @@ func (s *Store) ApplyPolicyGroupToMembersWithScope(groupID int64, scope string, 
 					return nil, err
 				}
 			}
-			if err := syncUserEntitlementIntervalsTx(tx, m.UserID, nowTime.UnixNano(), "policy_group_apply"); err != nil {
+			if err := inventory.syncGrantIntervalsTx(tx, m.UserID, nowTime.UnixNano(), "policy_group_apply", nil); err != nil {
 				return nil, err
 			}
 		}

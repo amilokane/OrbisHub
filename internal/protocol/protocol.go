@@ -84,12 +84,14 @@ const TraceNoIPv6Route = "node has no IPv6 route"
 const TraceNoRouterReplies = "no router replies"
 
 type KernelRuntimeInfo struct {
-	Installed  bool   `json:"installed"`
-	Running    bool   `json:"running"`
-	Version    string `json:"version"`
-	Status     string `json:"status"`
-	ConfigHash string `json:"config_hash"`
-	LastError  string `json:"last_error"`
+	Installed         bool   `json:"installed"`
+	Running           bool   `json:"running"`
+	Version           string `json:"version"`
+	Status            string `json:"status"`
+	ConfigHash        string `json:"config_hash"`
+	LastError         string `json:"last_error"`
+	CollectorError    string `json:"collector_error,omitempty"`
+	CollectorFailures int    `json:"collector_failures,omitempty"`
 }
 type HelloPayload struct {
 	SupportsLinkTest    bool `json:"supports_link_test,omitempty"`

@@ -70,6 +70,10 @@ func (s *Server) createMembershipPack(w http.ResponseWriter, r *http.Request) {
 	if !body(w, r, &in) {
 		return
 	}
+	if in.ExpireAt < 0 {
+		fail(w, http.StatusBadRequest, "expire_at must be non-negative")
+		return
+	}
 	s.gate.Lock()
 	defer s.gate.Unlock()
 	if !s.requestEpochCurrent(w, r) {

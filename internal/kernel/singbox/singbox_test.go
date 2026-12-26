@@ -88,3 +88,19 @@ func TestCustomDNSRendersDoTAndDoH(t *testing.T) {
 		t.Fatalf("expected both tls and https DNS servers in sing-box config, got %+v", cfg.DNS.Servers)
 	}
 }
+
+func TestCustomDoHPreservesQueryAndEscapes(t *testing.T) {
+	for suffix, want := range map[string]string{
+		"?key=a%2Bb&flag=1":                "/dns-query?key=a%2Bb&flag=1",
+		"/dns-query?client=one&client=two": "/dns-query?client=one&client=two",
+		"/private%2Fresolver?q=a+b":        "/private%2Fresolver?q=a+b",
+	} {
+		dns, _, err := buildSingboxDNS([]string{"https://dns.example" + suffix}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := dns["servers"].([]obj)[0]["path"]; got != want {
+			t.Errorf("%q: got %v, want %q", suffix, got, want)
+		}
+	}
+}

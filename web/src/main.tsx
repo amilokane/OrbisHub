@@ -5,10 +5,12 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { Suspense, lazy } from "react";
 import { createRoot } from "react-dom/client";
 import {
-  BrowserRouter,
   Navigate,
+  Outlet,
   Route,
-  Routes,
+  RouterProvider,
+  createBrowserRouter,
+  createRoutesFromElements,
   useLocation,
   useParams,
 } from "react-router-dom";
@@ -79,30 +81,38 @@ window.addEventListener("storage", (event) => {
 const root = document.getElementById("root");
 if (root) {
   void i18nReady.finally(() => {
+    const router = createBrowserRouter(
+      createRoutesFromElements(
+        <Route
+          element={
+            <ErrorBoundary>
+              <Outlet />
+            </ErrorBoundary>
+          }
+        >
+          <Route path="/login" element={<Login />} />
+          <Route element={<Shell />}>
+            <Route index element={<Dashboard />} />
+            <Route path="nodes" element={<LegacyHost />} />
+            <Route path="nodes/:id" element={<LegacyHost />} />
+            <Route path="inbounds" element={<Inbounds />} />
+            <Route path="hosts" element={<Nodes />} />
+            <Route path="hosts/:id" element={<NodeDetail />} />
+            <Route path="settings" element={<Settings />} />
+            <Route path="certificates" element={<Certificates />} />
+            <Route path="users" element={<Users />} />
+            <Route path="templates" element={<Templates />} />
+          </Route>
+          <Route path="*" element={<Portal />} />
+        </Route>,
+      ),
+      { basename: appBase || "/" },
+    );
     createRoot(root).render(
       <QueryClientProvider client={client}>
-        <BrowserRouter basename={appBase || "/"}>
-          <ErrorBoundary>
-            <Suspense fallback={<Skeleton />}>
-              <Routes>
-                <Route path="/login" element={<Login />} />
-                <Route element={<Shell />}>
-                  <Route index element={<Dashboard />} />
-                  <Route path="nodes" element={<LegacyHost />} />
-                  <Route path="nodes/:id" element={<LegacyHost />} />
-                  <Route path="inbounds" element={<Inbounds />} />
-                  <Route path="hosts" element={<Nodes />} />
-                  <Route path="hosts/:id" element={<NodeDetail />} />
-                  <Route path="settings" element={<Settings />} />
-                  <Route path="certificates" element={<Certificates />} />
-                  <Route path="users" element={<Users />} />
-                  <Route path="templates" element={<Templates />} />
-                </Route>
-                <Route path="*" element={<Portal />} />
-              </Routes>
-            </Suspense>
-          </ErrorBoundary>
-        </BrowserRouter>
+        <Suspense fallback={<Skeleton />}>
+          <RouterProvider router={router} />
+        </Suspense>
         <ThemedToaster />
       </QueryClientProvider>,
     );

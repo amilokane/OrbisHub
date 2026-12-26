@@ -392,6 +392,12 @@ func (s *Store) loadMembershipsByUserIDs(q interface {
 }
 
 func (s *Store) attachMemberships(users []model.User) error {
+	return s.attachMembershipsFrom(s.Reader(), users)
+}
+
+func (s *Store) attachMembershipsFrom(query interface {
+	Query(string, ...any) (*sql.Rows, error)
+}, users []model.User) error {
 	if len(users) == 0 {
 		return nil
 	}
@@ -399,11 +405,11 @@ func (s *Store) attachMemberships(users []model.User) error {
 	for i := range users {
 		ids[i] = users[i].ID
 	}
-	byUser, err := s.loadMembershipsByUserIDs(s.Reader(), ids, false)
+	byUser, err := s.loadMembershipsByUserIDs(query, ids, false)
 	if err != nil {
 		return err
 	}
-	quotasByUser, err := loadNodeQuotasByUserIDs(s.Reader(), ids)
+	quotasByUser, err := loadNodeQuotasByUserIDs(query, ids)
 	if err != nil {
 		return err
 	}
@@ -760,6 +766,7 @@ type MembershipPatch struct {
 	TrafficLimit       *int64
 	ResetDay           *int
 	ResetTraffic       bool
+	ClearSuspension    bool
 	Policy             *model.AccessPolicy
 	ResetPolicyToGroup bool
 	Note               *string
@@ -914,6 +921,11 @@ func (s *Store) UpdateGroupMembership(id int64, patch MembershipPatch, activity 
 		}
 	}
 
+	if patch.ResetTraffic && patch.ClearSuspension {
+		if _, err := tx.Exec(`UPDATE users SET suspended_until=0,updated_at=? WHERE id=?`, nowTime, u.ID); err != nil {
+			return model.GroupMembership{}, err
+		}
+	}
 	if patch.ResetTraffic && next.QuotaSource == model.QuotaSourceMembership && u.PersonalAccessDisabled {
 		if _, err := tx.Exec(`UPDATE users SET (upload_used,download_used,traffic_used)=(SELECT coalesce(sum(upload_used),0),coalesce(sum(download_used),0),coalesce(sum(traffic_used),0) FROM group_memberships WHERE user_id=? AND status<>'left'),last_reset_at=? WHERE id=?`, u.ID, nowTime, u.ID); err != nil {
 			return model.GroupMembership{}, err
@@ -986,7 +998,7 @@ func (s *Store) LeaveGroupMembership(id int64, expectedRevision *int64, activity
 // syncUserEntitlementIntervalsTx maintains effective attribution intervals [effective_from, effective_to)
 // for each (user, inbound) so delayed traffic reports can resolve historical attribution accurately.
 func syncUserEntitlementIntervalsTx(tx *sql.Tx, userID int64, nowNs int64, reason string) error {
-	return syncGrantIntervalsTx(tx, userID, nowNs, reason, nil)
+	return new(entitlementInventory).syncGrantIntervalsTx(tx, userID, nowNs, reason, nil)
 }
 
 // Both IDs are zero for the user's personal allowance.
@@ -995,7 +1007,43 @@ type grantID struct {
 	membershipID int64
 }
 
-func syncGrantIntervalsTx(tx *sql.Tx, userID int64, nowNs int64, reason string, exhaustedAt map[grantID]int64) error {
+type entitlementInventory struct {
+	nodes    map[int64]model.Node
+	inbounds []model.Inbound
+}
+
+func (inventory *entitlementInventory) load(tx *sql.Tx) error {
+	if inventory.nodes != nil {
+		return nil
+	}
+	nRows, err := tx.Query(`SELECT ` + columns + ` FROM nodes`)
+	if err != nil {
+		return err
+	}
+	nodes := make(map[int64]model.Node)
+	for nRows.Next() {
+		n, err := scanNode(nRows)
+		if err != nil {
+			nRows.Close()
+			return err
+		}
+		nodes[n.ID] = n
+	}
+	if err := nRows.Err(); err != nil {
+		nRows.Close()
+		return err
+	}
+	nRows.Close()
+
+	inbounds, err := queryInbounds(tx, "WHERE enabled=1")
+	if err != nil {
+		return err
+	}
+	inventory.nodes, inventory.inbounds = nodes, inbounds
+	return nil
+}
+
+func (inventory *entitlementInventory) syncGrantIntervalsTx(tx *sql.Tx, userID int64, nowNs int64, reason string, exhaustedAt map[grantID]int64) error {
 	u, err := scanUser(tx.QueryRow(`SELECT `+userCols+`,0,0,NULL FROM users WHERE id=?`, userID), false)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -1034,27 +1082,7 @@ func syncGrantIntervalsTx(tx *sql.Tx, userID int64, nowNs int64, reason string, 
 		return err
 	}
 
-	nRows, err := tx.Query(`SELECT ` + columns + ` FROM nodes`)
-	if err != nil {
-		return err
-	}
-	nodes := make(map[int64]model.Node)
-	for nRows.Next() {
-		n, err := scanNode(nRows)
-		if err != nil {
-			nRows.Close()
-			return err
-		}
-		nodes[n.ID] = n
-	}
-	if err := nRows.Err(); err != nil {
-		nRows.Close()
-		return err
-	}
-	nRows.Close()
-
-	inbounds, err := queryInbounds(tx, "WHERE enabled=1")
-	if err != nil {
+	if err := inventory.load(tx); err != nil {
 		return err
 	}
 	nowSec := nowNs / int64(time.Second)
@@ -1070,16 +1098,29 @@ func syncGrantIntervalsTx(tx *sql.Tx, userID int64, nowNs int64, reason string, 
 		priority     int
 	}
 	desired := make(map[desiredKey]desiredVal)
-	for _, in := range inbounds {
-		n, ok := nodes[in.NodeID]
+	sources := model.UserEntitlementSources(u, memberships, nowSec)
+	expiry := make(map[grantID]int64)
+	for _, source := range sources {
+		if source.ExpireAt > 0 {
+			expiry[grantID{source.NodeQuotaID, source.MembershipID}] = max(source.ExpireAt, source.GraceUntil)
+		}
+	}
+	at := time.Unix(0, nowNs)
+	for _, in := range inventory.inbounds {
+		n, ok := inventory.nodes[in.NodeID]
 		if !ok || !n.Enabled {
 			continue
 		}
-		matched := model.MatchingSourcesForInbound(u, memberships, n, in, nowSec)
-		if len(matched) == 0 {
+		var win model.EntitlementSource
+		for index := range sources {
+			if !sources[index].CreatedAt.After(at) && model.SourcesAllowInbound(u, sources[index:index+1], n, in) {
+				win = sources[index]
+				break
+			}
+		}
+		if !win.Usable {
 			continue
 		}
-		win := matched[0]
 		desired[desiredKey{inboundID: in.ID}] = desiredVal{
 			createdAt:    win.CreatedAt,
 			nodeID:       n.ID,
@@ -1133,6 +1174,9 @@ func syncGrantIntervalsTx(tx *sql.Tx, userID int64, nowNs int64, reason string, 
 				closeAt = max(closeAt, min(d.createdAt.UnixNano(), nowNs))
 			}
 		}
+		if cutoff := expiry[grant]; cutoff > 0 && cutoff <= nowSec {
+			closeAt = min(closeAt, time.Unix(cutoff, 0).UnixNano())
+		}
 		if oi.effectiveFrom >= closeAt {
 			closeAt = oi.effectiveFrom
 			if _, err := tx.Exec(`DELETE FROM entitlement_intervals WHERE id=?`, oi.id); err != nil {
@@ -1154,6 +1198,9 @@ func syncGrantIntervalsTx(tx *sql.Tx, userID int64, nowNs int64, reason string, 
 		startNs := nowNs
 		if boundary, ok := nextFrom[k.inboundID]; ok {
 			startNs = boundary
+		}
+		if !d.createdAt.IsZero() {
+			startNs = max(startNs, d.createdAt.UnixNano())
 		}
 		startUTC := time.Unix(0, startNs).UTC()
 		var mid, gid any
@@ -1224,14 +1271,20 @@ func (s *Store) ReconcileMembershipSeatRelease(now int64) error {
 	return err
 }
 
-func (s *Store) SyncUserEntitlementIntervals(userID int64, reason string) error {
+func (s *Store) SyncExpiredEntitlements(ids []int64, now time.Time) error {
+	if len(ids) == 0 {
+		return nil
+	}
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if err := syncUserEntitlementIntervalsTx(tx, userID, time.Now().UTC().UnixNano(), reason); err != nil {
-		return err
+	var inventory entitlementInventory
+	for _, id := range ids {
+		if err := inventory.syncGrantIntervalsTx(tx, id, now.UnixNano(), "grant_expired", nil); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -1310,8 +1363,9 @@ func rebuildEntitlements(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 	now := time.Now().UnixNano()
+	var inventory entitlementInventory
 	for _, id := range ids {
-		if err := syncUserEntitlementIntervalsTx(tx, id, now, "restore"); err != nil {
+		if err := inventory.syncGrantIntervalsTx(tx, id, now, "restore", nil); err != nil {
 			return err
 		}
 	}

@@ -30,6 +30,7 @@ const localeBackend: BackendModule = {
   read(language, _namespace, callback) {
     const loader = localeLoaders[language] ?? localeLoaders["zh-CN"];
     loader()
+      .catch(() => localeLoaders[language === "zh-CN" ? "en-US" : "zh-CN"]())
       .then((mod) => callback(null, mod.default))
       .catch((err) => callback(err as Error, null));
   },
@@ -70,7 +71,7 @@ export const i18nReady = i18n
   .use(initReactI18next)
   .init({
     supportedLngs: Object.keys(localeLoaders),
-    fallbackLng: "zh-CN",
+    fallbackLng: false,
     load: "currentOnly",
     interpolation: { escapeValue: false },
     detection: {

@@ -2,8 +2,21 @@ import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { type ConfigImportPreview, type Node, api, client } from "../../api";
+import {
+  type ConfigImportPreview,
+  type ImportedInboundCandidate,
+  type Node,
+  api,
+  client,
+} from "../../api";
 import { Badge, Button, Dialog, Label, Select } from "../../components/ui";
+import type { Inbound } from "../kernels/types";
+
+interface ConfigImportResult {
+  imported: Inbound[];
+  conflicts: ImportedInboundCandidate[];
+  ignored: string[];
+}
 
 export function HostImportConfigModal({
   node,
@@ -15,39 +28,42 @@ export function HostImportConfigModal({
   const { t } = useTranslation();
   const [kernelType, setKernelType] = useState<"singbox" | "xray">("singbox");
   const [rawConfig, setRawConfig] = useState("");
-  const [preview, setPreview] = useState<ConfigImportPreview | null>(null);
+  const fingerprint = JSON.stringify({ kernelType, rawConfig });
+  const payload = { kernel_type: kernelType, content: rawConfig };
 
   const previewMutation = useMutation({
-    mutationFn: () =>
-      api<ConfigImportPreview>(
+    mutationFn: async () => ({
+      nodeId: node.id,
+      fingerprint,
+      result: await api<ConfigImportPreview>(
         `nodes/${node.id}/import-config/preview`,
         "POST",
-        {
-          kernel_type: kernelType,
-          config_json: rawConfig,
-        },
+        payload,
       ),
-    onSuccess: (res) => setPreview(res),
+    }),
     onError: (err) => toast.error(err.message),
   });
+  const preview =
+    previewMutation.data?.nodeId === node.id &&
+    previewMutation.data.fingerprint === fingerprint
+      ? previewMutation.data.result
+      : null;
 
   const applyMutation = useMutation({
     mutationFn: () =>
-      api<{ imported: number }>(
+      api<ConfigImportResult>(
         `nodes/${node.id}/import-config/apply`,
         "POST",
-        {
-          kernel_type: kernelType,
-          config_json: rawConfig,
-        },
+        payload,
       ),
     onSuccess: (res) => {
+      void client.invalidateQueries({ queryKey: ["inbounds"] });
       void client.invalidateQueries({
         queryKey: [`nodes/${node.id}/inbounds`],
       });
       void client.invalidateQueries({ queryKey: [`nodes/${node.id}`] });
       void client.invalidateQueries({ queryKey: ["nodes"] });
-      toast.success(t("importConfig.imported", { count: res.imported }));
+      toast.success(t("importConfig.imported", { count: res.imported.length }));
       onClose();
     },
     onError: (err) => toast.error(err.message),
@@ -63,9 +79,10 @@ export function HostImportConfigModal({
           {t("importConfig.kernel")}
           <Select
             value={kernelType}
+            disabled={applyMutation.isPending}
             onChange={(e) => {
               setKernelType(e.target.value as "singbox" | "xray");
-              setPreview(null);
+              previewMutation.reset();
             }}
           >
             <option value="singbox">sing-box</option>
@@ -78,9 +95,10 @@ export function HostImportConfigModal({
             className="uiInput"
             rows={8}
             value={rawConfig}
+            disabled={applyMutation.isPending}
             onChange={(e) => {
               setRawConfig(e.target.value);
-              setPreview(null);
+              previewMutation.reset();
             }}
             placeholder='{"inbounds":[...]}'
           />
@@ -135,7 +153,11 @@ export function HostImportConfigModal({
           <div className="row">
             <Button
               type="button"
-              disabled={!rawConfig.trim() || previewMutation.isPending}
+              disabled={
+                !rawConfig.trim() ||
+                previewMutation.isPending ||
+                applyMutation.isPending
+              }
               onClick={() => previewMutation.mutate()}
             >
               {t("importConfig.preview")}

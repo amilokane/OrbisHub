@@ -222,6 +222,21 @@ func TestBackupRoundTrip(t *testing.T) {
 	if len(restored.Data.InboundPublishStates) != 1 || restored.Data.InboundPublishStates[0]["publish_status"] != "unverified" {
 		t.Fatal("restored inbound was not gated for runtime confirmation", restored.Data.InboundPublishStates)
 	}
+	if len(restored.Data.Certificates) != 1 || restored.Data.Certificates[0]["sync_status"] != "unknown" || restored.Data.Certificates[0]["last_sync_at"] != json.Number("0") {
+		t.Fatal("restored certificate sync status was not reset after restore", restored.Data.Certificates)
+	}
+	expectedCerts := make([]db.BackupRow, len(original.Data.Certificates))
+	for i, row := range original.Data.Certificates {
+		cp := make(db.BackupRow, len(row))
+		for k, v := range row {
+			cp[k] = v
+		}
+		cp["sync_status"] = "unknown"
+		cp["last_sync_at"] = json.Number("0")
+		cp["sync_error"] = ""
+		expectedCerts[i] = cp
+	}
+	expectedRestoredData.Certificates = expectedCerts
 	if !reflect.DeepEqual(&expectedRestoredData, restored.Data) {
 		t.Fatal("restored rows differ")
 	}

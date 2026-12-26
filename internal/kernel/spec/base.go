@@ -19,7 +19,38 @@ import (
 type Base struct{ Kind string }
 
 func (b Base) Type() string { return b.Kind }
+
+var (
+	singboxCapabilities = Base{Kind: TypeSingbox}.buildCapabilities()
+	xrayCapabilities    = Base{Kind: TypeXray}.buildCapabilities()
+)
+
+func (b Base) capabilities() Capabilities {
+	if b.Kind == TypeXray {
+		return xrayCapabilities
+	}
+	caps := singboxCapabilities
+	caps.Type = b.Kind
+	return caps
+}
+
 func (b Base) Capabilities() Capabilities {
+	caps := b.capabilities()
+	caps.Protocols = slices.Clone(caps.Protocols)
+	for index := range caps.Protocols {
+		protocol := &caps.Protocols[index]
+		protocol.Networks = slices.Clone(protocol.Networks)
+		protocol.MultiUserMethods = slices.Clone(protocol.MultiUserMethods)
+		protocol.Transports = slices.Clone(protocol.Transports)
+		for offset := range protocol.Transports {
+			transport := &protocol.Transports[offset]
+			transport.Securities = slices.Clone(transport.Securities)
+		}
+	}
+	return caps
+}
+
+func (b Base) buildCapabilities() Capabilities {
 	c := Capabilities{Type: b.Kind, Name: "sing-box", ReleaseRepo: "SagerNet/sing-box"}
 	xr := b.Kind == TypeXray
 	if xr {
@@ -71,7 +102,7 @@ func (b Base) Capabilities() Capabilities {
 // tuple against the shared capability matrix and optional installed kernel version.
 func SupportedCombination(kernelType, protocol, transport, security, kernelVersion string) error {
 	b := Base{Kind: kernelType}
-	caps := b.Capabilities()
+	caps := b.capabilities()
 	var matchedProto *ProtocolCap
 	for i := range caps.Protocols {
 		if caps.Protocols[i].Protocol == protocol {
@@ -152,9 +183,9 @@ func (b Base) PortNetworks(i model.Inbound) []string {
 			return []string{c.Transport}
 		}
 	}
-	for _, p := range b.Capabilities().Protocols {
+	for _, p := range b.capabilities().Protocols {
 		if p.Protocol == i.Protocol {
-			return p.Networks
+			return slices.Clone(p.Networks)
 		}
 	}
 	return nil
@@ -165,6 +196,11 @@ func (b Base) Parse(i model.Inbound) (InboundConfig, error) {
 		if err := json.Unmarshal([]byte(i.ConfigJSON), &c); err != nil {
 			return c, err
 		}
+	}
+	switch c.XHTTPMode {
+	case "", "auto", "packet-up", "stream-up", "stream-one":
+	default:
+		return c, errors.New("invalid xhttp_mode")
 	}
 	if i.SharePort < 0 || i.SharePort > 65535 {
 		return c, errors.New("invalid share port")
@@ -219,7 +255,7 @@ func (b Base) Parse(i model.Inbound) (InboundConfig, error) {
 	if i.Port < 1 || i.Port > 65535 || i.Listen != "" && net.ParseIP(i.Listen) == nil {
 		return c, errors.New("invalid listen address or port")
 	}
-	for _, p := range b.Capabilities().Protocols {
+	for _, p := range b.capabilities().Protocols {
 		if p.Protocol != i.Protocol {
 			continue
 		}

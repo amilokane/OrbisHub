@@ -25,7 +25,7 @@ import {
   localSubscriptionPath,
   userSubscriptionURL,
 } from "../subscriptionLinks";
-import type { QuickChange } from "./userOperations";
+import { type QuickChange, effectiveExpiry } from "./userOperations";
 
 export type UserConfirmAction =
   | "reset-traffic"
@@ -84,6 +84,47 @@ function CopySubscription({ url }: { url?: string }) {
   );
 }
 
+export function useUserQuickActions({
+  user,
+  onEdit,
+  onQuickChange,
+  onRenewNodeQuotas,
+}: Pick<
+  UserActionsProps,
+  "user" | "onEdit" | "onQuickChange" | "onRenewNodeQuotas"
+>) {
+  const { t } = useTranslation();
+  const nodeCount = user.node_quotas?.length ?? 0;
+  const groups =
+    user.memberships?.filter((member) => member.status !== "left") ?? [];
+  const chooseTarget =
+    nodeCount > 0 ||
+    groups.length + (user.personal_access_disabled ? 0 : 1) > 1;
+  const quick = (change: QuickChange) =>
+    chooseTarget ? onEdit(user) : onQuickChange(user, change);
+  const renewHosts = nodeCount > 0 && onRenewNodeQuotas;
+  const canAddTraffic =
+    user.traffic_limit ||
+    user.node_quotas?.some((quota) => quota.traffic_limit > 0) ||
+    groups.some(
+      (member) => !member.quota_unlimited && member.traffic_limit > 0,
+    );
+  return {
+    chooseTarget,
+    renewLabel: renewHosts
+      ? nodeCount > 1
+        ? t("nodeQuotas.renewHostsAction", { count: nodeCount })
+        : t("nodeQuotas.renewHostAction")
+      : t("usersUI.actions.renew", { term: t("usersUI.form.plus30") }),
+    renew: renewHosts
+      ? () => renewHosts(user)
+      : effectiveExpiry(user)
+        ? () => quick("plus30")
+        : undefined,
+    capacity: canAddTraffic ? () => quick("capacity") : undefined,
+  };
+}
+
 export function UserActions({
   placement,
   user,
@@ -101,48 +142,32 @@ export function UserActions({
   const { t } = useTranslation();
   const path = settings && localSubscriptionPath(settings, user);
   const portalLabel = t("usersUI.actions.portal");
-  const nodeQuotas = user.node_quotas ?? [];
-  const chooseTarget =
-    nodeQuotas.length > 0 ||
-    (user.memberships?.length ?? 0) + (user.personal_access_disabled ? 0 : 1) >
-      1;
+  const { chooseTarget, renewLabel, renew, capacity } = useUserQuickActions({
+    user,
+    onEdit,
+    onQuickChange,
+    onRenewNodeQuotas,
+  });
   const quickItems = [
-    ...(nodeQuotas.length > 0 && onRenewNodeQuotas
+    ...(renew
       ? [
           {
-            id: "renew-node-quotas",
-            label:
-              nodeQuotas.length > 1
-                ? t("nodeQuotas.renewHostsAction", { count: nodeQuotas.length })
-                : t("nodeQuotas.renewHostAction"),
+            id: "renew",
+            label: renewLabel,
             icon: <CalendarPlus size={15} />,
             disabled: busy,
-            onSelect: () => onRenewNodeQuotas(user),
+            onSelect: renew,
           },
         ]
-      : user.expire_at
-        ? [
-            {
-              id: "plus30",
-              label: t("usersUI.actions.renew", {
-                term: t("usersUI.form.plus30"),
-              }),
-              icon: <CalendarPlus size={15} />,
-              disabled: busy,
-              onSelect: () =>
-                chooseTarget ? onEdit(user) : onQuickChange(user, "plus30"),
-            },
-          ]
-        : []),
-    ...(user.traffic_limit
+      : []),
+    ...(capacity
       ? [
           {
             id: "capacity",
             label: t("usersUI.actions.capacity"),
             icon: <DatabaseZap size={15} />,
             disabled: busy,
-            onSelect: () =>
-              chooseTarget ? onEdit(user) : onQuickChange(user, "capacity"),
+            onSelect: capacity,
           },
         ]
       : []),

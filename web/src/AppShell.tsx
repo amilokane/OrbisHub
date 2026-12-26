@@ -35,7 +35,10 @@ import {
 import { CommandPalette } from "./components/CommandPalette";
 import { Controls } from "./components/Controls";
 import { Brand, ConfirmDialog } from "./components/common";
-import { TaskCenterDrawer } from "./features/tasks/TaskCenterDrawer";
+import {
+  TaskCenterDrawer,
+  taskListPath,
+} from "./features/tasks/TaskCenterDrawer";
 
 type NavLabelKey =
   | "home"
@@ -270,9 +273,10 @@ function Shell() {
   const [drawer, setDrawer] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [tasksOpen, setTasksOpen] = useState(false);
-  const tasksQ = useResource<BackgroundTask[]>("tasks?limit=15", {
+  const tasksQ = useResource<BackgroundTask[]>(taskListPath, {
+    enabled: !tasksOpen,
     staleTime: 10_000,
-    refetchInterval: 15_000,
+    refetchInterval: tasksOpen ? undefined : 15_000,
   });
   const activeTaskCount = (tasksQ.data ?? []).filter(
     (item) => item.status === "queued" || item.status === "running",
@@ -428,10 +432,7 @@ function Shell() {
           />
         </NavigationDrawer>
       )}
-      <CommandPalette
-        open={paletteOpen}
-        onClose={() => setPaletteOpen(false)}
-      />
+      {paletteOpen && <CommandPalette onClose={() => setPaletteOpen(false)} />}
       {tasksOpen && <TaskCenterDrawer onClose={() => setTasksOpen(false)} />}
       {confirmLogout && (
         <ConfirmDialog

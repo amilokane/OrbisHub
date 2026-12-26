@@ -15,8 +15,6 @@
 .overviewHeader,
 .overviewTitle,
 .overviewActions,
-.overviewRange,
-.overviewTabs,
 .overviewSync,
 .overviewPanelHeader,
 .overviewViewAll,
@@ -88,15 +86,6 @@
   gap: 8px;
 }
 
-.overviewRange,
-.overviewTabs {
-  border: 0;
-  margin: 0;
-  padding: 0;
-  gap: 2px;
-  min-width: 0;
-}
-
 .overviewRange {
   background: var(--card);
   border: 1px solid var(--border);
@@ -104,45 +93,13 @@
   border-radius: 7px;
 }
 
-.overviewRange button,
-.overviewTabs button {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  white-space: nowrap;
-  font-size: 11.5px;
-  padding: 3px 9px;
-  border-radius: 5px;
-  font-weight: 500;
-  color: var(--muted-foreground);
-  border: 1px solid transparent;
-  transition: color 140ms ease, background-color 140ms ease, border-color 140ms
-    ease;
-}
-
 .overviewRange button {
   min-height: 26px;
   font-variant-numeric: tabular-nums;
 }
 
-.overviewRange button[aria-pressed="true"] {
-  color: var(--foreground);
-  background: var(--surface-2);
-  border-color: var(--border);
-  font-weight: 600;
-}
-
-.overviewTabs button:hover,
-.overviewRange button:hover,
 .overviewViewAll:hover {
   color: var(--foreground);
-}
-
-.overviewTabs button[aria-pressed="true"] {
-  color: var(--foreground);
-  background: var(--surface-2);
-  border-color: var(--border);
-  font-weight: 600;
 }
 
 .addHost {

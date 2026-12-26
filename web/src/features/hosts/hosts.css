@@ -303,6 +303,34 @@
   flex: none;
   margin-inline-start: auto;
 }
+.hostMuteBadge {
+  flex: none;
+  white-space: nowrap;
+}
+.hostMuteBadge:hover {
+  box-shadow: 0 0 0 1px currentColor;
+}
+.hostCard .hostMuteBadge {
+  padding: 4px 6px;
+}
+.hostCard .hostMuteBadge span {
+  display: none;
+}
+.hostMuteFields {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.hostMuteFields label {
+  min-width: 0;
+}
+.hostMuteActions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.hostMuteRestore {
+  margin-inline-end: auto;
+}
 .hostMetaRow {
   display: flex;
   align-items: baseline;
@@ -345,6 +373,7 @@
   outline-offset: 2px;
 }
 .hostActions,
+.hostCard .hostMuteBadge,
 .hostExpiry,
 .hostInboundLink,
 .hostNetSummary,
@@ -392,12 +421,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 520;
-}
-.hostUnlockMore {
-  flex: none;
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  opacity: 0.78;
 }
 .hostNetChip {
   display: inline-flex;

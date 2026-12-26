@@ -243,7 +243,7 @@ func (s *Store) UpdateTaskItem(item model.TaskItem, expectedExecID string) (bool
 		allowed = "status IN ('waiting_reconnect','pending_verify')"
 	case model.TaskItemVerified, model.TaskItemRolledBack:
 		allowed = "status IN ('running','waiting_reconnect','pending_verify')"
-	case model.TaskItemFailed, model.TaskItemSkipped:
+	case model.TaskItemFailed, model.TaskItemSkipped, model.TaskItemCancelled:
 	default:
 		return false, nil
 	}
@@ -414,6 +414,10 @@ func (s *Store) RetryFailedTaskItems(taskID int64) ([]model.TaskItem, error) {
 		}
 		retried = append(retried, it)
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
 	rows.Close()
 	nowUnix := time.Now().Unix()
 	for i := range retried {
@@ -508,6 +512,10 @@ func (s *Store) MarkStaleWaitingItemsPendingVerify(cutoffUnix int64) (int, error
 		}
 		hits = append(hits, p)
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
 	rows.Close()
 	nowUnix := time.Now().Unix()
 	tasksSeen := map[int64]bool{}
@@ -548,6 +556,10 @@ func (s *Store) ReconcileTasksOnStartup() error {
 		}
 		taskIDs = append(taskIDs, id)
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
 	rows.Close()
 	if _, err := tx.Exec(`UPDATE task_items SET status = 'pending_verify', detail = 'hub restarted while in flight; verifying host state', updated_at = ?
 		WHERE status = 'running' AND task_id IN (SELECT id FROM tasks WHERE type='agent_upgrade')`, nowUnix); err != nil {
@@ -562,6 +574,18 @@ func (s *Store) ReconcileTasksOnStartup() error {
 		}
 	}
 	return tx.Commit()
+}
+
+func (s *Store) NodeTaskBadge(nodeID, cutoff int64) (*model.NodeTaskSummary, error) {
+	var badge model.NodeTaskSummary
+	err := s.Reader().QueryRow(`SELECT ti.task_id,t.type,ti.status,ti.target_version,ti.error,ti.updated_at FROM task_items ti JOIN tasks t ON ti.task_id=t.id WHERE ti.node_id=? AND (ti.status IN ('queued','running','waiting_reconnect','pending_verify') OR (ti.status IN ('failed','rolled_back') AND ti.updated_at>=?)) ORDER BY ti.id DESC LIMIT 1`, nodeID, cutoff).Scan(&badge.TaskID, &badge.TaskType, &badge.Status, &badge.TargetVersion, &badge.Error, &badge.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &badge, nil
 }
 
 func (s *Store) ListNodeTaskBadges(recentCutoffUnix int64) (map[int64]model.NodeTaskSummary, error) {
@@ -586,6 +610,40 @@ func (s *Store) ListNodeTaskBadges(recentCutoffUnix int64) (map[int64]model.Node
 		}
 	}
 	return out, rows.Err()
+}
+
+type AutoUpgradeHistory struct {
+	Active, Passed bool
+	FailedTaskID   int64
+	Failures       int
+}
+
+func (s *Store) AutoUpgradeHistory(target string) (AutoUpgradeHistory, error) {
+	var history AutoUpgradeHistory
+	rows, err := s.Reader().Query(`SELECT t.id,t.status,count(CASE WHEN ti.status='verified' THEN 1 END),count(CASE WHEN ti.status IN ('failed','rolled_back') THEN 1 END)
+ FROM tasks t LEFT JOIN task_items ti ON ti.task_id=t.id WHERE t.type='agent_upgrade' AND t.initiator='auto_update' AND t.target_version=? AND t.status IN ('running','queued','completed','failed','partial_failed') GROUP BY t.id ORDER BY t.id DESC`, target)
+	if err != nil {
+		return history, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var status string
+		var verified, failed int
+		if err := rows.Scan(&id, &status, &verified, &failed); err != nil {
+			return history, err
+		}
+		if status == "running" || status == "queued" {
+			history.Active = true
+			continue
+		}
+		if failed > 0 && history.FailedTaskID == 0 {
+			history.FailedTaskID = id
+			history.Failures = failed
+		}
+		history.Passed = history.Passed || verified > 0
+	}
+	return history, rows.Err()
 }
 
 func (s *Store) GetAutoUpdatePolicy() (model.AutoUpdatePolicy, error) {

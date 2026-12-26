@@ -132,15 +132,21 @@ export function FleetModal({
         (r): FleetOpResult => ({
           node_id: r.node_id,
           node_name: r.node_name,
-          status: r.error ? "failed" : r.skipped?.length ? "partial" : "ok",
+          status: r.error
+            ? "failed"
+            : r.skipped?.length
+              ? (r.created?.length ?? 0)
+                ? "partial"
+                : "skipped"
+              : "ok",
           message:
             r.error ||
             (r.skipped?.length
               ? t("blueprints.partial", {
-                  count: r.created.length,
+                  count: r.created?.length ?? 0,
                   reasons: r.skipped.join(", "),
                 })
-              : t("fleet.blueprintCreated", { count: r.created.length })),
+              : t("fleet.blueprintCreated", { count: r.created?.length ?? 0 })),
         }),
       );
     },
@@ -150,8 +156,11 @@ export function FleetModal({
       void client.invalidateQueries({ queryKey: ["inbounds"] });
       const failed = res.filter((r) => r.status === "failed").length;
       const partial = res.filter((r) => r.status === "partial").length;
-      if (failed || partial)
-        toast.warning(t("fleet.incomplete", { failed, partial }));
+      const skipped = res.filter(
+        (result) => result.status === "skipped",
+      ).length;
+      if (failed || partial || skipped)
+        toast.warning(t("fleet.incomplete", { failed, partial, skipped }));
       else toast.success(t("fleet.completed"));
     },
     onError: (e) => toast.error(e.message),
@@ -351,7 +360,9 @@ export function FleetModal({
                 </span>
                 <div className="row" style={{ gap: 6 }}>
                   <small className="muted">{r.message || "—"}</small>
-                  <Badge className={tone(r.status)}>{r.status}</Badge>
+                  <Badge className={tone(r.status)}>
+                    {t(`fleet.status.${r.status}`)}
+                  </Badge>
                 </div>
               </div>
             ))}

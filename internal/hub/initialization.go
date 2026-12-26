@@ -65,6 +65,11 @@ func (s *Server) actionNodeInitialization(w http.ResponseWriter, r *http.Request
 		return
 	}
 	updated, err := s.store.TransitionNodeInitialization(id, in.Version, action)
+	if err == nil {
+		if cancel := s.initCancels[id]; cancel != nil {
+			cancel()
+		}
+	}
 	epoch := s.restoreEpoch.Load()
 	s.gate.Unlock()
 
@@ -110,7 +115,8 @@ func (s *Server) resumeQueuedInboundDeployments(nodeID int64, epoch uint64) {
 	if err != nil || !node.Enabled || node.PendingAction != "" {
 		return
 	}
-	if !s.WS.online(nodeID) {
+	session := s.WS.currentPeer(nodeID)
+	if session == nil || session.epoch != epoch {
 		return
 	}
 	for _, dep := range queued {
@@ -125,16 +131,20 @@ func (s *Server) resumeQueuedInboundDeployments(nodeID int64, epoch uint64) {
 		}
 		for kt := range kinds {
 			if !isKernelInstalled(node, kt) {
-				s.installKernelAndDeploy(nodeID, kt, dep.ID)
+				s.installKernelAndDeploy(epoch, session, dep, kt)
 			} else {
-				_ = s.store.UpdateInboundDeploymentStatus(dep.ID, "syncing", "", 0)
-				s.backgroundSync(nodeID, kt)
+				syncCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				_, _ = s.syncPeerKernel(syncCtx, nodeID, kt, session)
+				cancel()
 			}
 		}
 	}
 }
 
 func (s *Server) deriveInitRequiredKernels(specObj model.NodeInitializationSpec) []string {
+	if (specObj.Mode == "clone" || specObj.Mode == "template") && len(specObj.SelectedItems) > 0 && !slices.Contains(specObj.SelectedItems, "inbounds") {
+		return nil
+	}
 	kSet := map[string]bool{}
 	for _, k := range specObj.Kernels {
 		k = strings.TrimSpace(k)
@@ -186,15 +196,23 @@ func (s *Server) runNodeInitialization(nodeID int64, sessionID string, enrollmen
 		return
 	}
 	defer release()
-
-	if s.restoreEpoch.Load() != epoch {
+	s.gate.Lock()
+	if s.restoreEpoch.Load() != epoch || ctx.Err() != nil {
+		s.gate.Unlock()
 		return
 	}
 	execID := crypto.RandomHex(8)
 	initObj, claimed, err := s.store.ClaimNodeInitialization(nodeID, enrollmentID, sessionID, execID, forceStart)
 	if err != nil || !claimed || initObj == nil {
+		s.gate.Unlock()
 		return
 	}
+	if s.initCancels == nil {
+		s.initCancels = make(map[int64]context.CancelFunc)
+	}
+	s.initCancels[nodeID] = cancel
+	s.gate.Unlock()
+	defer func() { s.gate.Lock(); delete(s.initCancels, nodeID); s.gate.Unlock() }()
 	prog := initObj.Progress
 	if prog.InstalledKernels == nil {
 		prog.InstalledKernels = map[string]string{}
@@ -204,6 +222,8 @@ func (s *Server) runNodeInitialization(nodeID int64, sessionID string, enrollmen
 	}
 
 	commitProg := func(status, failedStage, lastError string) bool {
+		s.restoreMu.RLock()
+		defer s.restoreMu.RUnlock()
 		if s.restoreEpoch.Load() != epoch {
 			return false
 		}
@@ -228,9 +248,13 @@ func (s *Server) runNodeInitialization(nodeID int64, sessionID string, enrollmen
 
 	// Stage 1: Install required kernels (skipping already-installed ones; retrying only failed ones).
 	reqKernels := s.deriveInitRequiredKernels(initObj.Spec)
-	settings, _ := s.store.GetAll()
+	settings, err := s.store.GetAll()
+	if err != nil {
+		commitProg("failed", "preflight", err.Error())
+		return
+	}
 	for _, kt := range reqKernels {
-		if s.restoreEpoch.Load() != epoch {
+		if s.restoreEpoch.Load() != epoch || ctx.Err() != nil {
 			return
 		}
 		targetVer := strings.TrimSpace(initObj.Spec.KernelVersions[kt])
@@ -263,25 +287,41 @@ func (s *Server) runNodeInitialization(nodeID int64, sessionID string, enrollmen
 			return
 		}
 		taskExec := crypto.RandomHex(8)
-		taskRec, _, terr := s.store.CreateTask(model.BackgroundTask{
-			Type:          model.TaskTypeKernelInstall,
-			Status:        "running",
-			Initiator:     "init",
-			TargetVersion: strings.TrimPrefix(targetVer, "v"),
-			KernelType:    kt,
-			PayloadJSON:   "{}",
-		}, []model.TaskItem{{
-			NodeID:        nodeID,
-			NodeName:      node.Name,
-			Status:        model.TaskItemRunning,
-			Attempt:       1,
-			ExecutionID:   taskExec,
-			TargetVersion: strings.TrimPrefix(targetVer, "v"),
-			StartedAt:     time.Now().Unix(),
-		}})
-		if terr == nil && taskRec.ID > 0 {
-			prog.TaskIDs = append(prog.TaskIDs, taskRec.ID)
-			commitProg("running", "", "")
+		var taskRec model.BackgroundTask
+		if !s.withInstallPeer(epoch, nodeID, session, func() error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			var createErr error
+			taskRec, _, createErr = s.store.CreateTask(model.BackgroundTask{
+				Type:          model.TaskTypeKernelInstall,
+				Status:        "running",
+				Initiator:     "init",
+				TargetVersion: strings.TrimPrefix(targetVer, "v"),
+				KernelType:    kt,
+				PayloadJSON:   "{}",
+			}, []model.TaskItem{{
+				NodeID:        nodeID,
+				NodeName:      node.Name,
+				Status:        model.TaskItemRunning,
+				Attempt:       1,
+				ExecutionID:   taskExec,
+				TargetVersion: strings.TrimPrefix(targetVer, "v"),
+				StartedAt:     time.Now().Unix(),
+			}})
+			return createErr
+		}) {
+			commitProg("unverified", "install_kernel", "could not dispatch kernel installation")
+			return
+		}
+		prog.TaskIDs = append(prog.TaskIDs, taskRec.ID)
+		if !commitProg("running", "", "") {
+			if len(taskRec.Items) > 0 {
+				item := taskRec.Items[0]
+				item.Status = model.TaskItemCancelled
+				s.commitTaskItem(item, epoch)
+			}
+			return
 		}
 
 		installCtx, installCancel := context.WithTimeout(ctx, 3*time.Minute)
@@ -291,7 +331,8 @@ func (s *Server) runNodeInitialization(nodeID int64, sessionID string, enrollmen
 			ReleaseRepo: adapter.Capabilities().ReleaseRepo,
 			GitHubProxy: settings.GitHubProxy,
 		}
-		s.attachHubCachedKernelAsset(node, settings, &installPayload)
+		s.WS.merge(&node)
+		s.attachHubCachedKernelAsset(installCtx, node, settings, &installPayload)
 		env, ierr := s.WS.sendToPeer(installCtx, session, p.InstallKernel, installPayload)
 		installCancel()
 		var ack p.InstallAckPayload
@@ -304,30 +345,46 @@ func (s *Server) runNodeInitialization(nodeID int64, sessionID string, enrollmen
 				failedMsg = "kernel install failed"
 			}
 		}
-		if terr == nil && len(taskRec.Items) > 0 {
-			it := taskRec.Items[0]
-			if failedMsg != "" {
-				it.Status = model.TaskItemFailed
-				it.Error = failedMsg
-			} else {
-				it.Status = model.TaskItemVerified
-				it.ActualVersion = ack.Runtime.Version
-				it.Detail = "kernel installed by host initialization"
+		runtime := ack.Runtime
+		if !s.withInstallPeer(epoch, nodeID, session, func() error {
+			if len(taskRec.Items) > 0 {
+				it := taskRec.Items[0]
+				if failedMsg != "" {
+					it.Status = model.TaskItemFailed
+					it.Error = failedMsg
+				} else {
+					it.Status = model.TaskItemVerified
+					it.ActualVersion = ack.Runtime.Version
+					it.Detail = "kernel installed by host initialization"
+				}
+				if ctx.Err() != nil {
+					it.Status = model.TaskItemCancelled
+					it.Error = ctx.Err().Error()
+				}
+				applied, err := s.store.UpdateTaskItem(it, it.ExecutionID)
+				if err != nil {
+					return err
+				}
+				if !applied {
+					return context.Canceled
+				}
 			}
-			s.commitTaskItem(it, epoch)
+			if ctx.Err() != nil || failedMsg != "" {
+				return nil
+			}
+			return s.store.UpsertInitializationKernel(nodeID, execID, model.NodeKernel{KernelType: kt, Installed: runtime.Installed, Version: runtime.Version, Running: runtime.Running, ConfigHash: runtime.ConfigHash, Status: runtime.Status})
+		}) {
+			commitProg("unverified", "install_kernel", "kernel result no longer matches active session")
+			return
 		}
-		if failedMsg != "" {
+		if failedMsg != "" || ctx.Err() != nil {
 			prog.FailedKernels[kt] = failedMsg
 			commitProg("failed", "install_kernel", kt+": "+failedMsg)
 			return
 		}
-		k := ack.Runtime
-		_ = s.store.UpsertKernel(nodeID, model.NodeKernel{
-			KernelType: kt, Installed: k.Installed, Version: k.Version,
-			Running: k.Running, ConfigHash: k.ConfigHash, Status: k.Status,
-		})
+
 		delete(prog.FailedKernels, kt)
-		prog.InstalledKernels[kt] = k.Version
+		prog.InstalledKernels[kt] = runtime.Version
 		if !commitProg("running", "", "") {
 			return
 		}
@@ -356,6 +413,7 @@ func (s *Server) runNodeInitialization(nodeID int64, sessionID string, enrollmen
 			if len(initObj.Spec.BlueprintOptions) > 0 {
 				_ = json.Unmarshal(initObj.Spec.BlueprintOptions, &bpReq)
 			}
+			bpReq.initExecutionID = execID
 			bpReq.BlueprintID = bp.ID
 			bpReq.DeployMode = "deploy"
 			if bp.RequiresCert && !bpReq.SkipTLSWithoutCert {
@@ -381,7 +439,7 @@ func (s *Server) runNodeInitialization(nodeID int64, sessionID string, enrollmen
 			}
 
 		case "template", "clone":
-			missing, depID, createdIDs, appliedRouting, appliedLatency, aerr := s.applySourceConfigToNode(ctx, epoch, node, initObj.Spec)
+			missing, depID, createdIDs, appliedRouting, appliedLatency, aerr := s.applySourceConfigToNode(ctx, epoch, execID, node, initObj.Spec)
 			if len(missing) > 0 {
 				prog.MissingFields = missing
 				prog.CurrentStage = "waiting_input"
@@ -432,6 +490,26 @@ func (s *Server) runNodeInitialization(nodeID int64, sessionID string, enrollmen
 		commitProg("unverified", "verify", "agent disconnected before config verification")
 		return
 	}
+	for _, inbound := range createdInbs {
+		if inbound.Protocol != "hysteria2" {
+			continue
+		}
+		ranges, _, err := inboundHopRanges(inbound)
+		if err != nil {
+			commitProg("failed", "sync", err.Error())
+			return
+		}
+		if len(ranges) == 0 {
+			continue
+		}
+		if current, attempt := s.beginPortHops(nodeID); current == session {
+			if err := s.applyPortHops(ctx, nodeID, session, attempt, 0); err != nil {
+				commitProg("failed", "sync", err.Error())
+				return
+			}
+		}
+		break
+	}
 	for kt := range kinds {
 		syncCtx, syncCancel := context.WithTimeout(ctx, 30*time.Second)
 		_, serr := s.syncPeerKernel(syncCtx, nodeID, kt, session)
@@ -447,7 +525,11 @@ func (s *Server) runNodeInitialization(nodeID int64, sessionID string, enrollmen
 		if s.restoreEpoch.Load() != epoch {
 			return
 		}
-		states, _ := s.store.ListInboundPublishStatesByNode(nodeID)
+		states, err := s.store.ListInboundPublishStatesByNode(nodeID)
+		if err != nil {
+			commitProg("unverified", "verify", err.Error())
+			return
+		}
 		allPublished := true
 		var failedErr string
 		for _, inb := range createdInbs {
@@ -543,7 +625,7 @@ func regenerateInboundCredentials(inb *model.Inbound) error {
 	return nil
 }
 
-func (s *Server) applySourceConfigToNode(ctx context.Context, epoch uint64, target model.Node, specObj model.NodeInitializationSpec) (missing []string, depID int64, createdIDs []int64, appliedRouting, appliedLatency bool, err error) {
+func (s *Server) applySourceConfigToNode(ctx context.Context, epoch uint64, execID string, target model.Node, specObj model.NodeInitializationSpec) (missing []string, depID int64, createdIDs []int64, appliedRouting, appliedLatency bool, err error) {
 	selectedAll := len(specObj.SelectedItems) == 0
 	want := func(key string) bool {
 		return selectedAll || slices.Contains(specObj.SelectedItems, key)
@@ -577,7 +659,12 @@ func (s *Server) applySourceConfigToNode(ctx context.Context, epoch uint64, targ
 		if gerr != nil {
 			return nil, 0, nil, false, false, fmt.Errorf("load source host: %w", gerr)
 		}
-		srcInbounds, _ = s.store.ListInboundsByNode(specObj.SourceNodeID)
+		if want("inbounds") {
+			srcInbounds, err = s.store.ListInboundsByNode(specObj.SourceNodeID)
+			if err != nil {
+				return nil, 0, nil, false, false, err
+			}
+		}
 		srcRouting = sanitizeRoutingForTemplate(src.Routing)
 		srcLatency = src.LatencyTargets
 	}
@@ -605,22 +692,17 @@ func (s *Server) applySourceConfigToNode(ctx context.Context, epoch uint64, targ
 		return nil, 0, nil, false, false, errBlueprintRestore
 	}
 
-	if want("routing") && srcRouting != nil {
-		target.Routing = srcRouting
-		if uerr := s.store.UpdateNodeWithRouting(target); uerr != nil {
-			return nil, 0, nil, false, false, uerr
-		}
-		appliedRouting = true
+	plan := db.InboundPlan{InitExecutionID: execID, Deployment: model.InboundDeployment{NodeID: target.ID}}
+	if want("routing") {
+		plan.Routing = srcRouting
 	}
-	if want("latency_targets") && srcLatency != nil {
-		target.LatencyTargets = srcLatency
-		if uerr := s.store.UpdateNode(target); uerr != nil {
-			return nil, 0, nil, appliedRouting, false, uerr
-		}
-		appliedLatency = true
+	if want("latency_targets") {
+		plan.Latency = srcLatency
 	}
+	appliedRouting, appliedLatency = plan.Routing != nil, plan.Latency != nil
 	if !want("inbounds") || len(srcInbounds) == 0 {
-		return nil, 0, nil, appliedRouting, appliedLatency, nil
+		_, _, err = s.store.CommitInboundPlan(ctx, plan)
+		return nil, 0, nil, appliedRouting, appliedLatency, err
 	}
 
 	existing, err := s.store.ListInboundsByNode(target.ID)
@@ -670,7 +752,7 @@ func (s *Server) applySourceConfigToNode(ctx context.Context, epoch uint64, targ
 		}
 
 		nets := adapter.PortNetworks(cp)
-		port, aerr := allocateFreePort(simulated, reservedPorts, cp.Port, nets)
+		port, aerr := allocatePort(simulated, reservedPorts, cp.Port, nets, specObj.ConflictMode != "skip" && specObj.ConflictMode != "fail")
 		if aerr != nil || port == 0 {
 			if specObj.ConflictMode == "skip" {
 				skippedItems = append(skippedItems, model.InboundDeploymentItem{
@@ -692,49 +774,20 @@ func (s *Server) applySourceConfigToNode(ctx context.Context, epoch uint64, targ
 	if _, herr := checkedPortHops(simulated, reservedPorts); herr != nil {
 		return nil, 0, nil, appliedRouting, appliedLatency, herr
 	}
-	created, err := s.store.CreateInboundsWithPendingPublishState(planned)
-	if err != nil {
-		return nil, 0, nil, appliedRouting, appliedLatency, err
-	}
-	depItems := make([]model.InboundDeploymentItem, 0, len(created)+len(skippedItems))
-	certFP := ""
+	plan.Inbounds = planned
+	plan.ItemStatus = "syncing"
+	plan.Deployment.Kind = "init"
+	plan.Deployment.Status = "syncing"
+	plan.Deployment.Items = skippedItems
 	if cert != nil {
-		certFP = CertificateFingerprint(*cert)
+		plan.CertFingerprint = CertificateFingerprint(*cert)
 	}
-	for _, ci := range created {
-		createdIDs = append(createdIDs, ci.ID)
-		fp := ""
-		if ci.CertID != nil {
-			fp = certFP
-		}
-		depItems = append(depItems, model.InboundDeploymentItem{
-			NodeID: target.ID, InboundID: ci.ID, Name: ci.Name, KernelType: ci.KernelType,
-			Protocol: ci.Protocol, Port: ci.Port, Status: "syncing", PublishStatus: model.PublishStatusPending, CertFingerprint: fp,
-		})
+	created, dep, err := s.store.CommitInboundPlan(ctx, plan)
+	if err != nil {
+		return nil, 0, nil, false, false, err
 	}
-	depItems = append(depItems, skippedItems...)
-	dep, derr := s.store.CreateInboundDeployment(model.InboundDeployment{
-		NodeID:      target.ID,
-		Kind:        "init",
-		Status:      "syncing",
-		ExecutionID: crypto.RandomHex(8),
-		Items:       depItems,
-	})
-	if derr == nil {
-		depID = dep.ID
+	for _, inbound := range created {
+		createdIDs = append(createdIDs, inbound.ID)
 	}
-	for _, ci := range created {
-		if !ci.Enabled {
-			continue
-		}
-		fp := ""
-		if ci.CertID != nil {
-			fp = certFP
-		}
-		_ = s.store.UpsertInboundPublishState(model.InboundPublishState{
-			InboundID: ci.ID, NodeID: target.ID, KernelType: ci.KernelType,
-			PublishStatus: model.PublishStatusPending, DeploymentID: depID, CertFingerprint: fp,
-		})
-	}
-	return nil, depID, createdIDs, appliedRouting, appliedLatency, nil
+	return nil, dep.ID, createdIDs, appliedRouting, appliedLatency, nil
 }

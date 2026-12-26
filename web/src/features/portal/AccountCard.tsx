@@ -154,7 +154,7 @@ export function AccountCard({ info }: { info: PublicSubInfo }) {
       ? Math.max(0, traffic_limit - traffic_used)
       : traffic_used;
 
-  if (isIndependentMultiSeat) {
+  if (isIndependentMultiSeat && !info.personal_access_enabled) {
     const finiteSeats = currentSeats.filter((s) => !s.unlimited && s.limit > 0);
     hasMixedUnlimited = finiteSeats.length < currentSeats.length;
     effUsed = currentSeats.reduce((acc, s) => acc + s.used, 0);
@@ -188,8 +188,11 @@ export function AccountCard({ info }: { info: PublicSubInfo }) {
 
   // Validity: prefer earliest upcoming expiry for multi-seat accounts.
   let effectiveExpireAt = next_expire_at || expire_at;
-  let hasMixedExpiry = false;
-  if (isIndependentMultiSeat) {
+  if (
+    isIndependentMultiSeat &&
+    !next_expire_at &&
+    !info.personal_access_enabled
+  ) {
     const usableExpiries = seats
       .filter(
         (s) =>
@@ -202,11 +205,13 @@ export function AccountCard({ info }: { info: PublicSubInfo }) {
     const pool = usableExpiries.length > 0 ? usableExpiries : allExpiries;
     if (pool.length > 0) {
       effectiveExpireAt = Math.min(...pool);
-      hasMixedExpiry = seats.some((s) => s.expireAt !== effectiveExpireAt);
     } else {
       effectiveExpireAt = 0;
     }
   }
+  const hasMixedExpiry =
+    isIndependentMultiSeat &&
+    seats.some((seat) => seat.expireAt !== effectiveExpireAt);
   const expires =
     effectiveExpireAt > 0 ? new Date(effectiveExpireAt * 1000) : null;
   const days = expires

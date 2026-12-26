@@ -226,13 +226,13 @@ func (s *Store) ResetMonthlyTraffic(now time.Time) (bool, error) {
 			return false, err
 		}
 	}
-	if err := syncUserResetIntervalsTx(tx, userCutoffs, now.UTC()); err != nil {
+	if err := new(entitlementInventory).syncUserResetIntervalsTx(tx, userCutoffs, now.UTC()); err != nil {
 		return false, err
 	}
 	return len(due) > 0, tx.Commit()
 }
 
-func syncUserResetIntervalsTx(tx *sql.Tx, userCutoffs map[int64][]time.Time, now time.Time) error {
+func (inventory *entitlementInventory) syncUserResetIntervalsTx(tx *sql.Tx, userCutoffs map[int64][]time.Time, now time.Time) error {
 	if len(userCutoffs) == 0 {
 		return nil
 	}
@@ -247,12 +247,12 @@ func syncUserResetIntervalsTx(tx *sql.Tx, userCutoffs map[int64][]time.Time, now
 		slices.SortFunc(boundaries, func(a, b time.Time) int { return a.Compare(b) })
 		boundaries = slices.CompactFunc(boundaries, func(a, b time.Time) bool { return a.Equal(b) })
 		for _, b := range boundaries {
-			if err := syncUserEntitlementIntervalsTx(tx, uid, b.UTC().UnixNano(), "monthly_reset"); err != nil {
+			if err := inventory.syncGrantIntervalsTx(tx, uid, b.UTC().UnixNano(), "monthly_reset", nil); err != nil {
 				return err
 			}
 		}
 		if len(boundaries) > 0 && nowUTC.After(boundaries[len(boundaries)-1]) {
-			if err := syncUserEntitlementIntervalsTx(tx, uid, nowUTC.UnixNano(), "monthly_reset"); err != nil {
+			if err := inventory.syncGrantIntervalsTx(tx, uid, nowUTC.UnixNano(), "monthly_reset", nil); err != nil {
 				return err
 			}
 		}

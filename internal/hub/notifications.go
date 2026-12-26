@@ -342,7 +342,7 @@ func (s *Server) recordUserAlertActivity(eventType, targetKey, summary string) {
 	}
 	action := ""
 	switch {
-	case eventType == "quota_alert" && suffix == "warn":
+	case eventType == "quota_alert" && (suffix == "warn" || strings.HasSuffix(suffix, ":warn")):
 		action = "quota_warn"
 	case eventType == "expiry_alert":
 		action = "expiry_remind"
@@ -354,6 +354,14 @@ func (s *Server) recordUserAlertActivity(eventType, targetKey, summary string) {
 		uname = u.Username
 	}
 	s.recordUserActivity(nil, uid, uname, "system", action, summary)
+}
+
+func (s *Server) nodeAlertSuppressed(node model.Node, eventType string, nowUnix int64) bool {
+	if node.IsAlertMuted(eventType, nowUnix) {
+		return true
+	}
+	maint, err := s.store.ActiveMaintenanceForNode(node.ID, nowUnix)
+	return err == nil && maint != nil && maint.PauseAlerts
 }
 
 type offlineAlert struct {
@@ -378,13 +386,13 @@ func (s *Server) scheduleOfflineLocked(id int64) {
 		s.gate.Lock()
 		defer s.gate.Unlock()
 		node, err := s.store.GetNode(id)
-		maint, _ := s.store.ActiveMaintenanceForNode(id, time.Now().Unix())
+		suppressed := err == nil && s.nodeAlertSuppressed(node, "host_offline", time.Now().Unix())
 		s.WS.mu.Lock()
 		defer s.WS.mu.Unlock()
 		if s.offline[id] != alert {
 			return
 		}
-		if err != nil || !node.Enabled || s.WS.peers[id] != nil || (maint != nil && maint.PauseAlerts) || (node.LastSeenAt == nil && strings.TrimSpace(node.AgentVersion) == "") {
+		if err != nil || !node.Enabled || s.WS.peers[id] != nil || suppressed || (node.LastSeenAt == nil && strings.TrimSpace(node.AgentVersion) == "") {
 			delete(s.offline, id)
 			return
 		}
@@ -412,11 +420,13 @@ func (s *Server) hostHelloLocked(id int64) {
 	nodeName, nodeHost, offlineAt := alert.nodeName, alert.nodeHost, alert.offlineAt
 	s.goBackground(func() {
 		if <-alert.sent {
+			node, err := s.store.GetNodeConfig(id)
+			if err != nil || s.nodeAlertSuppressed(node, "host_online", time.Now().Unix()) {
+				return
+			}
 			downtime := time.Since(offlineAt)
 			if nodeName == "" {
-				if n, err := s.store.GetNode(id); err == nil {
-					nodeName, nodeHost = n.Name, n.Host
-				}
+				nodeName, nodeHost = node.Name, node.Host
 			}
 			s.notifyRendered("host_online", fmt.Sprintf("node:%d", id), func(settings model.SystemSettings, now time.Time) notify.Message {
 				return notify.BuildHostOnline(id, nodeName, nodeHost, downtime, settings.HubPublicURL, now)
@@ -456,6 +466,9 @@ func (s *Server) checkLatencyAlert(node model.Node, res model.NodeLatency, setti
 	if !anyAlertChannelEnabled(settings) || !eventFlagEnabled(cfg.Events, "latency_alert") {
 		return
 	}
+	if s.nodeAlertSuppressed(node, "latency_alert", time.Now().Unix()) {
+		return
+	}
 	for _, point := range res.Points {
 		if !point.OK || point.LatencyMs >= int64(cfg.LatencyThresholdMs) || point.LossPct >= float64(cfg.LossThresholdPct) {
 			p := point
@@ -491,21 +504,28 @@ func (s *Server) checkScheduledAlerts(now time.Time, nodes []model.Node) error {
 			if source.Scope == "paused" {
 				continue
 			}
-			kind, warning := "", ""
-			if cfg.Events.QuotaAlert && source.TotalBytes > 0 && float64(source.UploadBytes)+float64(source.DownloadBytes) >= float64(source.TotalBytes)*0.9 {
-				kind, warning = "quota", "剩余流量不足 10%"
-			}
-			if cfg.Events.ExpiryAlert && source.ExpireAt > now.Unix() && source.ExpireAt <= now.Add(7*24*time.Hour).Unix() {
-				kind, warning = "week", "将在 7 天内到期"
-				if source.ExpireAt <= now.Add(24*time.Hour).Unix() {
-					kind, warning = "day", "将在 24 小时内到期"
-				}
-			}
-			if kind != "" {
+			send := func(kind, warning string) {
 				s.notifyRendered("subscription_alert", fmt.Sprintf("airport:%d:%s:%d", source.ID, kind, source.ExpireAt), func(st model.SystemSettings, ts time.Time) notify.Message {
 					return notify.BuildGeneric("subscription_alert", "机场订阅提醒", fmt.Sprintf("订阅源 #%d · %s", source.ID, warning), st.HubPublicURL, ts)
 				}, 7*24*time.Hour)
 			}
+			if cfg.Events.QuotaAlert && source.TotalBytes > 0 && float64(source.UploadBytes)+float64(source.DownloadBytes) >= float64(source.TotalBytes)*0.9 {
+				send("quota", "剩余流量不足 10%")
+			}
+			if cfg.Events.ExpiryAlert && source.ExpireAt > now.Unix() && source.ExpireAt <= now.Add(7*24*time.Hour).Unix() {
+				if source.ExpireAt <= now.Add(24*time.Hour).Unix() {
+					send("day", "将在 24 小时内到期")
+				} else {
+					send("week", "将在 7 天内到期")
+				}
+			}
+		}
+	}
+	var bindings map[int64]model.RiderBinding
+	if riderNotifyOn {
+		bindings, err = s.store.AlertRiderBindings("telegram")
+		if err != nil {
+			return err
 		}
 	}
 	quota := func(kind string, resourceID int64, sourceKey, name string, used, limit int64) {
@@ -535,7 +555,7 @@ func (s *Server) checkScheduledAlerts(now time.Time, nodes []model.Node) error {
 			}, 24*time.Hour)
 		}
 		if kind == "user" && riderNotifyOn {
-			s.notifyRiderQuota(settings, resourceID, sourceKey, name, used, limit, exhausted, level)
+			s.notifyRiderQuota(settings, bindings[resourceID], resourceID, sourceKey, name, used, limit, exhausted, level)
 		}
 	}
 	expiry := func(kind string, resourceID int64, sourceKey, name, extra string, at time.Time) {
@@ -550,16 +570,23 @@ func (s *Server) checkScheduledAlerts(now time.Time, nodes []model.Node) error {
 				}, 24*time.Hour)
 			}
 			if kind == "user" && riderNotifyOn {
-				s.notifyRiderExpiry(settings, resourceID, sourceKey, name, at, now)
+				s.notifyRiderExpiry(settings, bindings[resourceID], resourceID, sourceKey, name, at, now)
 			}
 		}
 	}
+	nowUnix := now.Unix()
+	maintenance, err := s.store.ActiveMaintenanceMap(nowUnix)
+	if err != nil {
+		return err
+	}
 	for _, n := range nodes {
-		if !n.Enabled {
+		if !n.Enabled || !adminAlertsOn || maintenance[n.ID].PauseAlerts {
 			continue
 		}
-		quota("node", n.ID, "", n.Name, n.TrafficUsed, n.TrafficLimit)
-		if n.ExpireAt != nil {
+		if cfg.Events.QuotaAlert && n.TrafficLimit > 0 && !n.IsAlertMuted("quota_alert", nowUnix) {
+			quota("node", n.ID, "", n.Name, n.TrafficUsed, n.TrafficLimit)
+		}
+		if cfg.Events.ExpiryAlert && n.ExpireAt != nil && !n.IsAlertMuted("expiry_alert", nowUnix) {
 			expiry("node", n.ID, "", n.Name, n.Host, *n.ExpireAt)
 		}
 	}
@@ -567,7 +594,6 @@ func (s *Server) checkScheduledAlerts(now time.Time, nodes []model.Node) error {
 	if err != nil {
 		return err
 	}
-	nowUnix := now.Unix()
 	for _, u := range users {
 		sources := model.UserEntitlementSources(u, u.Memberships, nowUnix)
 		if len(sources) == 0 {
@@ -632,9 +658,8 @@ func (s *Server) checkScheduledAlerts(now time.Time, nodes []model.Node) error {
 	return nil
 }
 
-func (s *Server) notifyRiderQuota(settings model.SystemSettings, userID int64, sourceKey, label string, used, limit int64, exhausted bool, level string) {
-	b, err := s.store.GetRiderBinding(userID, "telegram")
-	if err != nil || !b.NotifyQuota || strings.TrimSpace(b.ExternalID) == "" {
+func (s *Server) notifyRiderQuota(settings model.SystemSettings, b model.RiderBinding, userID int64, sourceKey, label string, used, limit int64, exhausted bool, level string) {
+	if !b.NotifyQuota || strings.TrimSpace(b.ExternalID) == "" {
 		return
 	}
 	eventType := "rider_quota_alert"
@@ -663,9 +688,8 @@ func (s *Server) notifyRiderQuota(settings model.SystemSettings, userID int64, s
 	s.sendRiderTelegram(settings.Telegram, b.ExternalID, eventType, targetKey, title, label, body)
 }
 
-func (s *Server) notifyRiderExpiry(settings model.SystemSettings, userID int64, sourceKey, label string, at, now time.Time) {
-	b, err := s.store.GetRiderBinding(userID, "telegram")
-	if err != nil || !b.NotifyExpiry || strings.TrimSpace(b.ExternalID) == "" {
+func (s *Server) notifyRiderExpiry(settings model.SystemSettings, b model.RiderBinding, userID int64, sourceKey, label string, at, now time.Time) {
+	if !b.NotifyExpiry || strings.TrimSpace(b.ExternalID) == "" {
 		return
 	}
 	days := int(at.Sub(now).Hours()/24) + 1

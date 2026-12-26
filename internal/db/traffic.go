@@ -48,7 +48,7 @@ func resolveTrafficSource(tx *sql.Tx, u model.User, n model.Node, inID int64, in
 		historical = err == nil
 	}
 	sec := at.Unix()
-	if historical {
+	if historical && (end != 0 || source.validAt(u, quota, at)) {
 		// Closed intervals own delayed reports, even after a grant was removed.
 		source.personal = source.nodeQuotaID == 0 && source.membershipID == 0
 		if end != 0 || in.ID == 0 || !source.exhausted(u, quota, sec) {
@@ -67,22 +67,33 @@ func resolveTrafficSource(tx *sql.Tx, u model.User, n model.Node, inID int64, in
 		return source, nil
 	}
 	if in.ID != 0 && (quota != nil || !singleSource) {
-		if matches := model.MatchingSourcesForInbound(u, u.Memberships, n, in, sec); len(matches) > 0 {
-			return billingSource(matches[0]), nil
+		for _, match := range model.MatchingSourcesForInbound(u, u.Memberships, n, in, sec) {
+			if !match.CreatedAt.After(at) {
+				return billingSource(match), nil
+			}
 		}
 	}
-	if quota != nil {
+	source = trafficSource{}
+	if quota != nil && !quota.CreatedAt.After(at) {
 		status := model.NodeQuotaEffectiveStatus(u, *quota, sec)
 		if status == model.MembershipStatusExhausted || (in.ID == 0 && status == model.MembershipStatusActive) {
 			return trafficSource{nodeQuotaID: quota.ID}, nil
 		}
 	}
 	if singleSource {
-		return trafficSource{personal: true}, nil
+		if u.HasPersonalAccess() && !u.CreatedAt.After(at) && (u.ExpireAt == 0 || u.ExpireAt > sec) {
+			return trafficSource{personal: true}, nil
+		}
+		for _, member := range u.Memberships {
+			if member.QuotaSource == model.QuotaSourceLegacyUser && member.Status != model.MembershipStatusLeft && !member.CreatedAt.After(at) && (member.ExpireAt == 0 || max(member.ExpireAt, member.GraceUntil) > sec) {
+				return trafficSource{membershipID: member.ID}, nil
+			}
+		}
+		return trafficSource{}, nil
 	}
 	for _, src := range model.UserEntitlementSources(u, u.Memberships, sec) {
-		if src.NodeQuotaID != 0 {
-			continue // Quotas for other nodes cannot be a personal grant.
+		if src.NodeQuotaID != 0 || src.CreatedAt.After(at) || (!src.Usable && src.Status != model.MembershipStatusExhausted) {
+			continue
 		}
 		if in.ID != 0 && model.PolicyAllows(src.Policy, n, in) {
 			return billingSource(src), nil // overage on an exhausted grant
@@ -100,6 +111,25 @@ func resolveTrafficSource(tx *sql.Tx, u model.User, n model.Node, inID int64, in
 
 func billingSource(src model.EntitlementSource) trafficSource {
 	return trafficSource{nodeQuotaID: src.NodeQuotaID, membershipID: src.MembershipID, personal: src.Kind == "personal"}
+}
+
+func (src trafficSource) validAt(user model.User, quota *model.UserNodeQuota, at time.Time) bool {
+	if src.nodeQuotaID != 0 {
+		return quota != nil && quota.ID == src.nodeQuotaID && !quota.CreatedAt.After(at) && (quota.ExpireAt == 0 || quota.ExpireAt > at.Unix())
+	}
+	if src.membershipID == 0 {
+		return !user.CreatedAt.After(at) && (user.ExpireAt == 0 || user.ExpireAt > at.Unix())
+	}
+	for _, member := range user.Memberships {
+		if member.ID == src.membershipID {
+			return !member.CreatedAt.After(at) && (member.ExpireAt == 0 || max(member.ExpireAt, member.GraceUntil) > at.Unix())
+		}
+	}
+	return false
+}
+
+func packEligible(pack model.TrafficPack, at time.Time) bool {
+	return !pack.CreatedAt.After(at) && (pack.ExpireAt == 0 || pack.ExpireAt > at.Unix())
 }
 
 func (src trafficSource) exhausted(u model.User, quota *model.UserNodeQuota, at int64) bool {
@@ -254,7 +284,8 @@ func (s *Store) bookTraffic(node int64, stream string, sequence int64, entries [
 		exhaustedAt[uid][grant] = collectedNs
 	}
 
-	loadUser := func(uid int64, ident string) (*userTrafficState, error) {
+	var inventory entitlementInventory
+	loadUser := func(uid int64, ident string, collected time.Time) (*userTrafficState, error) {
 		var row *sql.Row
 		if uid != 0 {
 			if st, cached := usersByID[uid]; cached {
@@ -361,22 +392,20 @@ func (s *Store) bookTraffic(node int64, stream string, sequence int64, entries [
 		}
 
 		if st.hasIndepMembership {
-			rows, err := tx.Query(`SELECT id,membership_id,total_bytes,used_bytes,expire_at FROM traffic_packs WHERE user_id=? AND used_bytes<total_bytes AND (expire_at=0 OR expire_at>?) ORDER BY expire_at=0,expire_at,id`, st.user.ID, now.Unix())
+			rows, err := tx.Query(`SELECT id,membership_id,total_bytes,used_bytes,expire_at,created_at FROM traffic_packs WHERE user_id=? AND used_bytes<total_bytes AND (expire_at=0 OR expire_at>?) ORDER BY expire_at=0,expire_at,id`, st.user.ID, min(collected.Unix(), now.Unix()))
 			if err != nil {
 				return nil, err
 			}
 			defer rows.Close()
 			for rows.Next() {
 				var pack model.TrafficPack
-				if err := rows.Scan(&pack.ID, &pack.MembershipID, &pack.TotalBytes, &pack.UsedBytes, &pack.ExpireAt); err != nil {
+				if err := rows.Scan(&pack.ID, &pack.MembershipID, &pack.TotalBytes, &pack.UsedBytes, &pack.ExpireAt, &pack.CreatedAt); err != nil {
 					return nil, err
 				}
 				if ms := st.byID[pack.MembershipID]; ms != nil {
-					remaining := pack.TotalBytes - pack.UsedBytes
-					if remaining > math.MaxInt64-ms.m.PackRemaining {
-						return nil, errors.New("traffic pack overflow")
+					if packEligible(pack, now) {
+						ms.m.PackRemaining += min(pack.TotalBytes-pack.UsedBytes, math.MaxInt64-ms.m.PackRemaining)
 					}
-					ms.m.PackRemaining += remaining
 
 					ms.packs = append(ms.packs, pack)
 				}
@@ -425,7 +454,7 @@ func (s *Store) bookTraffic(node int64, stream string, sequence int64, entries [
 			break
 		}
 		if len(resetBoundaries) > 0 {
-			if err := syncUserResetIntervalsTx(tx, map[int64][]time.Time{st.user.ID: resetBoundaries}, now.UTC()); err != nil {
+			if err := inventory.syncUserResetIntervalsTx(tx, map[int64][]time.Time{st.user.ID: resetBoundaries}, now.UTC()); err != nil {
 				return nil, err
 			}
 		}
@@ -490,7 +519,7 @@ func (s *Store) bookTraffic(node int64, stream string, sequence int64, entries [
 			}
 		}
 
-		st, err := loadUser(v.UserID, v.UserIdentifier)
+		st, err := loadUser(v.UserID, v.UserIdentifier, collected)
 		if err != nil {
 			return cross, err
 		}
@@ -500,6 +529,21 @@ func (s *Store) bookTraffic(node int64, stream string, sequence int64, entries [
 			var quota *model.UserNodeQuota
 			if st.nodeQuota != nil {
 				quota = st.nodeQuota.q
+			}
+			for _, state := range st.memberships {
+				if len(state.packs) == 0 {
+					continue
+				}
+				state.m.PackRemaining = 0
+				for _, pack := range state.packs {
+					if packEligible(pack, collected) {
+						remaining := pack.TotalBytes - pack.UsedBytes
+						if remaining > math.MaxInt64-state.m.PackRemaining {
+							return cross, errors.New("traffic pack overflow")
+						}
+						state.m.PackRemaining += remaining
+					}
+				}
 			}
 			singleSource := !st.hasIndepMembership && (!st.user.PersonalAccessDisabled || st.hasLegacyCompat)
 			source, err := resolveTrafficSource(tx, st.user, n, inID, inboundsByID[inID], v.InboundTag, quota, singleSource, collected)
@@ -567,6 +611,9 @@ func (s *Store) bookTraffic(node int64, stream string, sequence int64, entries [
 								break
 							}
 							pack := &chosenMS.packs[i]
+							if !packEligible(*pack, collected) {
+								continue
+							}
 							take := min(need, pack.TotalBytes-pack.UsedBytes)
 							if take <= 0 {
 								continue
@@ -624,7 +671,7 @@ func (s *Store) bookTraffic(node int64, stream string, sequence int64, entries [
 						}
 					}
 				}
-			} else if source.personal || (singleSource && source.nodeQuotaID == 0) {
+			} else if source.personal || (singleSource && chosenMS != nil && chosenMS.m.QuotaSource == model.QuotaSourceLegacyUser) {
 				if st.userReset == nil || !collected.Before(*st.userReset) {
 					if st.used > math.MaxInt64-(u+d) || st.deltaUp > math.MaxInt64-u || st.deltaDown > math.MaxInt64-d {
 						return cross, errors.New("user traffic overflow")
@@ -746,7 +793,7 @@ func (s *Store) bookTraffic(node int64, stream string, sequence int64, entries [
 		}
 	}
 	for _, uid := range cross.UserIDs {
-		if err := syncGrantIntervalsTx(tx, uid, now.UnixNano(), "quota_exhausted", exhaustedAt[uid]); err != nil {
+		if err := inventory.syncGrantIntervalsTx(tx, uid, now.UnixNano(), "quota_exhausted", exhaustedAt[uid]); err != nil {
 			return cross, err
 		}
 	}

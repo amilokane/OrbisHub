@@ -108,7 +108,7 @@ func TestZipSlip(t *testing.T) {
 	if e = errors.Join(z.Close(), f.Close()); e != nil {
 		t.Fatal(e)
 	}
-	if e = extractBinary(f.Name(), true, "fake.exe", new(strings.Builder)); e == nil {
+	if e = extractBinary(t.Context(), f.Name(), true, "fake.exe", new(strings.Builder)); e == nil {
 		t.Fatal("archive traversal accepted")
 	}
 }

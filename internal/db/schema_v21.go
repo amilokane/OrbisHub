@@ -138,7 +138,6 @@ CREATE TABLE IF NOT EXISTS agent_install_events (
 	created_at INTEGER NOT NULL,
 	UNIQUE (enrollment_id, seq)
 );
-CREATE INDEX IF NOT EXISTS idx_install_events_enroll ON agent_install_events(enrollment_id, seq);
 `
 
 func migrateSchemaV21(tx *sql.Tx) error {
@@ -263,14 +262,6 @@ func (s *Store) CreateNodeIdempotent(adminID int64, key, requestHash string, n m
 	return out, false, err
 }
 
-func (s *Store) PruneIdempotencyKeys(cutoffUnix int64) error {
-	if _, err := s.DB.Exec(`DELETE FROM node_idempotency_keys WHERE created_at < ?`, cutoffUnix); err != nil {
-		return err
-	}
-	_, err := s.DB.Exec(`DELETE FROM inbound_idempotency_keys WHERE created_at < ?`, cutoffUnix)
-	return err
-}
-
 // --- Batch H / I: Inbound & Blueprint Idempotency ---
 
 func (s *Store) LookupInboundIdempotency(adminID int64, scope string, targetID int64, key, requestHash string) (json.RawMessage, int64, bool, error) {
@@ -299,7 +290,7 @@ func (s *Store) LookupInboundIdempotency(adminID int64, scope string, targetID i
 	return json.RawMessage(resultJSON), depID, true, nil
 }
 
-func (s *Store) SaveInboundIdempotency(adminID int64, scope string, targetID int64, key, requestHash string, deploymentID int64, result any) error {
+func saveInboundIdempotencyTx(tx *sql.Tx, adminID int64, scope string, targetID int64, key, requestHash string, deploymentID int64, result any) error {
 	key = strings.TrimSpace(key)
 	if key == "" {
 		return nil
@@ -309,10 +300,11 @@ func (s *Store) SaveInboundIdempotency(adminID int64, scope string, targetID int
 		return err
 	}
 	nowUnix := time.Now().Unix()
-	_, _ = s.DB.Exec(`DELETE FROM inbound_idempotency_keys WHERE created_at < ?`, nowUnix-idempotencyRetentionSeconds)
-	_, err = s.DB.Exec(`INSERT INTO inbound_idempotency_keys(admin_id,scope,target_id,key,request_hash,deployment_id,result_json,created_at)
-		VALUES(?,?,?,?,?,?,?,?)
-		ON CONFLICT(admin_id,scope,target_id,key) DO UPDATE SET deployment_id=excluded.deployment_id, result_json=excluded.result_json`,
+	if _, err = tx.Exec(`DELETE FROM inbound_idempotency_keys WHERE created_at < ?`, nowUnix-idempotencyRetentionSeconds); err != nil {
+		return err
+	}
+	_, err = tx.Exec(`INSERT INTO inbound_idempotency_keys(admin_id,scope,target_id,key,request_hash,deployment_id,result_json,created_at)
+		VALUES(?,?,?,?,?,?,?,?)`,
 		adminID, scope, targetID, key, requestHash, deploymentID, string(raw), nowUnix)
 	return err
 }
@@ -455,6 +447,7 @@ func (s *Store) MarkPlanInboundsSyncing(nodeID int64, kernelType string, revisio
 	}
 	defer tx.Rollback()
 	nowUnix := time.Now().Unix()
+	parents := deploymentParents{}
 	allFresh := true
 	for inID, rev := range revisions {
 		if rev <= 0 {
@@ -481,8 +474,8 @@ func (s *Store) MarkPlanInboundsSyncing(nodeID int64, kernelType string, revisio
 			expectedHash, nowUnix, inID, nodeID, kernelType, rev); err != nil {
 			return false, err
 		}
-		if _, err := tx.Exec(`UPDATE inbound_deployment_items
-			SET status=CASE WHEN status IN ('saved','waiting','syncing','unverified') THEN 'syncing' ELSE status END,
+		if err := parents.update(tx, `UPDATE inbound_deployment_items
+ SET status=CASE WHEN status IN ('saved','waiting','syncing','unverified') THEN 'syncing' ELSE status END,
 			    expected_hash=?, expected_revision=?, updated_at=?
 			WHERE inbound_id=? AND status IN ('saved','waiting','syncing','unverified')
 			  AND (expected_revision=0 OR expected_revision=?)`,
@@ -490,10 +483,10 @@ func (s *Store) MarkPlanInboundsSyncing(nodeID int64, kernelType string, revisio
 			return false, err
 		}
 	}
-	if err := tx.Commit(); err != nil {
+	if err := parents.recompute(tx, nowUnix); err != nil {
 		return false, err
 	}
-	return allFresh, nil
+	return allFresh, tx.Commit()
 }
 
 // MarkPlanInboundsVerifying conditionally transitions planned deployment items
@@ -505,6 +498,7 @@ func (s *Store) MarkPlanInboundsVerifying(nodeID int64, kernelType string, revis
 	}
 	defer tx.Rollback()
 	nowUnix := time.Now().Unix()
+	parents := deploymentParents{}
 	allFresh := true
 	for inID, rev := range revisions {
 		if rev <= 0 {
@@ -525,8 +519,8 @@ func (s *Store) MarkPlanInboundsVerifying(nodeID int64, kernelType string, revis
 			allFresh = false
 			continue
 		}
-		if _, err := tx.Exec(`UPDATE inbound_deployment_items
-			SET status=CASE WHEN status IN ('saved','waiting','syncing','unverified') THEN 'verifying' ELSE status END,
+		if err := parents.update(tx, `UPDATE inbound_deployment_items
+ SET status=CASE WHEN status IN ('saved','waiting','syncing','unverified') THEN 'verifying' ELSE status END,
 			    expected_hash=?, expected_revision=?, updated_at=?
 			WHERE inbound_id=? AND status IN ('saved','waiting','syncing','unverified')
 			  AND (expected_hash='' OR expected_hash=?)
@@ -535,10 +529,10 @@ func (s *Store) MarkPlanInboundsVerifying(nodeID int64, kernelType string, revis
 			return false, err
 		}
 	}
-	if err := tx.Commit(); err != nil {
+	if err := parents.recompute(tx, nowUnix); err != nil {
 		return false, err
 	}
-	return allFresh, nil
+	return allFresh, tx.Commit()
 }
 
 // ConfirmKernelRuntimeSnapshot atomically commits the confirmed running
@@ -568,6 +562,7 @@ func (s *Store) ConfirmKernelRuntimePlan(snap model.RuntimeAuthSnapshot) (bool, 
 
 	confirmedInbounds := make([]int64, 0, len(snap.InboundIDs))
 	confirmedGrants := make(map[int64]map[int64]string, len(snap.Grants))
+	parents := deploymentParents{}
 	touchedCertIDs := make(map[int64]bool)
 
 	for _, inID := range snap.InboundIDs {
@@ -627,8 +622,8 @@ func (s *Store) ConfirmKernelRuntimePlan(snap model.RuntimeAuthSnapshot) (bool, 
 		if !hasRow {
 			depRev = wantRev
 		}
-		if _, err := tx.Exec(`UPDATE inbound_deployment_items
-			SET status='deployed', publish_status='published', error='', updated_at=?
+		if err := parents.update(tx, `UPDATE inbound_deployment_items
+ SET status='deployed', publish_status='published', error='', updated_at=?
 			WHERE inbound_id=? AND status IN ('saved','waiting','syncing','verifying','unverified')
 			  AND (expected_hash='' OR expected_hash=?)
 			  AND (expected_revision=0 OR ?=0 OR expected_revision=?)`,
@@ -669,7 +664,7 @@ func (s *Store) ConfirmKernelRuntimePlan(snap model.RuntimeAuthSnapshot) (bool, 
 		}
 	}
 	if len(confirmedInbounds) > 0 {
-		if err := recomputeNodeDeploymentsTx(tx, snap.NodeID, nowUnix); err != nil {
+		if err := parents.recompute(tx, nowUnix); err != nil {
 			return false, err
 		}
 		for certID := range touchedCertIDs {
@@ -727,15 +722,6 @@ func (s *Store) ListRuntimeAuthSnapshots() (map[NodeKernelRef]model.RuntimeAuthS
 	return out, rows.Err()
 }
 
-func (s *Store) DeleteRuntimeAuthSnapshot(nodeID int64, kernelType string) error {
-	if kernelType == "" {
-		_, err := s.DB.Exec(`DELETE FROM runtime_auth_snapshots WHERE node_id=?`, nodeID)
-		return err
-	}
-	_, err := s.DB.Exec(`DELETE FROM runtime_auth_snapshots WHERE node_id=? AND kernel_type=?`, nodeID, kernelType)
-	return err
-}
-
 // IsolatePlanInbounds isolates only the explicitly targeted inbounds belonging
 // to a failing sync plan whose desired_revision (and expected_hash when set)
 // still match, avoiding false isolation of unrelated or concurrently edited inbounds.
@@ -750,6 +736,7 @@ func (s *Store) IsolatePlanInbounds(nodeID int64, kernelType string, targets map
 	defer tx.Rollback()
 	nowUnix := time.Now().Unix()
 	var ids []int64
+	parents := deploymentParents{}
 	touchedCertIDs := make(map[int64]bool)
 	for inID, rev := range targets {
 		if rev <= 0 {
@@ -774,8 +761,8 @@ func (s *Store) IsolatePlanInbounds(nodeID int64, kernelType string, targets map
 			continue
 		}
 		ids = append(ids, inID)
-		if _, err := tx.Exec(`UPDATE inbound_deployment_items
-			SET status='failed', publish_status='failed', error=?, updated_at=?
+		if err := parents.update(tx, `UPDATE inbound_deployment_items
+ SET status='failed', publish_status='failed', error=?, updated_at=?
 			WHERE inbound_id=? AND status IN ('saved','waiting','syncing','verifying','unverified')
 			  AND (expected_revision=0 OR expected_revision=?)
 			  AND (?='' OR expected_hash='' OR expected_hash=?)`,
@@ -788,7 +775,7 @@ func (s *Store) IsolatePlanInbounds(nodeID int64, kernelType string, targets map
 		}
 	}
 	if len(ids) > 0 {
-		if err := recomputeNodeDeploymentsTx(tx, nodeID, nowUnix); err != nil {
+		if err := parents.recompute(tx, nowUnix); err != nil {
 			return nil, err
 		}
 		for certID := range touchedCertIDs {
@@ -800,31 +787,6 @@ func (s *Store) IsolatePlanInbounds(nodeID int64, kernelType string, targets map
 	return ids, tx.Commit()
 }
 
-// MarkKernelPendingInboundsFailed marks non-published inbounds on (nodeID, kernelType)
-// as failed & isolated so healthy inbounds can still be synced without being blocked.
-func (s *Store) IsolateFailingPendingInbounds(nodeID int64, kernelType, errMsg string) ([]int64, error) {
-	rows, err := s.Reader().Query(`SELECT inbound_id, desired_revision FROM inbound_publish_states
-		WHERE node_id=? AND kernel_type=? AND publish_status IN ('pending','syncing','unverified') AND isolated=0`, nodeID, kernelType)
-	if err != nil {
-		return nil, err
-	}
-	targets := make(map[int64]int64)
-	for rows.Next() {
-		var id, rev int64
-		if err := rows.Scan(&id, &rev); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		targets[id] = rev
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, err
-	}
-	rows.Close()
-	return s.IsolatePlanInbounds(nodeID, kernelType, targets, "", errMsg)
-}
-
 // --- Batch H / I: Inbound Deployment Tracking ---
 
 func (s *Store) CreateInboundDeployment(dep model.InboundDeployment) (model.InboundDeployment, error) {
@@ -833,6 +795,17 @@ func (s *Store) CreateInboundDeployment(dep model.InboundDeployment) (model.Inbo
 		return model.InboundDeployment{}, err
 	}
 	defer tx.Rollback()
+	dep, err = createInboundDeploymentTx(tx, dep)
+	if err != nil {
+		return model.InboundDeployment{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return model.InboundDeployment{}, err
+	}
+	return s.GetInboundDeployment(dep.NodeID, dep.ID)
+}
+
+func createInboundDeploymentTx(tx *sql.Tx, dep model.InboundDeployment) (model.InboundDeployment, error) {
 	nowUnix := time.Now().Unix()
 	if dep.CreatedAt == 0 {
 		dep.CreatedAt = nowUnix
@@ -863,7 +836,9 @@ func (s *Store) CreateInboundDeployment(dep model.InboundDeployment) (model.Inbo
 		}
 		var curRev int64
 		if it.InboundID > 0 {
-			_ = tx.QueryRow(`SELECT COALESCE(desired_revision, 1) FROM inbound_publish_states WHERE inbound_id=?`, it.InboundID).Scan(&curRev)
+			if err := tx.QueryRow(`SELECT desired_revision FROM inbound_publish_states WHERE inbound_id=?`, it.InboundID).Scan(&curRev); err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return model.InboundDeployment{}, err
+			}
 			if curRev <= 0 {
 				curRev = 1
 			}
@@ -901,10 +876,8 @@ func (s *Store) CreateInboundDeployment(dep model.InboundDeployment) (model.Inbo
 	if err := recomputeDeploymentTx(tx, depID, nowUnix); err != nil {
 		return model.InboundDeployment{}, err
 	}
-	if err := tx.Commit(); err != nil {
-		return model.InboundDeployment{}, err
-	}
-	return s.GetInboundDeployment(dep.NodeID, depID)
+	err = tx.QueryRow(`SELECT status FROM inbound_deployments WHERE id=?`, depID).Scan(&dep.Status)
+	return dep, err
 }
 
 func (s *Store) GetInboundDeployment(nodeID, depID int64) (model.InboundDeployment, error) {
@@ -954,6 +927,43 @@ func (s *Store) UpdateInboundDeploymentStatus(depID int64, status, lastError str
 	return err
 }
 
+func (s *Store) BeginDeploymentInstall(dep model.InboundDeployment, kernelType string) error {
+	return affected(s.DB.Exec(`UPDATE inbound_deployments SET status='installing_kernel',updated_at=?
+ WHERE id=? AND node_id=? AND execution_id=? AND status NOT IN ('deployed','cancelled')
+ AND EXISTS(SELECT 1 FROM inbound_deployment_items WHERE deployment_id=? AND kernel_type=? AND status IN ('syncing','waiting','unverified'))`, time.Now().Unix(), dep.ID, dep.NodeID, dep.ExecutionID, dep.ID, kernelType))
+}
+
+func (s *Store) FinishDeploymentInstall(dep model.InboundDeployment, runtime model.NodeKernel, failure string) error {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := time.Now().Unix()
+	if err := affected(tx.Exec(`UPDATE inbound_deployments SET updated_at=?,last_error=CASE WHEN ?<>'' THEN ? ELSE last_error END WHERE id=? AND node_id=? AND execution_id=? AND status NOT IN ('cancelled','deployed')`, now, failure, failure, dep.ID, dep.NodeID, dep.ExecutionID)); err != nil {
+		return err
+	}
+	if failure != "" {
+		if _, err = tx.Exec(`UPDATE inbound_deployment_items SET status='failed',publish_status='failed',error=?,updated_at=? WHERE deployment_id=? AND kernel_type=? AND status IN ('waiting','syncing','unverified')`, failure, now, dep.ID, runtime.KernelType); err != nil {
+			return err
+		}
+		if _, err = tx.Exec(`UPDATE inbound_publish_states SET publish_status='failed',last_error=?,updated_at=? WHERE deployment_id=? AND kernel_type=? AND inbound_id IN (SELECT inbound_id FROM inbound_deployment_items WHERE deployment_id=? AND status='failed' AND expected_revision=inbound_publish_states.desired_revision)`, failure, now, dep.ID, runtime.KernelType, dep.ID); err != nil {
+			return err
+		}
+	} else {
+		if err := upsertKernel(tx, dep.NodeID, runtime); err != nil {
+			return err
+		}
+		if _, err = tx.Exec(`UPDATE inbound_deployment_items SET status='syncing',updated_at=? WHERE deployment_id=? AND kernel_type=? AND status IN ('waiting','unverified')`, now, dep.ID, runtime.KernelType); err != nil {
+			return err
+		}
+	}
+	if err := recomputeDeploymentTx(tx, dep.ID, now); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *Store) UpdateInboundDeploymentItemState(depID, inboundID int64, status, publishStatus, expectedHash, errMsg string) error {
 	tx, err := s.DB.Begin()
 	if err != nil {
@@ -982,12 +992,15 @@ func (s *Store) ResetDeploymentItemsForRetry(nodeID, depID int64, newExecID stri
 	}
 	defer tx.Rollback()
 	nowUnix := time.Now().Unix()
-	var exists int
-	if err := tx.QueryRow(`SELECT 1 FROM inbound_deployments WHERE id=? AND node_id=?`, depID, nodeID).Scan(&exists); err != nil {
+	var status string
+	if err := tx.QueryRow(`SELECT status FROM inbound_deployments WHERE id=? AND node_id=?`, depID, nodeID).Scan(&status); err != nil {
+		return model.InboundDeployment{}, nil, err
+	}
+	if _, err = tx.Exec(`UPDATE inbound_deployment_items SET status='skipped',reason='inbound deleted',updated_at=? WHERE deployment_id=? AND inbound_id>0 AND status NOT IN ('deployed','cancelled','skipped') AND NOT EXISTS (SELECT 1 FROM inbounds WHERE id=inbound_deployment_items.inbound_id AND node_id=?)`, nowUnix, depID, nodeID); err != nil {
 		return model.InboundDeployment{}, nil, err
 	}
 	rows, err := tx.Query(`SELECT id,deployment_id,node_id,inbound_id,item_key,name,kernel_type,protocol,port,status,publish_status,expected_hash,cert_fingerprint,reason,error,updated_at
-		FROM inbound_deployment_items WHERE deployment_id=? AND inbound_id>0 AND status IN ('failed','unverified','waiting','saved')`, depID)
+ FROM inbound_deployment_items WHERE deployment_id=? AND inbound_id>0 AND (status IN ('failed','unverified','waiting','saved') OR (status='syncing' AND (? IN ('failed','partial_failed','unverified') OR updated_at<=?)))`, depID, status, nowUnix-4*60)
 	if err != nil {
 		return model.InboundDeployment{}, nil, err
 	}
@@ -1002,9 +1015,18 @@ func (s *Store) ResetDeploymentItemsForRetry(nodeID, depID int64, newExecID stri
 		}
 		retried = append(retried, it)
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return model.InboundDeployment{}, nil, err
+	}
 	rows.Close()
 	if len(retried) == 0 {
-		_ = tx.Rollback()
+		if err := recomputeDeploymentTx(tx, depID, nowUnix); err != nil {
+			return model.InboundDeployment{}, nil, err
+		}
+		if err := tx.Commit(); err != nil {
+			return model.InboundDeployment{}, nil, err
+		}
 		dep, gerr := s.GetInboundDeployment(nodeID, depID)
 		return dep, nil, gerr
 	}
@@ -1018,7 +1040,9 @@ func (s *Store) ResetDeploymentItemsForRetry(nodeID, depID int64, newExecID stri
 			return model.InboundDeployment{}, nil, err
 		}
 		var nextRev int64
-		_ = tx.QueryRow(`SELECT COALESCE(desired_revision, 1) FROM inbound_publish_states WHERE inbound_id=?`, it.InboundID).Scan(&nextRev)
+		if err := tx.QueryRow(`SELECT desired_revision FROM inbound_publish_states WHERE inbound_id=?`, it.InboundID).Scan(&nextRev); err != nil {
+			return model.InboundDeployment{}, nil, err
+		}
 		if _, err := tx.Exec(`UPDATE inbound_deployment_items SET status='syncing', publish_status='syncing', expected_hash='', expected_revision=?, error='', updated_at=? WHERE id=?`,
 			nextRev, nowUnix, it.ID); err != nil {
 			return model.InboundDeployment{}, nil, err
@@ -1031,22 +1055,26 @@ func (s *Store) ResetDeploymentItemsForRetry(nodeID, depID int64, newExecID stri
 	return dep, retried, err
 }
 
-func recomputeNodeDeploymentsTx(tx *sql.Tx, nodeID, nowUnix int64) error {
-	rows, err := tx.Query(`SELECT id FROM inbound_deployments WHERE node_id=? AND status NOT IN ('deployed','cancelled') ORDER BY id DESC LIMIT 20`, nodeID)
+type deploymentParents map[int64]bool
+
+func (parents deploymentParents) update(tx *sql.Tx, query string, args ...any) error {
+	rows, err := tx.Query(query+" RETURNING deployment_id", args...)
 	if err != nil {
 		return err
 	}
-	var ids []int64
+	defer rows.Close()
 	for rows.Next() {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
-			rows.Close()
 			return err
 		}
-		ids = append(ids, id)
+		parents[id] = true
 	}
-	rows.Close()
-	for _, id := range ids {
+	return rows.Err()
+}
+
+func (parents deploymentParents) recompute(tx *sql.Tx, nowUnix int64) error {
+	for id := range parents {
 		if err := recomputeDeploymentTx(tx, id, nowUnix); err != nil {
 			return err
 		}
@@ -1114,13 +1142,18 @@ func (s *Store) ListQueuedDeploymentsForNode(nodeID int64) ([]model.InboundDeplo
 		}
 		ids = append(ids, id)
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
 	rows.Close()
 	out := make([]model.InboundDeployment, 0, len(ids))
 	for _, id := range ids {
 		dep, err := s.GetInboundDeployment(nodeID, id)
-		if err == nil {
-			out = append(out, dep)
+		if err != nil {
+			return nil, err
 		}
+		out = append(out, dep)
 	}
 	return out, nil
 }
@@ -1173,40 +1206,6 @@ func (s *Store) ListAllNodeInitializations() (map[int64]model.NodeInitialization
 		out[v.NodeID] = v
 	}
 	return out, rows.Err()
-}
-
-func (s *Store) UpsertNodeInitialization(nodeID int64, spec model.NodeInitializationSpec, status string, enrollmentID int64) (model.NodeInitialization, error) {
-	nowUnix := time.Now().Unix()
-	if spec.Mode == "" {
-		spec.Mode = "agent_only"
-	}
-	if status == "" {
-		status = "draft"
-	}
-	specBytes, err := json.Marshal(spec)
-	if err != nil {
-		return model.NodeInitialization{}, err
-	}
-	_, err = s.DB.Exec(`INSERT INTO node_initializations(node_id,version,mode,status,enrollment_id,spec_json,progress_json,created_at,updated_at)
-		VALUES(?,1,?,?,?,?,'{}',?,?)
-		ON CONFLICT(node_id) DO UPDATE SET
-			version=node_initializations.version+1,
-			mode=excluded.mode,
-			status=excluded.status,
-			enrollment_id=CASE WHEN excluded.enrollment_id>0 THEN excluded.enrollment_id ELSE node_initializations.enrollment_id END,
-			spec_json=excluded.spec_json,
-			failed_stage='',
-			last_error='',
-			updated_at=excluded.updated_at`,
-		nodeID, spec.Mode, status, enrollmentID, string(specBytes), nowUnix, nowUnix)
-	if err != nil {
-		return model.NodeInitialization{}, err
-	}
-	v, err := s.GetNodeInitialization(nodeID)
-	if err != nil || v == nil {
-		return model.NodeInitialization{}, err
-	}
-	return *v, nil
 }
 
 func (s *Store) BindInitializationEnrollment(nodeID, enrollmentID int64) error {
@@ -1271,6 +1270,16 @@ func (s *Store) ClaimNodeInitialization(nodeID, enrollmentID int64, sessionID, e
 		return nil, false, err
 	}
 	return &updated, true, nil
+}
+
+func (s *Store) UpsertInitializationKernel(nodeID int64, execID string, runtime model.NodeKernel) error {
+	raw, err := json.Marshal(runtime)
+	if err != nil {
+		return err
+	}
+	return affected(s.DB.Exec(`INSERT INTO node_kernels(node_id,kernel_type,state)
+ SELECT node_id,?,? FROM node_initializations WHERE node_id=? AND execution_id=? AND status='running'
+ ON CONFLICT(node_id,kernel_type) DO UPDATE SET state=excluded.state`, runtime.KernelType, string(raw), nodeID, execID))
 }
 
 func (s *Store) UpdateNodeInitializationProgress(nodeID int64, execID, status, failedStage, lastError string, prog model.NodeInitProgress) (bool, error) {

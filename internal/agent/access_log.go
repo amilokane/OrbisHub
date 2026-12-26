@@ -13,8 +13,9 @@ import (
 )
 
 const (
-	maxPendingSingConns = 2048
-	maxAccessBatchItems = 500
+	maxPendingSingConns      = 2048
+	maxAccessBatchItems      = 500
+	maxAccessBatchesPerCycle = 4
 )
 
 var (

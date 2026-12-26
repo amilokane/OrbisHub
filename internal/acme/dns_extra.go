@@ -179,7 +179,7 @@ func (d *desecProvider) requestJSON(method, path string, payload, out any) (int,
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return resp.StatusCode, fmt.Errorf("deSEC API HTTP %d", resp.StatusCode)
 	}
-	if out != nil && len(data) > 0 {
+	if out != nil {
 		if err := json.Unmarshal(data, out); err != nil {
 			return resp.StatusCode, err
 		}
@@ -188,101 +188,61 @@ func (d *desecProvider) requestJSON(method, path string, payload, out any) (int,
 }
 
 func (d *desecProvider) Present(domain, token, keyAuth string) error {
-	info := dns01.GetChallengeInfo(domain, keyAuth)
-	fqdn := strings.ToLower(strings.TrimSuffix(info.EffectiveFQDN, "."))
-	quoted := fmt.Sprintf("%q", info.Value)
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	var lastErr error
-	for _, zone := range candidateZones(fqdn) {
-		sub := strings.TrimSuffix(fqdn, "."+zone)
-		if sub == fqdn {
-			sub = ""
-		}
-		subPath := sub
-		if subPath == "" {
-			subPath = "@"
-		}
-		records := []string{quoted}
-		var existing struct {
-			Records []string `json:"records"`
-		}
-		status, getErr := d.requestJSON(http.MethodGet, "/"+zone+"/rrsets/"+subPath+"/TXT/", nil, &existing)
-		if getErr == nil {
-			records = append([]string(nil), existing.Records...)
-			found := false
-			for _, r := range records {
-				if r == quoted {
-					found = true
-					break
-				}
-			}
-			if !found {
-				records = append(records, quoted)
-			}
-		} else if status != http.StatusNotFound && status != 0 {
-			lastErr = getErr
-			continue
-		}
-		_, err := d.requestJSON(http.MethodPut, "/"+zone+"/rrsets/", []map[string]any{{
-			"subname": sub,
-			"type":    "TXT",
-			"ttl":     3600,
-			"records": records,
-		}}, nil)
-		if err == nil {
-			return nil
-		}
-		lastErr = err
-	}
-	if lastErr == nil {
-		lastErr = errors.New("invalid domain")
-	}
-	return fmt.Errorf("deSEC present TXT %s: %w", fqdn, lastErr)
+	return d.changeTXT(domain, keyAuth, true)
 }
 
 func (d *desecProvider) CleanUp(domain, token, keyAuth string) error {
+	return d.changeTXT(domain, keyAuth, false)
+}
+
+func (d *desecProvider) changeTXT(domain, keyAuth string, add bool) error {
 	info := dns01.GetChallengeInfo(domain, keyAuth)
 	fqdn := strings.ToLower(strings.TrimSuffix(info.EffectiveFQDN, "."))
-	quoted := fmt.Sprintf("%q", info.Value)
+	return d.updateRRSet(fqdn, fmt.Sprintf("%q", info.Value), add)
+}
+
+func (d *desecProvider) updateRRSet(fqdn, quoted string, add bool) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	var lastErr error
 	for _, zone := range candidateZones(fqdn) {
 		sub := strings.TrimSuffix(fqdn, "."+zone)
-		if sub == fqdn {
-			sub = ""
-		}
 		subPath := sub
-		if subPath == "" {
-			subPath = "@"
+		if sub == fqdn {
+			sub, subPath = "", "@"
 		}
 		var existing struct {
 			Records []string `json:"records"`
+			TTL     int      `json:"ttl"`
 		}
-		status, getErr := d.requestJSON(http.MethodGet, "/"+zone+"/rrsets/"+subPath+"/TXT/", nil, &existing)
-		if getErr != nil {
-			if status != http.StatusNotFound {
-				lastErr = getErr
+		status, err := d.requestJSON(http.MethodGet, "/"+zone+"/rrsets/"+subPath+"/TXT/", nil, &existing)
+		if status == http.StatusNotFound {
+			if !add {
+				continue
 			}
-			continue
+			existing.TTL = 3600
+		} else if err != nil {
+			return fmt.Errorf("deSEC read TXT %s: %w", fqdn, err)
+		} else if existing.Records == nil || existing.TTL <= 0 {
+			return fmt.Errorf("deSEC invalid TXT RRset for %s", fqdn)
 		}
-		remaining := make([]string, 0, len(existing.Records))
-		for _, r := range existing.Records {
-			if r != quoted {
-				remaining = append(remaining, r)
+		records := make([]string, 0, len(existing.Records)+1)
+		for _, record := range existing.Records {
+			if record != quoted {
+				records = append(records, record)
 			}
 		}
-		_, err := d.requestJSON(http.MethodPut, "/"+zone+"/rrsets/", []map[string]any{{
-			"subname": sub,
-			"type":    "TXT",
-			"ttl":     3600,
-			"records": remaining,
-		}}, nil)
-		if err == nil {
+		if add {
+			records = append(records, quoted)
+		} else if len(records) == len(existing.Records) {
 			return nil
 		}
-		lastErr = err
+		status, err = d.requestJSON(http.MethodPut, "/"+zone+"/rrsets/", []map[string]any{{"subname": sub, "type": "TXT", "ttl": existing.TTL, "records": records}}, nil)
+		if status != http.StatusNotFound {
+			return err
+		}
 	}
-	return lastErr
+	if add {
+		return fmt.Errorf("deSEC no zone for %s", fqdn)
+	}
+	return nil
 }

@@ -288,35 +288,32 @@ if [[ ! -e /var/lib/orbishub-agent ]]; then
   install -d -m 0750 -o orbishub-agent -g orbishub-agent /var/lib/orbishub-agent
 fi
 install -d /usr/local/bin
-runtime=
-service_target=$target
-if [[ -d /run/systemd/system ]]; then
-  if [[ -n $script_dir && ! -r $script_dir/update-node.sh ]]; then fail_stage "preflight" "missing_updater" 'Missing deploy/update-node.sh'; fi
-  standalone=false
-  if [[ ! -f $state/managed-agent && ! -f /var/lib/orbishub-tuning/managed-agent && ! -f /var/lib/nodahub-tuning/managed-agent ]] &&
-     [[ -f /etc/systemd/system/orbishub-host.service || -f /etc/systemd/system/orbishub-tuning.service || -f /etc/systemd/system/nodahub-tuning.service ]]; then
-    standalone=true
+if [[ -n $script_dir && ! -r $script_dir/update-node.sh ]]; then fail_stage "preflight" "missing_updater" 'Missing deploy/update-node.sh'; fi
+standalone=false
+if [[ ! -f $state/managed-agent && ! -f /var/lib/orbishub-tuning/managed-agent && ! -f /var/lib/nodahub-tuning/managed-agent ]] &&
+   [[ -f /etc/systemd/system/orbishub-host.service || -f /etc/systemd/system/orbishub-tuning.service || -f /etc/systemd/system/nodahub-tuning.service ]]; then
+  standalone=true
+fi
+install -d -m 0700 -o root -g root "$state"
+if [[ -f $unit && -f $conf ]]; then
+  backup=$(mktemp -d "$state/agent-install.XXXXXX")
+  for file in "${agent_files[@]}"; do
+    if [[ -e $file || -L $file ]]; then cp -a "$file" "$backup/"; fi
+  done
+  if [[ -n $data && -f $data/agent-identity.json ]]; then
+    cp -a "$data/agent-identity.json" "$backup/agent-identity.json"
+    identity_backup="$backup/agent-identity.json"
   fi
-  install -d -m 0700 -o root -g root "$state"
-  if [[ -f $unit && -f $conf ]]; then
-    backup=$(mktemp -d "$state/agent-install.XXXXXX")
-    for file in "${agent_files[@]}"; do
-      if [[ -e $file || -L $file ]]; then cp -a "$file" "$backup/"; fi
-    done
-    if [[ -n $data && -f $data/agent-identity.json ]]; then
-      cp -a "$data/agent-identity.json" "$backup/agent-identity.json"
-      identity_backup="$backup/agent-identity.json"
-    fi
-  fi
-  if install_host --managed --bin "$bin"; then
-    if [[ -n $backup ]]; then restore_agent=true; fi
-    if $standalone; then touch "$state/preexisting-helper"; fi
-    if [[ -f /etc/systemd/system/orbishub-update.path ]]; then systemctl stop orbishub-update.path; fi
-    write_updater > /usr/local/libexec/orbishub-update.next
-    chmod 0700 /usr/local/libexec/orbishub-update.next
-    mv -f /usr/local/libexec/orbishub-update.next /usr/local/libexec/orbishub-update
-    if [[ -n $gh_proxy || ! -f $state/download-proxy ]]; then printf '%s\n' "$gh_proxy" > "$state/download-proxy"; fi
-    cat > /etc/systemd/system/orbishub-update.path <<'PATH_UNIT'
+fi
+if install_host --managed --bin "$bin"; then
+  if [[ -n $backup ]]; then restore_agent=true; fi
+  if $standalone; then touch "$state/preexisting-helper"; fi
+  if [[ -f /etc/systemd/system/orbishub-update.path ]]; then systemctl stop orbishub-update.path; fi
+  write_updater > /usr/local/libexec/orbishub-update.next
+  chmod 0700 /usr/local/libexec/orbishub-update.next
+  mv -f /usr/local/libexec/orbishub-update.next /usr/local/libexec/orbishub-update
+  if [[ -n $gh_proxy || ! -f $state/download-proxy ]]; then printf '%s\n' "$gh_proxy" > "$state/download-proxy"; fi
+  cat > /etc/systemd/system/orbishub-update.path <<'PATH_UNIT'
 [Unit]
 Description=Watch for an authorized OrbisHub release request
 [Path]
@@ -324,7 +321,7 @@ PathExists=/var/lib/orbishub-host/update.request
 [Install]
 WantedBy=multi-user.target
 PATH_UNIT
-    cat > /etc/systemd/system/orbishub-update.service <<'UPDATE_UNIT'
+  cat > /etc/systemd/system/orbishub-update.service <<'UPDATE_UNIT'
 [Unit]
 Description=Install a verified OrbisHub release
 After=network-online.target
@@ -334,28 +331,18 @@ ExecStart=/usr/local/libexec/orbishub-update
 TimeoutStartSec=8min
 PrivateTmp=true
 UPDATE_UNIT
-    chmod 0644 /etc/systemd/system/orbishub-update.{path,service}
-    systemctl daemon-reload
-    systemctl enable --now orbishub-update.path
-    touch "$state/managed-agent"
-    service_target=$managed
-    runtime=RuntimeDirectory=orbishub-agent
-  else
-    fail_stage "start" "host_helper_failed" 'Host service installation failed. Check the service and retry.'
-  fi
-fi
-if [[ $service_target == "$target" ]]; then
-  install -d -m 0750 -o orbishub-agent -g orbishub-agent /var/lib/orbishub-agent/bin
-fi
-stage=$(mktemp "${service_target}.XXXXXX")
-envtmp=$(mktemp "${conf}.XXXXXX")
-if [[ $service_target == "$managed" ]]; then
-  install -m 0755 -o root -g root -- "$bin" "$stage"
+  chmod 0644 /etc/systemd/system/orbishub-update.{path,service}
+  systemctl daemon-reload
+  systemctl enable --now orbishub-update.path
+  touch "$state/managed-agent"
 else
-  install -m 0755 -o orbishub-agent -g orbishub-agent -- "$bin" "$stage"
+  fail_stage "start" "host_helper_failed" 'Host service installation failed. Check the service and retry.'
 fi
-mv -f -- "$stage" "$service_target"
-ln -sfn "$service_target" "$symlink"
+stage=$(mktemp "${managed}.XXXXXX")
+envtmp=$(mktemp "${conf}.XXXXXX")
+install -m 0755 -o root -g root -- "$bin" "$stage"
+mv -f -- "$stage" "$managed"
+ln -sfn "$managed" "$symlink"
 if [[ -n $data && ( -n $url || -n $enroll_code || -n $token ) ]]; then
   if [[ -n $enroll_code ]]; then
     printf 'ORBISHUB_HUB_URL=%s\nORBISHUB_ENROLL_CODE=%s\nORBISHUB_DATA_DIR=%s\n' "$url" "$enroll_code" "$data" > "$envtmp"
@@ -377,8 +364,10 @@ AmbientCapabilities=CAP_NET_RAW CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_RAW CAP_NET_BIND_SERVICE
 LimitNOFILE=65536
 EnvironmentFile=/etc/orbishub-agent.env
-$runtime
-ExecStart=$service_target agent
+RuntimeDirectory=orbishub-agent
+ExecStart=$managed agent
+KillMode=mixed
+TimeoutStopSec=30s
 Restart=on-failure
 RestartSec=2s
 UMask=0077
@@ -397,7 +386,7 @@ ready_meta=/run/orbishub-agent/ready.json
 rm -f "$ready" "$ready_meta"
 systemctl restart orbishub-agent.service
 
-expected=$("$service_target" version | awk '{print $1}')
+expected=$("$managed" version | awk '{print $1}')
 for attempt in {1..60}; do
   if [[ -f $ready && $(cat "$ready") == "${expected#v}" ]] &&
      systemctl is-active --quiet orbishub-agent.service &&

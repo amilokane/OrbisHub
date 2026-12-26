@@ -102,6 +102,7 @@ func (s *Server) listBlueprints(w http.ResponseWriter, r *http.Request) {
 }
 
 type applyBlueprintRequest struct {
+	initExecutionID    string
 	BlueprintID        string  `json:"blueprint_id"`
 	NodeIDs            []int64 `json:"node_ids,omitempty"`
 	KernelType         string  `json:"kernel_type,omitempty"`
@@ -673,6 +674,10 @@ func matchCertHost(pattern, host string) bool {
 }
 
 func allocateFreePort(existing []model.Inbound, reservedPorts map[int]bool, preferred int, nets []string) (int, error) {
+	return allocatePort(existing, reservedPorts, preferred, nets, true)
+}
+
+func allocatePort(existing []model.Inbound, reservedPorts map[int]bool, preferred int, nets []string, allowAlternative bool) (int, error) {
 	occupied := make(map[int]bool, len(existing))
 	var hops []spec.PortHopRange
 	udp := slices.Contains(nets, "udp")
@@ -707,7 +712,13 @@ func allocateFreePort(existing []model.Inbound, reservedPorts map[int]bool, pref
 		}
 		return true
 	}
-	for _, port := range []int{preferred, 8443, 20443, 20843, 24443, 30443} {
+	if preferred >= 1 && preferred <= 65535 && free(preferred) {
+		return preferred, nil
+	}
+	if !allowAlternative {
+		return 0, nil
+	}
+	for _, port := range []int{8443, 20443, 20843, 24443, 30443} {
 		if port >= 1 && port <= 65535 && free(port) {
 			return port, nil
 		}
@@ -967,95 +978,37 @@ func (s *Server) deployBlueprintToNodeIdempotent(ctx context.Context, epoch uint
 	if _, err := checkedPortHops(simulated, reservedPorts); err != nil {
 		return blueprintNodeResult{}, err
 	}
-	createdEntries, err := s.store.CreateInboundsWithPendingPublishState(planned)
-	if err != nil {
-		return blueprintNodeResult{}, err
-	}
-	res.Created = createdEntries
-
-	online := s.WS.online(nodeID)
-	depStatus := "saved"
-	itemInitStatus := "saved"
-	if len(createdEntries) == 0 {
+	session := s.WS.currentPeer(nodeID)
+	online := session != nil
+	depStatus, itemStatus := "saved", "saved"
+	if len(planned) == 0 {
 		depStatus = "deployed"
 	} else if !saveOnly {
 		if !online || req.DeployMode == "queue" {
-			depStatus = "waiting_host"
-			itemInitStatus = "waiting"
+			depStatus, itemStatus = "waiting_host", "waiting"
 		} else {
-			depStatus = "syncing"
-			itemInitStatus = "syncing"
+			depStatus, itemStatus = "syncing", "syncing"
 		}
 	}
-
-	depItems := make([]model.InboundDeploymentItem, 0, len(createdEntries)+len(skippedItems))
-	certFP := ""
+	plan := db.InboundPlan{Inbounds: planned, ItemKeys: plannedKeys, ItemStatus: itemStatus, InitExecutionID: req.initExecutionID,
+		Deployment: model.InboundDeployment{NodeID: nodeID, Kind: "blueprint", BlueprintID: bp.ID, Status: depStatus, Items: skippedItems},
+		AdminID:    adminID, Scope: "blueprint", Key: idemKey, RequestHash: reqHash,
+		Result: func(created []model.Inbound, dep model.InboundDeployment) any {
+			cached := res
+			cached.Created, cached.DeploymentID, cached.DeploymentStatus = created, dep.ID, dep.Status
+			return cached
+		}}
 	if cert != nil {
-		certFP = CertificateFingerprint(*cert)
+		plan.CertFingerprint = CertificateFingerprint(*cert)
 	}
-	for i, ci := range createdEntries {
-		itemKey := ""
-		if i < len(plannedKeys) {
-			itemKey = plannedKeys[i]
-		}
-		fp := ""
-		if ci.CertID != nil {
-			fp = certFP
-		}
-		depItems = append(depItems, model.InboundDeploymentItem{
-			NodeID:          nodeID,
-			InboundID:       ci.ID,
-			ItemKey:         itemKey,
-			Name:            ci.Name,
-			KernelType:      ci.KernelType,
-			Protocol:        ci.Protocol,
-			Port:            ci.Port,
-			Status:          itemInitStatus,
-			PublishStatus:   model.PublishStatusPending,
-			CertFingerprint: fp,
-		})
+	createdEntries, dep, err := s.store.CommitInboundPlan(ctx, plan)
+	if err != nil {
+		return blueprintNodeResult{}, err
 	}
-	depItems = append(depItems, skippedItems...)
-	dep, depErr := s.store.CreateInboundDeployment(model.InboundDeployment{
-		NodeID:      nodeID,
-		Kind:        "blueprint",
-		BlueprintID: bp.ID,
-		Status:      depStatus,
-		ExecutionID: crypto.RandomHex(8),
-		Items:       depItems,
-	})
-	if depErr == nil {
-		res.DeploymentID = dep.ID
-		res.DeploymentStatus = dep.Status
-	}
-
-	// Register pending publish states for every created enabled inbound (Batch J gate).
-	for i, ci := range createdEntries {
-		if !ci.Enabled {
-			continue
-		}
-		fp := ""
-		if ci.CertID != nil {
-			fp = certFP
-		}
-		_ = s.store.UpsertInboundPublishState(model.InboundPublishState{
-			InboundID:       ci.ID,
-			NodeID:          nodeID,
-			KernelType:      ci.KernelType,
-			PublishStatus:   model.PublishStatusPending,
-			DeploymentID:    dep.ID,
-			CertFingerprint: fp,
-		})
-		res.Created[i].PublishStatus = model.PublishStatusPending
-		res.Created[i].DeploymentID = dep.ID
-	}
-
-	if idemKey != "" {
-		_ = s.store.SaveInboundIdempotency(adminID, "blueprint", nodeID, idemKey, reqHash, dep.ID, res)
-	}
+	res.Created, res.DeploymentID, res.DeploymentStatus = createdEntries, dep.ID, dep.Status
 
 	// Trigger kernel install or sync when online and not save_only/queue.
-	if len(createdEntries) > 0 && !saveOnly && req.DeployMode != "queue" && online {
+	if req.initExecutionID == "" && len(createdEntries) > 0 && !saveOnly && req.DeployMode != "queue" && online {
 		needInstall := map[string]bool{}
 		syncReady := make([]model.Inbound, 0, len(createdEntries))
 		for _, ci := range createdEntries {
@@ -1070,8 +1023,7 @@ func (s *Server) deployBlueprintToNodeIdempotent(ctx context.Context, epoch uint
 		}
 		for kt := range needInstall {
 			kType := kt
-			depID := dep.ID
-			s.goBackground(func() { s.installKernelAndDeploy(nodeID, kType, depID) })
+			s.goBackground(func() { s.installKernelAndDeploy(epoch, session, dep, kType) })
 		}
 		if hasHy2 {
 			s.syncNodePortHoppingAsync(nodeID)

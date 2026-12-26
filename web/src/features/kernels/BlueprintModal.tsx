@@ -20,6 +20,7 @@ import {
   createIdempotencyKey,
   useResource,
 } from "../../api";
+import { ErrorState } from "../../components/common";
 import {
   Badge,
   Button,
@@ -30,7 +31,7 @@ import {
   Switch,
 } from "../../components/ui";
 import type { Key } from "../../i18n";
-import { invalidateInbounds } from "./invalidateInbounds";
+import { invalidateInbounds, useInboundDeployment } from "./invalidateInbounds";
 import "./kernels.css";
 
 const blueprintPresetKeys = {
@@ -145,27 +146,7 @@ export function BlueprintModal({
     retry: false,
   });
 
-  const deploymentQ = useQuery({
-    queryKey: [`nodes/${nodeId}/inbound-deployments/${deploymentId}`],
-    enabled: nodeId > 0 && deploymentId !== null,
-    queryFn: () =>
-      api<InboundDeployment>(
-        `nodes/${nodeId}/inbound-deployments/${deploymentId}`,
-      ),
-    refetchInterval: (q) => {
-      const st = q.state.data?.status;
-      if (
-        st === "deployed" ||
-        st === "failed" ||
-        st === "partial_failed" ||
-        st === "cancelled" ||
-        st === "saved"
-      ) {
-        return false;
-      }
-      return 1500;
-    },
-  });
+  const deploymentQ = useInboundDeployment(nodeId, deploymentId);
 
   const apply = useMutation({
     mutationFn: () =>
@@ -230,10 +211,13 @@ export function BlueprintModal({
   });
 
   const hasHy2 = selected?.items.some((i) => i.protocol === "hysteria2");
-  const preview = previewQ.data;
+  const preview =
+    previewQ.isSuccess && !previewQ.isFetching ? previewQ.data : undefined;
   const deployableCount =
     preview?.items?.filter((i) => i.action === "create").length ?? 0;
   const allSkipped = Boolean(preview?.valid && deployableCount === 0);
+  const canDeploy =
+    nodeId > 0 && !apply.isPending && !!preview?.valid && !allSkipped;
 
   if (deploymentId !== null) {
     const dep = deploymentQ.data;
@@ -246,7 +230,9 @@ export function BlueprintModal({
     return (
       <Dialog title={t("blueprints.deployProgressTitle")} onClose={onClose}>
         <div className="stack" style={{ gap: 12 }}>
-          {!dep ? (
+          {deploymentQ.error ? (
+            <ErrorState error={deploymentQ.error} retry={deploymentQ.refetch} />
+          ) : !dep ? (
             <div className="row" style={{ gap: 8 }}>
               <Loader2 size={15} className="uiSpin" aria-hidden="true" />
               <span>{t("loading")}</span>
@@ -261,8 +247,7 @@ export function BlueprintModal({
                       style={{ color: "var(--success)" }}
                       aria-hidden="true"
                     />
-                  ) : dep.status === "failed" ||
-                    dep.status === "partial_failed" ? (
+                  ) : deploymentQ.terminal ? (
                     <AlertTriangle
                       size={16}
                       style={{ color: "var(--destructive)" }}
@@ -272,7 +257,7 @@ export function BlueprintModal({
                     <Loader2 size={15} className="uiSpin" aria-hidden="true" />
                   )}
                   <strong>
-                    {t(`inboundDeploy.status.${dep.status}`, {
+                    {t(`wizard.deployStatus.${dep.status}`, {
                       defaultValue: dep.status,
                     })}
                   </strong>
@@ -348,7 +333,9 @@ export function BlueprintModal({
                               : "warning"
                       }
                     >
-                      {it.status}
+                      {t(`wizard.deployStatus.${it.status}`, {
+                        defaultValue: it.status,
+                      })}
                     </Badge>
                   </div>
                 ))}
@@ -356,7 +343,7 @@ export function BlueprintModal({
             </>
           )}
           <div className="row" style={{ justifyContent: "flex-end", gap: 8 }}>
-            {canRetry && (
+            {!deploymentQ.error && canRetry && (
               <Button
                 type="button"
                 className="subtle"
@@ -383,7 +370,7 @@ export function BlueprintModal({
         style={{ gap: 14 }}
         onSubmit={(e) => {
           e.preventDefault();
-          apply.mutate();
+          if (canDeploy) apply.mutate();
         }}
       >
         <p className="muted" style={{ margin: 0 }}>
@@ -514,6 +501,12 @@ export function BlueprintModal({
         )}
 
         {/* Per-item preflight preview */}
+        {previewQ.error && (
+          <ErrorState error={previewQ.error} retry={previewQ.refetch} />
+        )}
+        {previewQ.isFetching && (
+          <Loader2 size={15} className="uiSpin" aria-label={t("loading")} />
+        )}
         {preview && (
           <div className="panelMuted stack" style={{ padding: 10, gap: 8 }}>
             <div className="row spread">
@@ -581,7 +574,9 @@ export function BlueprintModal({
                           : "warning"
                     }
                   >
-                    {it.action}
+                    {t(`blueprints.actions.${it.action}`, {
+                      defaultValue: it.action,
+                    })}
                   </Badge>
                 </div>
               ))}
@@ -597,16 +592,7 @@ export function BlueprintModal({
           >
             {t("cancel")}
           </Button>
-          <Button
-            type="submit"
-            className="primary"
-            disabled={
-              !nodeId ||
-              apply.isPending ||
-              previewQ.isPending ||
-              (preview !== undefined && (!preview.valid || allSkipped))
-            }
-          >
+          <Button type="submit" className="primary" disabled={!canDeploy}>
             {t(apply.isPending ? "loading" : "blueprints.deploy")}
           </Button>
         </div>

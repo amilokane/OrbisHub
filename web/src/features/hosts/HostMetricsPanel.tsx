@@ -7,6 +7,7 @@ import {
   bytes,
   useResource,
 } from "../../api";
+import { ErrorState } from "../../components/common";
 import { Badge, Skeleton } from "../../components/ui";
 import { hasConnected } from "../dashboard/health";
 
@@ -90,7 +91,9 @@ export function HostMetricsPanel({ node }: { node: Node }) {
         </fieldset>
       </div>
 
-      {!m ? (
+      {metricsQ.error ? (
+        <ErrorState error={metricsQ.error} retry={metricsQ.refetch} />
+      ) : !m ? (
         <Skeleton />
       ) : (
         <>
@@ -184,7 +187,9 @@ export function HostMetricsPanel({ node }: { node: Node }) {
         </div>
       </div>
 
-      {eventsQ.isLoading ? (
+      {eventsQ.error ? (
+        <ErrorState error={eventsQ.error} retry={eventsQ.refetch} />
+      ) : eventsQ.isLoading ? (
         <Skeleton />
       ) : events.length === 0 ? (
         <div className="panelMuted muted">{t("metrics.noEvents")}</div>
@@ -193,14 +198,14 @@ export function HostMetricsPanel({ node }: { node: Node }) {
           <table>
             <thead>
               <tr>
-                <th>Time</th>
-                <th>Type</th>
-                <th>Summary</th>
-                <th>Detail</th>
+                <th>{t("metrics.columns.time")}</th>
+                <th>{t("metrics.columns.type")}</th>
+                <th>{t("metrics.columns.summary")}</th>
+                <th>{t("metrics.columns.detail")}</th>
               </tr>
             </thead>
             <tbody>
-              {events.slice(0, 15).map((ev) => (
+              {events.map((ev) => (
                 <tr key={ev.id}>
                   <td className="mono">
                     {new Date(ev.created_at * 1000).toLocaleString(

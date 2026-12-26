@@ -627,10 +627,6 @@ dialog.uiDialog.hostModalDialog > .uiDialogFoot {
   background: color-mix(in oklch, var(--host-access-tone) 11%, var(--card));
   color: color-mix(in oklch, var(--host-access-tone) 72%, var(--foreground));
 }
-.omFieldError {
-  font-size: 11.5px;
-  color: var(--destructive);
-}
 
 @media (max-width: 560px) {
   .omGrid2 {

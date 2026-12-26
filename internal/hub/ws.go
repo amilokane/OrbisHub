@@ -270,6 +270,9 @@ func (m *WSManager) sendToPeer(ctx context.Context, q *peer, t string, v any) (p
 var errConfigMessageSize = errors.New("kernel configuration exceeds Agent message limit")
 
 func (m *WSManager) request(ctx context.Context, q *peer, t string, v any, stopping bool) (p.Envelope, error) {
+	if err := ctx.Err(); err != nil {
+		return p.Envelope{}, err
+	}
 	if q == nil {
 		return p.Envelope{}, errors.New("offline")
 	}
@@ -325,6 +328,10 @@ func (m *WSManager) request(ctx context.Context, q *peer, t string, v any, stopp
 		}
 	}
 	q.write.Lock()
+	if err := ctx.Err(); err != nil {
+		q.write.Unlock()
+		return p.Envelope{}, err
+	}
 	if q.stopOnly.Load() != stopping {
 		q.write.Unlock()
 		return p.Envelope{}, errors.New("node is stopping")
@@ -845,8 +852,7 @@ func (s *Server) receive(id int64, q *peer, env p.Envelope) bool {
 	}
 	s.scheduleConfigCheck(id, q)
 	if firstHello {
-		s.goBackground(func() { s.probeInBackground(id) })
-		s.goBackground(func() { s.routeInBackground(id) })
+		s.scheduleAutomaticProbes(id)
 		s.syncDependentRelaysAsync(id, q.epoch)
 		if supportsPortHopping && s.WS.currentPeer(id) == q {
 			s.syncNodePortHoppingAsync(id)

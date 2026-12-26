@@ -12,33 +12,67 @@ ready=/run/orbishub-agent/connected
 stage=
 release=unknown
 
+host_ready() {
+  [[ -S /run/orbishub-host/control.sock ]] && systemctl is-active --quiet orbishub-host.service
+}
+
+restart_pair() {
+  local expected=$1 attempt
+  systemctl restart orbishub-host.service || return 1
+  for attempt in {1..20}; do
+    if host_ready; then break; fi
+    sleep 1 || return 1
+  done
+  host_ready || return 1
+  rm -f "$ready" || return 1
+  systemctl restart orbishub-agent.service || return 1
+  for attempt in {1..60}; do
+    if [[ -f $ready && $(cat "$ready") == "${expected#v}" ]] &&
+       systemctl is-active --quiet orbishub-agent.service && host_ready; then
+      return 0
+    fi
+    sleep 1 || return 1
+  done
+  return 1
+}
+
+rollback() {
+  local previous
+  install -m 0755 "$backup/helper" "$helper.next" || return 1
+  install -m 0755 "$backup/agent" "$agent.next" || return 1
+  previous=$("$agent.next" version | awk '{print $1}') || return 1
+  [[ -n $previous ]] || return 1
+  mv -f "$helper.next" "$helper" || return 1
+  mv -f "$agent.next" "$agent" || return 1
+  cmp -s "$backup/helper" "$helper" || return 1
+  cmp -s "$backup/agent" "$agent" || return 1
+  restart_pair "$previous" || return 1
+}
+
 finish() {
   local rc=$?
   trap - EXIT
   set +e
   if ((rc != 0)); then
-    echo "failed $release" > "$result"
     if [[ -f $backup/pending ]]; then
-      install -m 0755 "$backup/helper" "$helper.next"
-      install -m 0755 "$backup/agent" "$agent.next"
-      mv -f "$helper.next" "$helper"
-      mv -f "$agent.next" "$agent"
-      systemctl restart orbishub-host.service
-      systemctl restart orbishub-agent.service
-      rm -f "$backup/pending"
-      echo "rolled_back $release" > "$result"
+      if rollback && rm -f "$backup/pending"; then
+        echo "rolled_back $release" > "$result"
+      else
+        echo "rollback_failed $release" > "$result"
+      fi
+    else
+      echo "failed $release" > "$result"
     fi
   fi
   [[ -z $stage ]] || rm -rf -- "$stage"
   rm -f "$request"
   exit "$rc"
 }
-trap finish EXIT
-trap 'exit 1' TERM INT
-
 # Serialize with install-agent.sh so manual reinstalls and managed upgrades never overlap.
 exec 7>/run/orbishub-agent-install.lock
 flock -n 7 || exit 1
+trap finish EXIT
+trap 'exit 1' TERM INT
 
 [[ ! -f $backup/pending ]] || exit 1
 read -r release < "$request"
@@ -79,23 +113,8 @@ touch "$backup/pending"
 install -m 0755 "$stage/binary" "$helper.next"
 install -m 0755 "$stage/binary" "$agent.next"
 mv -f "$helper.next" "$helper"
-systemctl restart orbishub-host.service
-for attempt in {1..20}; do
-  if [[ -S /run/orbishub-host/control.sock ]] && systemctl is-active --quiet orbishub-host.service; then break; fi
-  sleep 1
-done
-[[ -S /run/orbishub-host/control.sock ]] || exit 1
-systemctl is-active --quiet orbishub-host.service || exit 1
 [[ $("$helper" version | awk '{print $1}') == "${release#v}" ]] || exit 1
-rm -f "$ready"
 mv -f "$agent.next" "$agent"
-systemctl restart orbishub-agent.service
-for attempt in {1..60}; do
-  if [[ -f $ready ]] && [[ $(cat "$ready") == "${release#v}" ]] && systemctl is-active --quiet orbishub-host.service; then
-    echo "applied $release" > "$result"
-    rm -f "$backup/pending"
-    exit 0
-  fi
-  sleep 1
-done
-exit 1
+restart_pair "$release"
+echo "applied $release" > "$result"
+rm -f "$backup/pending"

@@ -1,4 +1,4 @@
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   Archive,
   ArchiveRestore,
@@ -10,7 +10,7 @@ import {
   Trash2,
   Users,
 } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import {
@@ -308,53 +308,44 @@ export function PolicyGroupsTab() {
     "inherited",
   );
   const [includeQuota, setIncludeQuota] = useState(false);
-  const [applyPreview, setApplyPreview] = useState<GroupApplyPreview | null>(
-    null,
-  );
-
-  useEffect(() => {
-    if (!applying) {
-      setApplyPreview(null);
-      return;
-    }
-    let active = true;
-    void api<GroupApplyPreview>(
-      `policy-groups/${applying.id}/apply/preview`,
-      "POST",
-      {
-        scope: applyScope,
-        include_quota: includeQuota,
-      },
-    )
-      .then((res) => {
-        if (active) setApplyPreview(res);
-      })
-      .catch(() => {
-        if (active) setApplyPreview(null);
-      });
-    return () => {
-      active = false;
-    };
-  }, [applying, applyScope, includeQuota]);
-
-  const invalidateGroups = () =>
-    Promise.all([
-      invalidateUserData(),
-      client.invalidateQueries({ queryKey: ["policy-groups"] }),
-      client.invalidateQueries({
-        queryKey: ["policy-groups?include_archived=1"],
-      }),
-    ]);
+  const applyOptions = { scope: applyScope, include_quota: includeQuota };
+  const impact = useQuery({
+    queryKey: ["group-apply-preview", applying?.id, applyScope, includeQuota],
+    enabled: !!applying,
+    gcTime: 0,
+    retry: false,
+    queryFn: async () => {
+      const result = await api<GroupApplyPreview>(
+        `policy-groups/${applying?.id}/apply/preview`,
+        "POST",
+        applyOptions,
+      );
+      if (
+        result.group_id !== applying?.id ||
+        result.scope !== applyScope ||
+        result.include_quota !== includeQuota
+      ) {
+        throw new Error(t("failed"));
+      }
+      return result;
+    },
+  });
+  const applyPreview =
+    impact.isSuccess && !impact.isFetching ? impact.data : undefined;
 
   const applyAll = useMutation({
-    mutationFn: (id: number) =>
-      api<{ updated: number }>(`policy-groups/${id}/apply`, "POST", {
-        scope: applyScope,
-        include_quota: includeQuota,
-      }),
+    mutationFn: (reviewed: GroupApplyPreview) =>
+      api<{ updated: number }>(
+        `policy-groups/${reviewed.group_id}/apply`,
+        "POST",
+        {
+          scope: reviewed.scope,
+          include_quota: reviewed.include_quota,
+        },
+      ),
     onSuccess: async (res) => {
       setApplying(null);
-      await invalidateGroups();
+      await invalidateUserData();
       toast.success(t("policyGroups.applied", { count: res.updated }));
     },
     onError: (e) => toast.error(e.message),
@@ -366,7 +357,7 @@ export function PolicyGroupsTab() {
         archived: !pg.archived,
       }),
     onSuccess: async () => {
-      await invalidateGroups();
+      await invalidateUserData();
       toast.success(t("saved"));
     },
     onError: (e) => toast.error(e.message),
@@ -376,7 +367,7 @@ export function PolicyGroupsTab() {
     mutationFn: (id: number) => api(`policy-groups/${id}`, "DELETE"),
     onSuccess: async () => {
       setDeleting(null);
-      await invalidateGroups();
+      await invalidateUserData();
       toast.success(t("deleted"));
     },
     onError: (e) => toast.error(e.message),
@@ -576,8 +567,9 @@ export function PolicyGroupsTab() {
           })}
           confirmLabel={t("policyGroups.syncMembers")}
           busy={applyAll.isPending}
+          disabled={!applyPreview}
           onClose={() => setApplying(null)}
-          onConfirm={() => applyAll.mutate(applying.id)}
+          onConfirm={() => applyPreview && applyAll.mutate(applyPreview)}
         >
           <div className="stack">
             <Label>
@@ -608,6 +600,10 @@ export function PolicyGroupsTab() {
                 day: applying.reset_day || t("disabled"),
               })}
             </Label>
+            {impact.error && (
+              <ErrorState error={impact.error} retry={impact.refetch} />
+            )}
+            {impact.isFetching && <Skeleton />}
             {applyPreview && (
               <div className="groupPreviewBox">
                 <small>

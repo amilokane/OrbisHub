@@ -66,9 +66,6 @@ func (s *Store) TemplateUsageCounts() (map[int64]int, error) {
 	return counts, rows.Err()
 }
 
-func (s *Store) SaveTemplate(t model.SubTemplate) (model.SubTemplate, error) {
-	return s.SaveTemplateRevision(t, nil, "", "api", "template saved: "+t.Name)
-}
 func (s *Store) SaveTemplateRevision(t model.SubTemplate, expected *int64, actor, source, summary string) (model.SubTemplate, error) {
 	if err := sub.ValidateTemplate(t.Format, t.Content); err != nil {
 		return t, err

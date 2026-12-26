@@ -104,19 +104,19 @@ type process struct {
 const maxRestartFailures = 5
 
 type managed struct {
-	opMu        sync.Mutex
-	mu          sync.Mutex
-	kind        string
-	collector   TrafficCollector
-	access      AccessLogCollector
-	driver      KernelDriver
-	dir, bin    string
-	proc        *process
-	retry       *time.Timer
-	failures    int
-	failureHash string
-	logs        ring
-	state       p.KernelRuntimeInfo
+	opMu           sync.Mutex
+	mu             sync.Mutex
+	kind           string
+	collector      TrafficCollector
+	access         AccessLogCollector
+	driver         KernelDriver
+	root, dir, bin string
+	proc           *process
+	retry          *time.Timer
+	failures       int
+	failureHash    string
+	logs           ring
+	state          p.KernelRuntimeInfo
 }
 type MultiKernelSupervisor struct {
 	clearPortHops func(context.Context) error
@@ -132,8 +132,12 @@ func NewMultiKernelSupervisor(root string, custom ...map[string]KernelDriver) *M
 	s := &MultiKernelSupervisor{kernels: map[string]*managed{}, Observe: 800 * time.Millisecond, clearPortHops: clearHostPortHops}
 	for t, d := range set {
 		dir, _ := filepath.Abs(filepath.Join(root, "kernels", t))
-		k := &managed{kind: t, driver: d, dir: dir, bin: filepath.Join(dir, "bin", d.BinaryName())}
+		k := &managed{kind: t, driver: d, root: dir, dir: dir, bin: filepath.Join(dir, "bin", d.BinaryName())}
 		s.kernels[t] = k
+		if err := k.recoverGeneration(); err != nil {
+			k.state.LastError = err.Error()
+			continue
+		}
 		if _, e := os.Stat(k.bin); e == nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			k.state.Version, _ = d.Version(ctx, k.bin)
@@ -144,7 +148,7 @@ func NewMultiKernelSupervisor(root string, custom ...map[string]KernelDriver) *M
 				if e = k.startSavedConfig(); e != nil {
 					k.state.LastError = e.Error()
 				} else {
-					hash, _ := os.ReadFile(filepath.Join(dir, "config.hash"))
+					hash, _ := os.ReadFile(filepath.Join(k.dir, "config.hash"))
 					// Plain hashes from older agents predate local traffic API injection.
 					// Request a fresh config when the renderer or installed kernel changes.
 					if value, ok := strings.CutPrefix(string(hash), k.hashPrefix()); ok {
@@ -185,7 +189,8 @@ func (k *managed) startSavedConfig() error {
 
 func (k *managed) start() error {
 	started := time.Now()
-	cmd := exec.Command(k.bin, k.driver.RunArgs(k.config())...)
+	configPath := k.config()
+	cmd := exec.Command(k.bin, k.driver.RunArgs(configPath)...)
 	cmd.Dir = k.dir
 	if k.kind == "xray" {
 		cmd.Env = append(os.Environ(),
@@ -206,7 +211,7 @@ func (k *managed) start() error {
 	go func() {
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
-		go func() { defer close(done); raw, _ := os.ReadFile(k.config()); k.collector.run(ctx, k.kind, k.bin, raw) }()
+		go func() { defer close(done); raw, _ := os.ReadFile(configPath); k.collector.run(ctx, k.kind, k.bin, raw) }()
 		q.err = cmd.Wait()
 		cancel()
 		<-done
@@ -286,12 +291,23 @@ func (k *managed) stop() {
 func (c *TrafficCollector) sampleBeforeStop() {
 	c.mu.Lock()
 	poll := c.finalPoll
+	if c.streaming && c.streamSample == nil {
+		c.streamSample = make(chan struct{})
+	}
+	stream := c.streamSample
 	c.mu.Unlock()
-	if poll == nil {
+	if poll == nil && stream == nil {
 		return
 	}
 	deadline := time.NewTimer(2 * time.Second)
 	defer deadline.Stop()
+	if stream != nil {
+		select {
+		case <-stream:
+		case <-deadline.C:
+		}
+		return
+	}
 	done := make(chan struct{})
 	select {
 	case poll <- done:
@@ -301,6 +317,13 @@ func (c *TrafficCollector) sampleBeforeStop() {
 	select {
 	case <-done:
 	case <-deadline.C:
+	}
+}
+
+func (c *TrafficCollector) finishStreamSample() {
+	if c.streamSample != nil {
+		close(c.streamSample)
+		c.streamSample = nil
 	}
 }
 
@@ -334,6 +357,10 @@ func (s *MultiKernelSupervisor) Status() map[string]p.KernelRuntimeInfo {
 	for t, k := range s.kernels {
 		k.mu.Lock()
 		v := k.state
+		k.collector.mu.Lock()
+		v.CollectorError = k.collector.collectorError
+		v.CollectorFailures = k.collector.failures
+		k.collector.mu.Unlock()
 		if k.proc != nil {
 			select {
 			case <-k.proc.done:
@@ -406,70 +433,17 @@ func (s *MultiKernelSupervisor) ApplyConfig(ctx context.Context, v p.PushKernelC
 		k.mu.Unlock()
 	}
 	defer func() { setLastError(err) }()
-	if err = os.MkdirAll(k.dir, 0700); err != nil {
-		return
-	}
-	stage, err := os.MkdirTemp(k.dir, "stage-")
-	if err != nil {
-		return
-	}
-	defer os.RemoveAll(stage)
-	certs := filepath.Join(stage, "certs")
-	if err = os.Mkdir(certs, 0700); err != nil {
-		return
-	}
-	for _, f := range v.Certificates {
-		base := filepath.Join(certs, fmt.Sprint(f.ID))
-		if err = os.WriteFile(base+".crt", []byte(f.CertPEM), 0600); err != nil {
-			return
-		}
-		if err = os.WriteFile(base+".key", []byte(f.KeyPEM), 0600); err != nil {
-			return
-		}
-	}
-	tmp := filepath.Join(stage, "config.tmp.json")
-	local, err := inject(v.KernelType, v.Config, version, v.StatsUserIDs)
+	stage, err := k.stageGeneration(ctx, v, version)
 	if err != nil {
 		return err
 	}
-	preflightCfg := local
-	liveCfg := local
-	if v.KernelType == "xray" {
-		// Resolve relative "certs/<id>.{crt,key}" to absolute paths in both
-		// preflight stage dir and live kernel dir so Xray loads TLS material
-		// reliably across Windows, Linux, and custom data directories (R8).
-		preflightCfg = resolveXrayCertPaths(local, stage)
-		liveCfg = resolveXrayCertPaths(local, k.dir)
-	}
-	if err = os.WriteFile(tmp, preflightCfg, 0600); err != nil {
-		return
-	}
-	preflight, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	if err = k.driver.Validate(preflight, k.bin, tmp); err != nil {
-		return
-	}
-	if v.KernelType == "xray" && !bytes.Equal(liveCfg, preflightCfg) {
-		if err = os.WriteFile(tmp, liveCfg, 0600); err != nil {
-			return
-		}
-	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	bak := filepath.Join(k.dir, "config.bak.json")
-	cfg := k.config()
-	had := true
-	if b, e := os.ReadFile(cfg); e == nil {
-		if err = os.WriteFile(bak, b, 0600); err != nil {
-			return
-		}
-	} else if !os.IsNotExist(e) {
-		return e
-	} else {
-		had = false
+	previous := k.dir
+	_, statErr := os.Stat(k.config())
+	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		return statErr
 	}
-	live := filepath.Join(k.dir, "certs")
-	old := filepath.Join(stage, "old-certs")
 	if sameHash {
 		if k.failureHash == v.ConfigHash {
 			if k.failures >= maxRestartFailures {
@@ -486,59 +460,20 @@ func (s *MultiKernelSupervisor) ApplyConfig(ctx context.Context, v p.PushKernelC
 	} else {
 		k.stop()
 	}
-	saved := false
-	swapped := false
-	changed := false
-	defer func() {
-		if err == nil {
-			return
-		}
+	k.dir = stage
+	if err = k.launch(ctx, s.Observe); err == nil {
+		err = writeFileAtomic(filepath.Join(k.root, "current"), []byte(filepath.Base(stage)), 0600)
+	}
+	if err != nil {
 		k.stopProcessOnly()
-		var rb error
-		if changed {
-			if had {
-				rb = os.Rename(bak, cfg)
-			} else {
-				rb = os.Remove(cfg)
-			}
+		k.dir = previous
+		if statErr == nil && !sameHash {
+			err = errors.Join(err, k.start())
 		}
-		if swapped {
-			rb = errors.Join(rb, os.RemoveAll(live))
-		}
-		if saved {
-			rb = errors.Join(rb, os.Rename(old, live))
-		}
-		if had && rb == nil && !sameHash {
-			rb = k.start()
-		}
-		err = errors.Join(err, rb)
-	}()
-	if e := os.Rename(live, old); e == nil {
-		saved = true
-	} else if !os.IsNotExist(e) {
-		return e
+		return err
 	}
-	if err = os.Rename(certs, live); err != nil {
-		return
-	}
-	swapped = true
-	if err = os.Rename(tmp, cfg); err != nil {
-		return
-	}
-	changed = true
-	if err = k.launch(ctx, s.Observe); err != nil {
-		return
-	}
-	hash := filepath.Join(stage, "hash")
-	if err = os.WriteFile(hash, []byte(k.hashPrefix()+v.ConfigHash), 0600); err != nil {
-		return
-	}
-	if err = os.Rename(hash, filepath.Join(k.dir, "config.hash")); err != nil {
-		return
-	}
-	_ = os.Remove(bak)
 	k.state.ConfigHash = v.ConfigHash
-	return nil
+	return syncDirectory(k.root)
 }
 func (s *MultiKernelSupervisor) Handle(ctx context.Context, env p.Envelope) (p.Envelope, error) {
 	if env.Type == p.PortHopping {
@@ -546,21 +481,21 @@ func (s *MultiKernelSupervisor) Handle(ctx context.Context, env p.Envelope) (p.E
 		return p.NewEnvelope(p.PortHoppingAck, env.RequestID, reply)
 	}
 	if env.Type == p.StopNode {
-		var err error
+		results := make(chan error, len(s.kernels))
 		for _, k := range s.kernels {
-			k.opMu.Lock()
-			k.mu.Lock()
-			k.stop()
-			// No saved config means a subsequent Agent process or binary upgrade
-			// cannot resurrect the disabled node before Hub re-enables it.
-			for _, file := range []string{k.config(), filepath.Join(k.dir, "config.hash"), filepath.Join(k.dir, "config.bak.json")} {
-				if e := os.Remove(file); e != nil && !errors.Is(e, os.ErrNotExist) {
-					err = errors.Join(err, e)
-				}
-			}
-			k.state.ConfigHash = ""
-			k.mu.Unlock()
-			k.opMu.Unlock()
+			go func() {
+				k.opMu.Lock()
+				defer k.opMu.Unlock()
+				k.mu.Lock()
+				defer k.mu.Unlock()
+				k.stop()
+				k.state.ConfigHash = ""
+				results <- k.disableGeneration()
+			}()
+		}
+		var err error
+		for range s.kernels {
+			err = errors.Join(err, <-results)
 		}
 		if s.clearPortHops != nil {
 			err = errors.Join(err, s.clearPortHops(ctx))
@@ -646,25 +581,16 @@ func (s *MultiKernelSupervisor) Handle(ctx context.Context, env p.Envelope) (p.E
 // resolveXrayCertPaths rewrites relative "certs/<id>.{crt,key}" references inside
 // Xray inbound tlsSettings to absolute paths rooted at baseDir so Xray loads TLS
 // material reliably across Windows, Linux, and custom data directories (R8).
-func resolveXrayCertPaths(raw []byte, baseDir string) []byte {
-	var cfg map[string]any
-	if json.Unmarshal(raw, &cfg) != nil || cfg == nil {
-		return raw
-	}
-	inbounds, ok := cfg["inbounds"].([]any)
-	if !ok {
-		return raw
-	}
-	changed := false
+func resolveXrayCertPaths(cfg object, baseDir string) {
+	inbounds, _ := cfg["inbounds"].([]any)
 	rewritePath := func(m map[string]any, key string) {
 		val, ok := m[key].(string)
 		if !ok || val == "" || filepath.IsAbs(val) {
 			return
 		}
 		clean := filepath.Clean(val)
-		if strings.HasPrefix(clean, "certs"+string(filepath.Separator)) || strings.HasPrefix(val, "certs/") {
+		if strings.HasPrefix(clean, "certs"+string(filepath.Separator)) {
 			m[key] = filepath.Join(baseDir, clean)
-			changed = true
 		}
 	}
 	for _, item := range inbounds {
@@ -693,12 +619,4 @@ func resolveXrayCertPaths(raw []byte, baseDir string) []byte {
 			rewritePath(cm, "keyFile")
 		}
 	}
-	if !changed {
-		return raw
-	}
-	out, err := json.Marshal(cfg)
-	if err != nil {
-		return raw
-	}
-	return out
 }

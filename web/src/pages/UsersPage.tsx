@@ -12,7 +12,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
@@ -22,6 +22,7 @@ import {
   type PolicyGroup,
   type Settings,
   type User,
+  type UserNodeQuota,
   api,
   useResource,
 } from "../api";
@@ -42,24 +43,54 @@ import { Button, Skeleton } from "../components/ui";
 import { MULTI_IP_ALERT_THRESHOLD } from "../features/clientDetect";
 import type { Inbound } from "../features/kernels/types";
 import { status } from "../features/subscription";
-import { UserNodeRenewModal } from "../features/users/NodeQuotaEditor";
-import { PolicyGroupsTab } from "../features/users/PolicyGroupsTab";
 import type { UserConfirmAction } from "../features/users/UserActions";
-import { type BatchChange, UserBatchBar } from "../features/users/UserBatchBar";
-import UserForm from "../features/users/UserForm";
-import { type UserLogView, UserLogsTab } from "../features/users/UserLogsTab";
-import UserPullLogsModal from "../features/users/UserPullLogsModal";
-import { UserShareModal } from "../features/users/UserShareModal";
-import { UserTrafficDrawer } from "../features/users/UserTrafficDrawer";
+import type { BatchChange } from "../features/users/UserBatchBar";
+import type { UserLogView } from "../features/users/UserLogsTab";
 import { UserCards, UserTable } from "../features/users/UserViews";
 import {
   type QuickChange,
+  effectiveExpiry,
   invalidateUserData,
   isUserExpiring,
   matchesPolicy,
   policyFilters,
 } from "../features/users/userOperations";
 import "../features/users/users.css";
+type SeatReset = { user: User; quota: UserNodeQuota };
+const UserForm = lazy(() => import("../features/users/UserForm"));
+const UserPullLogsModal = lazy(
+  () => import("../features/users/UserPullLogsModal"),
+);
+const PolicyGroupsTab = lazy(() =>
+  import("../features/users/PolicyGroupsTab").then((module) => ({
+    default: module.PolicyGroupsTab,
+  })),
+);
+const UserLogsTab = lazy(() =>
+  import("../features/users/UserLogsTab").then((module) => ({
+    default: module.UserLogsTab,
+  })),
+);
+const UserTrafficDrawer = lazy(() =>
+  import("../features/users/UserTrafficDrawer").then((module) => ({
+    default: module.UserTrafficDrawer,
+  })),
+);
+const UserShareModal = lazy(() =>
+  import("../features/users/UserShareModal").then((module) => ({
+    default: module.UserShareModal,
+  })),
+);
+const UserBatchBar = lazy(() =>
+  import("../features/users/UserBatchBar").then((module) => ({
+    default: module.UserBatchBar,
+  })),
+);
+const UserNodeRenewModal = lazy(() =>
+  import("../features/users/NodeQuotaEditor").then((module) => ({
+    default: module.UserNodeRenewModal,
+  })),
+);
 
 const filters = [
   "all",
@@ -97,8 +128,8 @@ function compareUsers(a: User, b: User, sort: Sort) {
   if (sort === "ips") difference = b.unique_ips_24h - a.unique_ips_24h;
   if (sort === "expiry")
     difference =
-      (a.expire_at || Number.POSITIVE_INFINITY) -
-      (b.expire_at || Number.POSITIVE_INFINITY);
+      (effectiveExpiry(a) || Number.POSITIVE_INFINITY) -
+      (effectiveExpiry(b) || Number.POSITIVE_INFINITY);
   return (
     difference ||
     Date.parse(b.created_at) - Date.parse(a.created_at) ||
@@ -167,11 +198,9 @@ export default function UsersPage() {
     () => new Map(nodes.data?.map((node) => [node.id, node.online])),
     [nodes.data],
   );
+  const [seatReset, setSeatReset] = useState<SeatReset>();
   const resetNodeQuota = useMutation({
-    mutationFn: ({
-      user,
-      quota,
-    }: { user: User; quota: import("../api").UserNodeQuota }) =>
+    mutationFn: ({ user, quota }: SeatReset) =>
       api(`nodes/${quota.node_id}/allocations/${user.id}`, "PUT", {
         expected_updated_at: user.updated_at,
         enabled: quota.enabled,
@@ -181,6 +210,7 @@ export default function UsersPage() {
         reset_traffic: true,
       }),
     onSuccess: async () => {
+      setSeatReset(undefined);
       await invalidateUserData();
       toast.success(t("nodeQuotas.resetNodeSuccess"));
     },
@@ -231,18 +261,23 @@ export default function UsersPage() {
     onError: (error) => toast.error(error.message),
   });
   function skipMessage({ skipped = [], skip_reasons }: BatchResult) {
-    // A batch applies one action, so skipped accounts share the same reason.
-    const reason = skip_reasons?.[skipped[0]];
-    return t(
-      reason === "permanent"
-        ? "usersUI.batch.skippedPermanent"
-        : reason === "unlimited_traffic"
-          ? "usersUI.batch.skippedUnlimited"
-          : reason === "multiple_groups"
-            ? "usersUI.batch.skippedMultiGroup"
-            : "usersUI.batch.skipped",
-      { count: skipped.length },
-    );
+    const counts = new Map<string, number>();
+    for (const id of skipped) {
+      const reason = skip_reasons?.[id] ?? "unknown";
+      counts.set(reason, (counts.get(reason) ?? 0) + 1);
+    }
+    return Array.from(counts, ([reason, count]) =>
+      t(
+        reason === "permanent"
+          ? "usersUI.batch.skippedPermanent"
+          : reason === "unlimited_traffic"
+            ? "usersUI.batch.skippedUnlimited"
+            : reason === "multiple_groups"
+              ? "usersUI.batch.skippedMultiGroup"
+              : "usersUI.batch.skipped",
+        { count },
+      ),
+    ).join(" ");
   }
   const quick = useMutation({
     mutationFn: async ({
@@ -304,7 +339,11 @@ export default function UsersPage() {
     onError: (error) => toast.error(error.message),
   });
   const busy =
-    toggle.isPending || quick.isPending || batch.isPending || confirm.isPending;
+    resetNodeQuota.isPending ||
+    toggle.isPending ||
+    quick.isPending ||
+    batch.isPending ||
+    confirm.isPending;
   const actionLabel =
     pending?.action === "reset-credentials"
       ? t("reset-credentials", "Reset connection credentials")
@@ -452,8 +491,8 @@ export default function UsersPage() {
     onQuickChange: (user: User, change: QuickChange) =>
       quick.mutate({ user, change }),
     nodeOnline,
-    onResetNodeQuota: (user: User, quota: import("../api").UserNodeQuota) =>
-      resetNodeQuota.mutate({ user, quota }),
+    onResetNodeQuota: (user: User, quota: UserNodeQuota) =>
+      setSeatReset({ user, quota }),
     onRenewNodeQuotas: (user: User, nodeId?: number) => {
       setRenewNodeUser(user);
       setRenewNodeId(nodeId);
@@ -529,17 +568,21 @@ export default function UsersPage() {
         </button>
       </nav>
       {activeTab === "groups" ? (
-        <PolicyGroupsTab />
+        <Suspense fallback={<Skeleton />}>
+          <PolicyGroupsTab />
+        </Suspense>
       ) : activeTab === "logs" ? (
-        <UserLogsTab
-          users={allUsers}
-          nodes={nodes.data ?? []}
-          view={logView}
-          onViewChange={setLogView}
-          selectedUserId={logUserId}
-          onSelectUserId={setLogUserId}
-          onOpenUser={(user) => setLinkedView("user", user)}
-        />
+        <Suspense fallback={<Skeleton />}>
+          <UserLogsTab
+            users={allUsers}
+            nodes={nodes.data ?? []}
+            view={logView}
+            onViewChange={setLogView}
+            selectedUserId={logUserId}
+            onSelectUserId={setLogUserId}
+            onOpenUser={(user) => setLinkedView("user", user)}
+          />
+        </Suspense>
       ) : (
         <>
           <div className="managementToolbar usersToolbar">
@@ -639,13 +682,15 @@ export default function UsersPage() {
             </div>
           </div>
           {allSelectedUsers.length > 0 && (
-            <UserBatchBar
-              users={allSelectedUsers}
-              hiddenSelectedCount={hiddenSelectedCount}
-              busy={busy}
-              onClear={() => setSelected(new Set())}
-              onRun={(targets, change) => batch.mutate({ targets, change })}
-            />
+            <Suspense fallback={<Skeleton />}>
+              <UserBatchBar
+                users={allSelectedUsers}
+                hiddenSelectedCount={hiddenSelectedCount}
+                busy={busy}
+                onClear={() => setSelected(new Set())}
+                onRun={(targets, change) => batch.mutate({ targets, change })}
+              />
+            </Suspense>
           )}
           {settings.error && (
             <ErrorState error={settings.error} retry={settings.refetch} />
@@ -721,48 +766,68 @@ export default function UsersPage() {
           )}
         </>
       )}
-      {(create || (modal === "edit" && target)) && (
-        <UserForm
-          key={target?.id ?? "new"}
-          user={target}
-          onClose={() => setLinkedView()}
-        />
-      )}
-      {modal === "audit" && target && (
-        <UserPullLogsModal
-          key={target.id}
-          user={target}
-          onOpenLogs={(user) => openUserLogs(user)}
-          onClose={() => setLinkedView()}
-        />
-      )}
-      {shareUser && (
-        <UserShareModal
-          user={shareUser}
-          onClose={() => setShareUser(undefined)}
-        />
-      )}
-      {renewNodeUser && (
-        <UserNodeRenewModal
-          key={`${renewNodeUser.id}-${renewNodeId ?? "all"}`}
-          user={renewNodeUser}
-          initialNodeId={renewNodeId}
-          onClose={() => {
-            setRenewNodeUser(undefined);
-            setRenewNodeId(undefined);
-          }}
-        />
-      )}
-      {modal === "user" && target && (
-        <UserTrafficDrawer
-          key={target.id}
-          user={target}
-          busy={busy}
-          onEdit={viewProps.onEdit}
-          onAudit={viewProps.onAudit}
-          onLogs={viewProps.onLogs}
-          onQuickChange={viewProps.onQuickChange}
-          onClose={() => setLinkedView()}
+      <Suspense fallback={<Skeleton />}>
+        {(create || (modal === "edit" && target)) && (
+          <UserForm
+            key={target?.id ?? "new"}
+            user={target}
+            onClose={() => setLinkedView()}
+          />
+        )}
+        {modal === "audit" && target && (
+          <UserPullLogsModal
+            key={target.id}
+            user={target}
+            onOpenLogs={(user) => openUserLogs(user)}
+            onClose={() => setLinkedView()}
+          />
+        )}
+        {shareUser && (
+          <UserShareModal
+            user={shareUser}
+            onClose={() => setShareUser(undefined)}
+          />
+        )}
+        {renewNodeUser && (
+          <UserNodeRenewModal
+            key={`${renewNodeUser.id}-${renewNodeId ?? "all"}`}
+            user={renewNodeUser}
+            initialNodeId={renewNodeId}
+            onClose={() => {
+              setRenewNodeUser(undefined);
+              setRenewNodeId(undefined);
+            }}
+          />
+        )}
+        {modal === "user" && target && (
+          <UserTrafficDrawer
+            key={target.id}
+            user={target}
+            busy={busy}
+            onEdit={viewProps.onEdit}
+            onAudit={viewProps.onAudit}
+            onLogs={viewProps.onLogs}
+            onQuickChange={viewProps.onQuickChange}
+            onRenewNodeQuotas={(user) => {
+              setLinkedView();
+              viewProps.onRenewNodeQuotas(user);
+            }}
+            onClose={() => setLinkedView()}
+          />
+        )}
+      </Suspense>
+      {seatReset && (
+        <ConfirmDialog
+          variant="danger"
+          title={t("reset-traffic")}
+          confirmLabel={t("reset-traffic")}
+          message={t("confirmAction", {
+            action: t("reset-traffic"),
+            name: `${seatReset.user.username} · ${seatReset.quota.node_name || `#${seatReset.quota.node_id}`}`,
+          })}
+          busy={resetNodeQuota.isPending}
+          onClose={() => setSeatReset(undefined)}
+          onConfirm={() => resetNodeQuota.mutate(seatReset)}
         />
       )}
       {pending && (

@@ -1,4 +1,5 @@
 import {
+  BellOff,
   Copy,
   FileUp,
   MapPin,
@@ -17,6 +18,7 @@ import {
 } from "../../components/common/ManagementTools";
 import { Button } from "../../components/ui";
 import { hasConnected } from "../dashboard/health";
+import { activeAlertMute } from "./HostMuteModal";
 
 export type HostAction =
   | "edit"
@@ -26,6 +28,7 @@ export type HostAction =
   | "check"
   | "targets"
   | "maintenance"
+  | "mute"
   | "importConfig"
   | "clone";
 
@@ -63,6 +66,16 @@ export function HostActions({
     label: t("maintenance.action"),
     icon: <Wrench size={16} />,
     onSelect: () => onAction("maintenance", node.id),
+  });
+  general.push({
+    id: "mute",
+    label: t(
+      activeAlertMute(node.alert_mute)
+        ? "alertMute.manage"
+        : "alertMute.action",
+    ),
+    icon: <BellOff size={16} />,
+    onSelect: () => onAction("mute", node.id),
   });
   const configuration: ActionMenuItem[] = [
     {

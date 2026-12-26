@@ -274,6 +274,39 @@ func TestRestoreSchema23BackupWithoutNodeQuotaData(t *testing.T) {
 	}
 }
 
+func TestRestoreSchema25ZeroNodeQuotaID(t *testing.T) {
+	source := proxyStore(t)
+	user, err := source.CreateUser(model.User{Username: "legacy", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := source.DB.Exec(`INSERT INTO entitlement_intervals(user_id,effective_from,effective_to,created_at) VALUES(?,1,2,?)`, user.ID, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	backup, err := source.ExportBackup(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(backup.Data.EntitlementIntervals) != 1 {
+		t.Fatalf("expected one historical interval, got %d", len(backup.Data.EntitlementIntervals))
+	}
+	row := backup.Data.EntitlementIntervals[0]
+	row["node_quota_id"] = json.Number("0")
+	destination := proxyStore(t)
+	backup.SchemaVersion = 26
+	if err := destination.RestoreBackup(t.Context(), backup); !errors.Is(err, ErrInvalidBackup) {
+		t.Fatalf("schema 26 accepted node_quota_id=0: %v", err)
+	}
+	backup.SchemaVersion = 25
+	if err := destination.RestoreBackup(t.Context(), backup); err != nil {
+		t.Fatalf("schema 25 restore failed: %v", err)
+	}
+	var quotaID sql.NullInt64
+	if err := destination.DB.QueryRow(`SELECT node_quota_id FROM entitlement_intervals WHERE user_id=? AND effective_to=2`, user.ID).Scan(&quotaID); err != nil || quotaID.Valid {
+		t.Fatalf("expected a restored historical interval with NULL quota ID, got %+v (%v)", quotaID, err)
+	}
+}
+
 func TestBackupRoundTripWithActiveNodeQuotaIntervals(t *testing.T) {
 	source, err := Open(filepath.Join(t.TempDir(), "source.db"))
 	if err != nil {

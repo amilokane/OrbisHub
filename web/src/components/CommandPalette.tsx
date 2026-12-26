@@ -9,6 +9,7 @@ import {
   Globe2,
   Layers,
   LayoutDashboard,
+  type LucideIcon,
   Network,
   Plus,
   Search,
@@ -19,7 +20,7 @@ import {
   UserPlus,
   Users,
 } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
@@ -34,15 +35,13 @@ interface PaletteItem {
   meta?: string;
   keywords: string;
   to: string;
-  icon: ReactNode;
+  icon: LucideIcon;
   online?: boolean;
 }
 
 export function CommandPalette({
-  open,
   onClose,
 }: {
-  open: boolean;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
@@ -53,20 +52,13 @@ export function CommandPalette({
   const listRef = useRef<HTMLElement>(null);
 
   const nodes = useResource<Node[]>("nodes", {
-    enabled: open,
     staleTime: 15_000,
   });
   const users = useResource<User[]>("users", {
-    enabled: open,
     staleTime: 15_000,
   });
 
   useEffect(() => {
-    if (!open) {
-      setQuery("");
-      setActiveIndex(0);
-      return;
-    }
     const previous = document.activeElement;
     const frame = requestAnimationFrame(() => inputRef.current?.focus());
     return () => {
@@ -75,9 +67,9 @@ export function CommandPalette({
         previous.focus();
       }
     };
-  }, [open]);
+  }, []);
 
-  const items = useMemo<PaletteItem[]>(() => {
+  const index = useMemo(() => {
     const pages: PaletteItem[] = [
       {
         id: "page-home",
@@ -86,7 +78,7 @@ export function CommandPalette({
         subtitle: "/",
         keywords: "dashboard overview home 总览 仪表盘",
         to: "/",
-        icon: <LayoutDashboard size={15} />,
+        icon: LayoutDashboard,
       },
       {
         id: "page-hosts",
@@ -95,7 +87,7 @@ export function CommandPalette({
         subtitle: t("nodesDesc"),
         keywords: "hosts servers nodes vps agent 主机 服务器",
         to: "/hosts",
-        icon: <Server size={15} />,
+        icon: Server,
       },
       {
         id: "page-nodes-managed",
@@ -105,7 +97,7 @@ export function CommandPalette({
         keywords:
           "inbounds nodes protocols singbox xray 节点 入站 编排 节点编排",
         to: "/inbounds?tab=managed",
-        icon: <Network size={15} />,
+        icon: Network,
       },
       {
         id: "page-nodes-external",
@@ -114,7 +106,7 @@ export function CommandPalette({
         subtitle: t("externalNodes.subsTitle"),
         keywords: "external airport subscription 外部 机场 订阅",
         to: "/inbounds?tab=external",
-        icon: <Globe2 size={15} />,
+        icon: Globe2,
       },
       {
         id: "page-nodes-relays",
@@ -123,7 +115,7 @@ export function CommandPalette({
         subtitle: t("nodeTabs.relays"),
         keywords: "relays chain detour 中转 链路",
         to: "/inbounds?tab=relays",
-        icon: <Cable size={15} />,
+        icon: Cable,
       },
       {
         id: "page-certs",
@@ -132,7 +124,7 @@ export function CommandPalette({
         subtitle: t("certificatesDesc"),
         keywords: "certificates tls acme ssl 证书",
         to: "/certificates",
-        icon: <ShieldCheck size={15} />,
+        icon: ShieldCheck,
       },
       {
         id: "page-users",
@@ -141,7 +133,7 @@ export function CommandPalette({
         subtitle: t("usersDesc"),
         keywords: "users accounts subscriptions 用户 订阅",
         to: "/users",
-        icon: <Users size={15} />,
+        icon: Users,
       },
       {
         id: "page-templates",
@@ -150,7 +142,7 @@ export function CommandPalette({
         subtitle: t("templatesDesc"),
         keywords: "templates mihomo singbox clash 模板",
         to: "/templates",
-        icon: <Files size={15} />,
+        icon: Files,
       },
       {
         id: "settings-general",
@@ -158,7 +150,7 @@ export function CommandPalette({
         title: `${t("settings")} · ${t("settingsUI.tabs.general")}`,
         keywords: "settings general url subpath theme 设置 常规",
         to: "/settings?tab=general",
-        icon: <SlidersHorizontal size={15} />,
+        icon: SlidersHorizontal,
       },
       {
         id: "settings-latency",
@@ -166,7 +158,7 @@ export function CommandPalette({
         title: `${t("settings")} · ${t("settingsUI.tabs.latency")}`,
         keywords: "settings latency probe ping 设置 延迟 测试点",
         to: "/settings?tab=latency",
-        icon: <Activity size={15} />,
+        icon: Activity,
       },
       {
         id: "settings-notifications",
@@ -174,7 +166,7 @@ export function CommandPalette({
         title: `${t("settings")} · ${t("settingsUI.tabs.notifications")}`,
         keywords: "settings telegram notify alert 设置 通知 告警",
         to: "/settings?tab=notifications",
-        icon: <Bell size={15} />,
+        icon: Bell,
       },
       {
         id: "settings-backup",
@@ -182,7 +174,7 @@ export function CommandPalette({
         title: `${t("settings")} · ${t("settingsUI.tabs.backup")}`,
         keywords: "settings backup restore export 设置 备份 恢复",
         to: "/settings?tab=backup",
-        icon: <DatabaseBackup size={15} />,
+        icon: DatabaseBackup,
       },
       {
         id: "settings-security",
@@ -190,7 +182,7 @@ export function CommandPalette({
         title: `${t("settings")} · ${t("settingsUI.tabs.security")}`,
         keywords: "settings security password 2fa totp 设置 安全 密码",
         to: "/settings?tab=security",
-        icon: <Settings size={15} />,
+        icon: Settings,
       },
       {
         id: "settings-audit",
@@ -198,7 +190,7 @@ export function CommandPalette({
         title: `${t("settings")} · ${t("settingsUI.tabs.audit")}`,
         keywords: "settings audit logs history 设置 审计 日志",
         to: "/settings?tab=audit",
-        icon: <FileText size={15} />,
+        icon: FileText,
       },
       {
         id: "settings-update",
@@ -206,7 +198,7 @@ export function CommandPalette({
         title: `${t("settings")} · ${t("settingsUI.tabs.update")}`,
         keywords: "settings update upgrade version 设置 更新 升级",
         to: "/settings?tab=update",
-        icon: <ArrowUpCircle size={15} />,
+        icon: ArrowUpCircle,
       },
     ];
 
@@ -218,7 +210,7 @@ export function CommandPalette({
         subtitle: t("hosts"),
         keywords: "create add host node 新建 主机",
         to: "/hosts?create=1",
-        icon: <Plus size={15} />,
+        icon: Plus,
       },
       {
         id: "act-new-user",
@@ -227,7 +219,7 @@ export function CommandPalette({
         subtitle: t("users"),
         keywords: "create add user account 新建 用户",
         to: "/users?create=1",
-        icon: <UserPlus size={15} />,
+        icon: UserPlus,
       },
       {
         id: "act-fleet",
@@ -236,7 +228,7 @@ export function CommandPalette({
         subtitle: t("hosts"),
         keywords: "fleet batch upgrade sync restart 机群 批量",
         to: "/hosts?fleet=1",
-        icon: <Layers size={15} />,
+        icon: Layers,
       },
     ];
 
@@ -250,7 +242,7 @@ export function CommandPalette({
       meta: n.online ? t("online") : t("offline"),
       keywords: [n.name, n.host, n.remark, ...(n.tags ?? [])].join(" "),
       to: `/hosts/${n.id}`,
-      icon: <Server size={15} />,
+      icon: Server,
       online: n.online,
     }));
 
@@ -264,9 +256,25 @@ export function CommandPalette({
         : t("usersUI.status.disabled"),
       keywords: [u.username, u.remark].join(" "),
       to: `/users?user=${u.id}`,
-      icon: <Users size={15} />,
+      icon: Users,
     }));
 
+    const prepare = (item: PaletteItem) => ({
+      ...item,
+      keywords: [item.title, item.subtitle, item.keywords]
+        .join(" ")
+        .toLowerCase(),
+    });
+    return {
+      pages: pages.map(prepare),
+      actions: actions.map(prepare),
+      hostItems: hostItems.map(prepare),
+      userItems: userItems.map(prepare),
+    };
+  }, [nodes.data, users.data, t]);
+
+  const items = useMemo(() => {
+    const { pages, actions, hostItems, userItems } = index;
     const term = query.trim().toLowerCase();
     if (!term) {
       return [
@@ -277,18 +285,15 @@ export function CommandPalette({
       ];
     }
     const tokens = term.split(/\s+/).filter(Boolean);
-    const match = (item: PaletteItem) => {
-      const haystack =
-        `${item.title} ${item.subtitle ?? ""} ${item.keywords}`.toLowerCase();
-      return tokens.every((tok) => haystack.includes(tok));
-    };
+    const match = (item: PaletteItem) =>
+      tokens.every((token) => item.keywords.includes(token));
     return [
       ...hostItems.filter(match).slice(0, 10),
       ...userItems.filter(match).slice(0, 10),
       ...actions.filter(match),
       ...pages.filter(match),
     ];
-  }, [nodes.data, users.data, query, t]);
+  }, [index, query]);
 
   const grouped = useMemo(() => {
     const order: PaletteItem["group"][] = [
@@ -321,19 +326,17 @@ export function CommandPalette({
   const activeItemId = flat[clampedIndex]?.id ?? "";
 
   useEffect(() => {
-    if (!open || !activeItemId) return;
+    if (!activeItemId) return;
     const active = listRef.current?.querySelector<HTMLElement>(
       `[data-cmd-id="${CSS.escape(activeItemId)}"]`,
     );
     active?.scrollIntoView({ block: "nearest" });
-  }, [open, activeItemId]);
+  }, [activeItemId]);
 
   function select(item: PaletteItem) {
     onClose();
     navigate(item.to);
   }
-
-  if (!open) return null;
 
   const groupLabels: Record<PaletteItem["group"], string> = {
     actions: t("commandPalette.groups.actions"),
@@ -358,6 +361,7 @@ export function CommandPalette({
         aria-label={t("commandPalette.title")}
         className="cmdDialog"
         onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing) return;
           if (event.key === "Escape") {
             event.preventDefault();
             event.stopPropagation();
@@ -372,7 +376,10 @@ export function CommandPalette({
             if (flat.length) {
               setActiveIndex((prev) => (prev - 1 + flat.length) % flat.length);
             }
-          } else if (event.key === "Enter") {
+          } else if (
+            event.key === "Enter" &&
+            event.target === inputRef.current
+          ) {
             const target = flat[clampedIndex];
             if (target) {
               event.preventDefault();
@@ -432,7 +439,7 @@ export function CommandPalette({
                       onClick={() => select(item)}
                     >
                       <span className="cmdItemIcon" aria-hidden="true">
-                        {item.icon}
+                        <item.icon size={15} />
                       </span>
                       <span className="cmdItemBody">
                         <span className="cmdItemText">

@@ -5,6 +5,7 @@ import type { LatencyTarget, Node } from "../../api";
 import { Badge, Card } from "../../components/ui";
 import { LatencyCell } from "../latency/LatencyCell";
 import { type HostAction, HostActions } from "./HostActions";
+import { HostMuteBadge } from "./HostMuteModal";
 import {
   HostIdentity,
   HostLoad,
@@ -121,6 +122,10 @@ export function HostCard({
                 })}
               </Badge>
             )}
+            <HostMuteBadge
+              node={node}
+              onClick={() => onAction("mute", node.id)}
+            />
             {node.active_task && (
               <Badge
                 className={

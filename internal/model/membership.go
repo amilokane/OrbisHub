@@ -91,42 +91,6 @@ type EntitlementSource struct {
 	Policy         AccessPolicy `json:"policy"`
 }
 
-type EntitlementInterval struct {
-	ID            int64     `json:"id"`
-	UserID        int64     `json:"user_id"`
-	MembershipID  *int64    `json:"membership_id,omitempty"`
-	GroupID       *int64    `json:"group_id,omitempty"`
-	NodeID        int64     `json:"node_id"`
-	InboundID     int64     `json:"inbound_id"`
-	Priority      int       `json:"priority"`
-	EffectiveFrom int64     `json:"effective_from"`
-	EffectiveTo   int64     `json:"effective_to"`
-	Reason        string    `json:"reason,omitempty"`
-	CreatedAt     time.Time `json:"created_at"`
-}
-
-type TrafficLedgerEntry struct {
-	ID              int64     `json:"id"`
-	NodeID          int64     `json:"node_id"`
-	Stream          string    `json:"stream,omitempty"`
-	Sequence        int64     `json:"sequence,omitempty"`
-	EntryIndex      int       `json:"entry_index"`
-	BucketKind      string    `json:"bucket_kind"`
-	UserID          int64     `json:"user_id"`
-	MembershipID    *int64    `json:"membership_id,omitempty"`
-	GroupID         *int64    `json:"group_id,omitempty"`
-	InboundID       int64     `json:"inbound_id"`
-	CollectedAtNs   int64     `json:"collected_at_ns"`
-	Multiplier      float64   `json:"multiplier"`
-	RawUpload       int64     `json:"raw_upload"`
-	RawDownload     int64     `json:"raw_download"`
-	BilledUpload    int64     `json:"billed_upload"`
-	BilledDownload  int64     `json:"billed_download"`
-	SwitchReason    string    `json:"switch_reason,omitempty"`
-	ReconcileStatus string    `json:"reconcile_status"`
-	CreatedAt       time.Time `json:"created_at"`
-}
-
 type ResourcePreviewItem struct {
 	Type              string   `json:"type"` // "inbound" | "external" | "relay"
 	ID                int64    `json:"id"`

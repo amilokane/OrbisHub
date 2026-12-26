@@ -247,18 +247,33 @@ func (s *Store) GetNodeMetricsReport(nodeID int64, rangeKey string, nowUnix int6
 	}
 
 	// Fetch overlapping maintenance windows to compute maintenance-adjusted SLA.
-	mRows, err := s.Reader().Query(`SELECT starts_at, CASE WHEN ended_at > 0 AND ended_at < ends_at THEN ended_at ELSE ends_at END
-		FROM maintenance_windows WHERE node_id = ? AND starts_at <= ? AND ends_at >= ?`,
+	mRows, err := s.Reader().Query(`SELECT starts_at, ends_at, ended_at
+		FROM maintenance_windows WHERE node_id = ? AND starts_at <= ? AND (ends_at = 0 OR ends_at >= ?)`,
 		nodeID, nowUnix, fromUnix)
 	if err != nil {
 		return model.NodeMetricsReport{}, err
 	}
 	var maintRaw []timeInterval
 	for mRows.Next() {
-		var sAt, eAt int64
-		if err := mRows.Scan(&sAt, &eAt); err == nil && eAt > sAt {
-			maintRaw = append(maintRaw, timeInterval{start: max(fromUnix, sAt), end: min(nowUnix, eAt)})
+		var sAt, endsAt, endedAt int64
+		if err := mRows.Scan(&sAt, &endsAt, &endedAt); err != nil {
+			mRows.Close()
+			return model.NodeMetricsReport{}, err
 		}
+		effEnd := nowUnix
+		if endsAt > 0 && endsAt < effEnd {
+			effEnd = endsAt
+		}
+		if endedAt > 0 && endedAt < effEnd {
+			effEnd = endedAt
+		}
+		if effEnd > sAt && effEnd >= fromUnix {
+			maintRaw = append(maintRaw, timeInterval{start: max(fromUnix, sAt), end: min(nowUnix, effEnd)})
+		}
+	}
+	if err := mRows.Err(); err != nil {
+		mRows.Close()
+		return model.NodeMetricsReport{}, err
 	}
 	mRows.Close()
 	mergedMaint := mergeIntervals(maintRaw)
@@ -401,6 +416,9 @@ func daysInMonth(year int, month time.Month) int {
 func (s *Store) CreateTrafficPack(pack model.TrafficPack) (model.TrafficPack, error) {
 	if pack.TotalBytes <= 0 {
 		return pack, errors.New("pack size must be positive")
+	}
+	if pack.ExpireAt < 0 {
+		return pack, errors.New("expire_at must be non-negative")
 	}
 	if pack.Source == "" {
 		pack.Source = "grant"

@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/orbishub/orbishub/internal/model"
-	"gopkg.in/yaml.v3"
 )
 
 func ParseVisualRules(raw string) (rules model.SubVisualRules, err error) {
@@ -21,6 +20,22 @@ func ParseVisualRules(raw string) (rules model.SubVisualRules, err error) {
 	}
 	return rules, ValidateVisualRules(rules)
 }
+func reservedOutbound(name string) bool {
+	switch name {
+	case "PROXY", "Auto", "DIRECT", "direct", "REJECT", "reject", "GLOBAL", "block", "dns", "PASS", "COMPATIBLE", "REJECT-DROP":
+		return true
+	}
+	if name == residentialGroup {
+		return true
+	}
+	for _, region := range regionCatalog {
+		if name == region.label {
+			return true
+		}
+	}
+	return false
+}
+
 func ValidateVisualRules(rules model.SubVisualRules) error {
 	seen := map[string]bool{}
 	groupMap := map[string]model.VisualProxyGroupRule{}
@@ -28,6 +43,10 @@ func ValidateVisualRules(rules model.SubVisualRules) error {
 		name := strings.TrimSpace(g.Name)
 		if name == "" {
 			return errors.New("proxy group name cannot be empty")
+		}
+		customAuto := name == "Auto" && g.Type == "url-test"
+		if name != g.Name || reservedOutbound(name) && !customAuto {
+			return fmt.Errorf("invalid or reserved proxy group name %q", g.Name)
 		}
 		if seen[name] {
 			return fmt.Errorf("duplicate proxy group name %q", name)
@@ -222,8 +241,37 @@ func RenderWithVisualRulesDetailed(format string, eps []Endpoint, baseContent st
 	if err = ValidateVisualRules(rules); err != nil {
 		return nil, nil, nil, nil, FormatCapabilityDiff(format), err
 	}
+	format = strings.ToLower(strings.TrimSpace(format))
+	if format == "clash" {
+		format = "mihomo"
+	}
+	diff = FormatCapabilityDiff(format)
+	namespace := make(map[string]bool, len(eps)+len(rules.Groups))
+	for _, group := range rules.Groups {
+		namespace[group.Name] = true
+	}
+	for _, endpoint := range eps {
+		name := strings.TrimSpace(endpoint.Name)
+		if name == "" || reservedOutbound(name) || namespace[name] {
+			return nil, nil, nil, nil, diff, fmt.Errorf("duplicate or reserved outbound name %q", endpoint.Name)
+		}
+		namespace[name] = true
+	}
 	ordered := OrderEndpoints(eps, rules)
-	orderedNames = ClientNames(format, ordered)
+	var nodes []clientNode
+	var groups proxyGroups
+	switch format {
+	case "uri", "base64":
+		orderedNames = ClientNames(format, ordered)
+	case "mihomo", "singbox", "egern", "surge", "loon":
+		nodes, groups = clientNodes(format, ordered)
+		orderedNames = make([]string, 0, len(nodes))
+		for _, node := range nodes {
+			orderedNames = append(orderedNames, node.endpoint.Name)
+		}
+	default:
+		return nil, nil, nil, nil, diff, errors.New("unknown format")
+	}
 	available := make(map[string]bool, len(orderedNames))
 	for _, name := range orderedNames {
 		available[name] = true
@@ -281,83 +329,43 @@ func RenderWithVisualRulesDetailed(format string, eps []Endpoint, baseContent st
 		}
 	}
 	opts.visualGroups = len(rules.Groups) > 0
-	diff = FormatCapabilityDiff(format)
-	raw, _, err := RenderWithOptions(format, ordered, baseContent, opts)
-	if err != nil {
-		return nil, orderedNames, groupCounts, groupNodes, diff, err
+	if format == "uri" || format == "base64" {
+		rendered, _, err = RenderWithOptions(format, ordered, baseContent, opts)
+		return
 	}
-	if len(active) == 0 {
-		return raw, orderedNames, groupCounts, groupNodes, diff, nil
-	}
-
-	f := strings.ToLower(strings.TrimSpace(format))
-	switch f {
-	case "mihomo", "clash":
-		var doc map[string]any
-		if uerr := yaml.Unmarshal(raw, &doc); uerr == nil && doc != nil {
-			var visualGroups []map[string]any
-			for _, g := range active {
-				gType := g.Type
-				if gType == "" {
-					gType = "select"
-				}
-				entry := map[string]any{
-					"name":    g.Name,
-					"type":    gType,
-					"proxies": groupProxies[g.Name],
-				}
-				if gType == "url-test" || gType == "fallback" || gType == "load-balance" {
-					u := g.URL
-					if u == "" {
-						u = "http://www.gstatic.com/generate_204"
-					}
-					iv := g.Interval
-					if iv <= 0 {
-						iv = 300
-					}
-					entry["url"] = u
-					entry["interval"] = iv
-				}
-				visualGroups = append(visualGroups, entry)
+	var visual []obj
+	if format == "mihomo" || format == "singbox" {
+		for _, group := range active {
+			kind := group.Type
+			if kind == "" {
+				kind = "select"
 			}
-			doc["proxy-groups"] = mergeNamed(visualGroups, doc["proxy-groups"], "name")
-			if out, merr := yaml.Marshal(doc); merr == nil {
-				return out, orderedNames, groupCounts, groupNodes, diff, nil
-			}
-		}
-	case "singbox":
-		var doc map[string]any
-		if uerr := json.Unmarshal(raw, &doc); uerr == nil && doc != nil {
-			var prepended []obj
-			for _, g := range active {
-				sbType := "selector"
-				if g.Type == "url-test" || g.Type == "fallback" || g.Type == "load-balance" {
-					sbType = "urltest"
+			members := groupProxies[group.Name]
+			entry := obj{"name": group.Name, "type": kind, "proxies": members}
+			if format == "singbox" {
+				tagType := "selector"
+				if kind != "select" {
+					tagType = "urltest"
 				}
-				entry := map[string]any{
-					"type":      sbType,
-					"tag":       g.Name,
-					"outbounds": groupProxies[g.Name],
-				}
-				if sbType == "urltest" {
-					u := g.URL
-					if u == "" {
-						u = "http://www.gstatic.com/generate_204"
-					}
-					iv := g.Interval
-					if iv <= 0 {
-						iv = 300
-					}
-					entry["url"] = u
-					entry["interval"] = fmt.Sprintf("%ds", iv)
-				}
-				prepended = append(prepended, entry)
+				entry = obj{"tag": group.Name, "type": tagType, "outbounds": members}
 			}
-			doc["outbounds"] = mergeNamed(prepended, doc["outbounds"], "tag")
-			if out, merr := json.MarshalIndent(doc, "", "  "); merr == nil {
-				return out, orderedNames, groupCounts, groupNodes, diff, nil
+			if kind != "select" {
+				address := group.URL
+				if address == "" {
+					address = "http://www.gstatic.com/generate_204"
+				}
+				interval := group.Interval
+				if interval <= 0 {
+					interval = 300
+				}
+				entry["url"], entry["interval"] = address, interval
+				if format == "singbox" {
+					entry["interval"] = fmt.Sprintf("%ds", interval)
+				}
 			}
+			visual = append(visual, entry)
 		}
 	}
-	return raw, orderedNames, groupCounts, groupNodes, diff, nil
+	rendered, _, err = renderClientNodes(format, nodes, groups, baseContent, opts, visual)
+	return
 }

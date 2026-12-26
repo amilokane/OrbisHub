@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -54,12 +55,15 @@ func taskRequestHash(req createTaskRequest, nodeIDs []int64, target string) stri
 		Target     string  `json:"target"`
 		KernelType string  `json:"kernel_type"`
 		Force      bool    `json:"force"`
+		SHA256     string  `json:"sha256"`
+		Payload    any     `json:"payload"`
 	}{
 		Type:       req.Type,
 		NodeIDs:    nodeIDs,
 		Target:     target,
 		KernelType: req.KernelType,
 		Force:      req.Force,
+		SHA256:     req.SHA256, Payload: req.Payload,
 	}
 	b, _ := json.Marshal(norm)
 	sum := sha256.Sum256(b)
@@ -121,7 +125,12 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if in.Type == model.TaskTypeKernelInstall || in.Type == model.TaskTypeKernelUpgrade {
+	if in.Type == model.TaskTypeKernelInstall || in.Type == model.TaskTypeKernelUpgrade || in.Type == model.TaskTypeKernelRestart {
+		in.KernelType = strings.TrimSpace(in.KernelType)
+		if in.KernelType == "" {
+			fail(w, 400, "kernel_type is required")
+			return
+		}
 		if _, found := kernel.Default.Get(in.KernelType); !found {
 			fail(w, 400, "unknown kernel_type")
 			return
@@ -291,6 +300,9 @@ func (s *Server) commitTaskItem(it model.TaskItem, epoch uint64) bool {
 	if err != nil {
 		log.Printf("update task item %d: %v", it.ID, err)
 	}
+	if applied && it.Status == model.TaskItemWaitingReconnect {
+		s.pendingUpgrades.invalidate(it.NodeID)
+	}
 	return applied
 }
 
@@ -313,9 +325,8 @@ func (s *Server) runTaskItems(task model.BackgroundTask, epoch uint64, concurren
 		for _, it := range items {
 			afterID = it.ID
 			wg.Go(func() error {
-				lock := &s.syncLocks[uint64(it.NodeID)%uint64(len(s.syncLocks))]
-				lock.Lock()
-				defer lock.Unlock()
+				unlock := s.syncLocks.lock(it.NodeID)
+				defer unlock()
 				it.Status = model.TaskItemRunning
 				it.StartedAt = time.Now().Unix()
 				if s.commitTaskItem(it, epoch) {
@@ -407,7 +418,7 @@ func (s *Server) executeSingleTaskItem(task model.BackgroundTask, req createTask
 		}
 		if nodeObj, nerr := s.store.GetNode(it.NodeID); nerr == nil {
 			s.WS.merge(&nodeObj)
-			s.attachHubCachedKernelAsset(nodeObj, settings, &installPayload)
+			s.attachHubCachedKernelAsset(cmdCtx, nodeObj, settings, &installPayload)
 		}
 		env, err := s.WS.sendToPeer(cmdCtx, session, p.InstallKernel, installPayload)
 		if err != nil {
@@ -544,6 +555,22 @@ func (s *Server) executeSingleTaskItem(task model.BackgroundTask, req createTask
 	}
 }
 
+type pendingUpgradeIndex struct {
+	mu    sync.Mutex
+	epoch uint64
+	nodes map[int64][]model.TaskItem
+}
+
+func (index *pendingUpgradeIndex) invalidate(nodeID int64) {
+	index.mu.Lock()
+	defer index.mu.Unlock()
+	if nodeID == 0 {
+		index.nodes = nil
+	} else {
+		delete(index.nodes, nodeID)
+	}
+}
+
 // reconcileUpgradeTasks verifies an in-flight agent_upgrade task item when a new
 // session connects with Hello or sends a subsequent Heartbeat.
 // Stale sessions (session_id == session_id_before) cannot mark an upgrade verified!
@@ -551,9 +578,33 @@ func (s *Server) reconcileUpgradeTasks(nodeID int64, sessionID, agentVersion str
 	if sessionID == "" {
 		return
 	}
-	items, err := s.store.ListWaitingUpgradeItems(nodeID)
-	if err != nil || len(items) == 0 {
+	index := &s.pendingUpgrades
+	index.mu.Lock()
+	defer index.mu.Unlock()
+	epoch := s.restoreEpoch.Load()
+	if index.nodes == nil || index.epoch != epoch {
+		index.nodes = make(map[int64][]model.TaskItem)
+		index.epoch = epoch
+	}
+	items, known := index.nodes[nodeID]
+	if !known || !isHeartbeat {
+		var err error
+		items, err = s.store.ListWaitingUpgradeItems(nodeID)
+		if err != nil {
+			log.Printf("pending upgrades for node %d: %v", nodeID, err)
+			delete(index.nodes, nodeID)
+			return
+		}
+		index.nodes[nodeID] = items
+	}
+	if len(items) == 0 {
 		return
+	}
+	save := func(item model.TaskItem) {
+		if _, err := s.store.UpdateTaskItem(item, item.ExecutionID); err != nil {
+			log.Printf("reconcile upgrade %d: %v", item.ID, err)
+		}
+		delete(index.nodes, nodeID)
 	}
 	for _, it := range items {
 		// Reject stale session acks from the pre-upgrade session.
@@ -571,13 +622,13 @@ func (s *Server) reconcileUpgradeTasks(nodeID int64, sessionID, agentVersion str
 				it.SessionIDAfter = sessionID
 				it.ActualVersion = agentVersion
 				it.Detail = "verified on new session with heartbeat"
-				_, _ = s.store.UpdateTaskItem(it, it.ExecutionID)
+				save(it)
 			} else {
 				// First Hello on new session with target version: record session_id_after and await heartbeat confirmation.
 				it.SessionIDAfter = sessionID
 				it.ActualVersion = agentVersion
 				it.Detail = "new session connected with target version; awaiting heartbeat"
-				_, _ = s.store.UpdateTaskItem(it, it.ExecutionID)
+				save(it)
 			}
 		} else if it.FromVersion != "" && strings.TrimPrefix(it.FromVersion, "v") == actual && isHeartbeat {
 			// New session came back on the old version after upgrade was triggered -> rollback evidence.
@@ -586,14 +637,17 @@ func (s *Server) reconcileUpgradeTasks(nodeID int64, sessionID, agentVersion str
 			it.ActualVersion = agentVersion
 			it.Error = fmt.Sprintf("agent reconnected on previous version %s instead of %s", agentVersion, it.TargetVersion)
 			it.Detail = "rolled back to previous release"
-			_, _ = s.store.UpdateTaskItem(it, it.ExecutionID)
+			save(it)
 		}
 	}
 }
 
 func (s *Server) reconcilePendingTasks(now time.Time) error {
 	// Transition waiting_reconnect items older than 3 minutes to pending_verify.
-	_, err := s.store.MarkStaleWaitingItemsPendingVerify(now.Add(-3 * time.Minute).Unix())
+	changed, err := s.store.MarkStaleWaitingItemsPendingVerify(now.Add(-3 * time.Minute).Unix())
+	if changed > 0 {
+		s.pendingUpgrades.invalidate(0)
+	}
 	return err
 }
 
@@ -678,7 +732,11 @@ func (s *Server) evaluateAutoUpdatePolicy(now time.Time) {
 	if err != nil {
 		return
 	}
-	maintMap, _ := s.store.ActiveMaintenanceMap(now.Unix())
+	maintMap, err := s.store.ActiveMaintenanceMap(now.Unix())
+	if err != nil {
+		log.Printf("auto upgrade maintenance: %v", err)
+		return
+	}
 	var candidates []model.Node
 	for _, n := range nodes {
 		if !n.Enabled {
@@ -714,24 +772,22 @@ func (s *Server) evaluateAutoUpdatePolicy(now time.Time) {
 	}
 	// Select canary batch first (pol.CanaryCount), or if a canary for this version already passed, expand by concurrency.
 	batchLimit := pol.CanaryCount
-	recent, _ := s.store.ListTasks(10)
-	canaryPassed := false
-	for _, t := range recent {
-		if t.Type == model.TaskTypeAgentUpgrade && t.Initiator == "auto_update" && t.TargetVersion == compareTarget {
-			if t.Status == "running" || t.Status == "queued" {
-				return // wait for previous auto-update batch
-			}
-			if t.FailedItems > 0 && pol.PauseOnFailure {
-				pol.PausedReason = fmt.Sprintf("paused after task #%d reported %d failure(s)", t.ID, t.FailedItems)
-				_, _ = s.store.SaveAutoUpdatePolicy(pol)
-				return
-			}
-			if t.CompletedItems > 0 {
-				canaryPassed = true
-			}
-		}
+	history, err := s.store.AutoUpgradeHistory(compareTarget)
+	if err != nil {
+		log.Printf("auto upgrade history: %v", err)
+		return
 	}
-	if canaryPassed {
+	if history.Active {
+		return
+	}
+	if history.Failures > 0 && pol.PauseOnFailure {
+		pol.PausedReason = fmt.Sprintf("paused after task #%d reported %d failure(s)", history.FailedTaskID, history.Failures)
+		if _, err = s.store.SaveAutoUpdatePolicy(pol); err != nil {
+			log.Printf("pause auto upgrade: %v", err)
+		}
+		return
+	}
+	if history.Passed {
 		batchLimit = pol.Concurrency
 	}
 	if batchLimit > len(candidates) {
@@ -751,7 +807,10 @@ func (s *Server) evaluateAutoUpdatePolicy(now time.Time) {
 		})
 	}
 	pol.LastRunAt = now.Unix()
-	_, _ = s.store.SaveAutoUpdatePolicy(pol)
+	if _, err = s.store.SaveAutoUpdatePolicy(pol); err != nil {
+		log.Printf("record auto upgrade: %v", err)
+		return
+	}
 	created, _, err := s.store.CreateTask(model.BackgroundTask{
 		Type:          model.TaskTypeAgentUpgrade,
 		Status:        "queued",
@@ -759,10 +818,9 @@ func (s *Server) evaluateAutoUpdatePolicy(now time.Time) {
 		TargetVersion: compareTarget,
 		PayloadJSON:   "{}",
 	}, items)
-	if err == nil {
-		epoch := s.restoreEpoch.Load()
-		s.goBackground(func() {
-			s.runTaskItems(created, epoch, pol.Concurrency)
-		})
+	if err != nil {
+		log.Printf("create auto upgrade: %v", err)
+		return
 	}
+	s.goBackground(func() { s.runTaskItems(created, epoch, pol.Concurrency) })
 }

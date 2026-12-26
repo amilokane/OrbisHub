@@ -30,6 +30,7 @@ import type { DDNSFormState } from "../features/hosts/HostDDNSCard";
 import { HostDetailHeader } from "../features/hosts/HostDetailHeader";
 import { HostImportConfigModal } from "../features/hosts/HostImportConfigModal";
 import { HostMaintenanceModal } from "../features/hosts/HostMaintenanceModal";
+import { HostMuteModal } from "../features/hosts/HostMuteModal";
 import { HostOverviewTab } from "../features/hosts/HostOverviewTab";
 import { HostRemoveDialog } from "../features/hosts/HostRemoveDialog";
 import type { RoutingDraft } from "../features/hosts/routingModel";
@@ -374,6 +375,7 @@ function Detail({ id }: { id: number }) {
           {modal === "maintenance" && (
             <HostMaintenanceModal node={n} onClose={close} />
           )}
+          {modal === "mute" && <HostMuteModal node={n} onClose={close} />}
           {modal === "importConfig" && (
             <HostImportConfigModal node={n} onClose={close} />
           )}

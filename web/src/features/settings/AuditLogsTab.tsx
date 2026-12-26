@@ -52,16 +52,7 @@ export function AuditLogsTab({ embedded = false }: { embedded?: boolean }) {
   const debouncedQuery = useDebouncedValue(auditQuery, 250);
   const loadSeqRef = useRef(0);
 
-  const filterKey = `${auditAction}|${auditStatus}|${debouncedQuery}`;
   const hasFilters = Boolean(auditAction || auditStatus || auditQuery.trim());
-  const filterKeyRef = useRef(filterKey);
-
-  useEffect(() => {
-    filterKeyRef.current = filterKey;
-    loadSeqRef.current += 1;
-    setLoadingMore(false);
-  }, [filterKey]);
-
   const buildAuditParams = (
     extra?: Record<string, string>,
     searchQuery = debouncedQuery,
@@ -84,6 +75,20 @@ export function AuditLogsTab({ embedded = false }: { embedded?: boolean }) {
     },
     staleTime: 10000,
   });
+
+  const filterKey = JSON.stringify([
+    auditAction,
+    auditStatus,
+    debouncedQuery,
+    auditLogs.data?.map((entry) => entry.id),
+  ]);
+  const filterKeyRef = useRef(filterKey);
+
+  useEffect(() => {
+    filterKeyRef.current = filterKey;
+    loadSeqRef.current += 1;
+    setLoadingMore(false);
+  }, [filterKey]);
 
   const olderEntries = extraAudit.key === filterKey ? extraAudit.items : [];
   const hasMore =

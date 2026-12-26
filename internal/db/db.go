@@ -406,6 +406,12 @@ func ensureIndexes(tx *sql.Tx) error {
 		CREATE INDEX IF NOT EXISTS idx_traffic_packs_user ON traffic_packs(user_id,expire_at,id);
 		CREATE INDEX IF NOT EXISTS idx_traffic_packs_expiry ON traffic_packs(expire_at) WHERE used_bytes<total_bytes;
 		CREATE INDEX IF NOT EXISTS idx_task_queue ON task_items(task_id,status,id);
+		CREATE INDEX IF NOT EXISTS idx_traffic_ledger_attributed_time ON traffic_ledger(collected_at_ns) WHERE reconcile_status='attributed';
+		CREATE INDEX IF NOT EXISTS idx_entitlement_intervals_closed ON entitlement_intervals(effective_to) WHERE effective_to>0;
+		CREATE INDEX IF NOT EXISTS idx_task_waiting_reconnect ON task_items(updated_at,task_id) WHERE status='waiting_reconnect' AND updated_at>0;
+		CREATE INDEX IF NOT EXISTS idx_audit_action_id ON audit_logs(action,id DESC);
+		CREATE INDEX IF NOT EXISTS idx_nodes_ddns_cert ON nodes(json_extract(config,'$.ddns.cert_id'));
+		DROP INDEX IF EXISTS idx_install_events_enroll;
 		CREATE INDEX IF NOT EXISTS idx_metrics_ts ON node_metrics_history(ts);
 		DROP INDEX IF EXISTS traffic_user;
 		CREATE INDEX IF NOT EXISTS idx_sub_pull_time ON sub_pull_logs(pulled_at DESC, id DESC);
@@ -686,6 +692,14 @@ func setNodeRouting(q interface {
 	return affected(q.Exec(`UPDATE nodes SET config=json_set(config, '$.routing', json(?)),updated_at=? WHERE id=?`,
 		string(data), time.Now().UTC(), nodeID))
 }
+func setNodeLatencyTargets(tx *sql.Tx, nodeID int64, targets *model.NodeLatencyTargets) error {
+	data, err := json.Marshal(targets)
+	if err != nil {
+		return err
+	}
+	return affected(tx.Exec(`UPDATE nodes SET config=json_set(config,'$.latency_targets',json(?)),updated_at=? WHERE id=?`, string(data), time.Now().UTC(), nodeID))
+}
+
 func (s *Store) DeleteNode(id int64) error {
 	return s.deleteAndPruneUserPolicies("DELETE FROM nodes WHERE id=?", id)
 }
@@ -716,12 +730,16 @@ func (s *Store) ListKernels(id int64) ([]model.NodeKernel, error) {
 	}
 	return out, r.Err()
 }
-func (s *Store) UpsertKernel(id int64, k model.NodeKernel) error {
+func (s *Store) UpsertKernel(id int64, k model.NodeKernel) error { return upsertKernel(s.DB, id, k) }
+
+func upsertKernel(q interface {
+	Exec(string, ...any) (sql.Result, error)
+}, id int64, k model.NodeKernel) error {
 	b, e := json.Marshal(k)
 	if e != nil {
 		return e
 	}
-	_, e = s.DB.Exec(`INSERT INTO node_kernels VALUES(?,?,?) ON CONFLICT(node_id,kernel_type) DO UPDATE SET state=excluded.state`, id, k.KernelType, string(b))
+	_, e = q.Exec(`INSERT INTO node_kernels VALUES(?,?,?) ON CONFLICT(node_id,kernel_type) DO UPDATE SET state=excluded.state`, id, k.KernelType, string(b))
 	return e
 }
 func (s *Store) GetAll() (model.SystemSettings, error) {

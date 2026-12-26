@@ -42,11 +42,9 @@ export default defineConfig({
             ].includes(pkg)
           )
             return "vendor-react";
-          if (
-            pkg.startsWith("@tanstack/") ||
-            ["react-hook-form", "zod"].includes(pkg)
-          )
-            return "vendor-data";
+          if (pkg.startsWith("@tanstack/")) return "vendor-query";
+          if (["react-hook-form", "@hookform/resolvers", "zod"].includes(pkg))
+            return "vendor-forms";
           if (["lucide-react", "sonner"].includes(pkg)) return "vendor-ui";
           if (pkg.startsWith("i18next") || pkg === "react-i18next")
             return "vendor-i18n";

@@ -105,32 +105,37 @@ func (s *Store) GetRenewalCalendar(days int) ([]model.CalendarEvent, error) {
 		FROM group_memberships gm JOIN users u ON u.id = gm.user_id JOIN policy_groups pg ON pg.id = gm.group_id
 		WHERE gm.left_at = 0 AND ((gm.expire_at >= ? AND gm.expire_at <= ?) OR (gm.grace_until >= ? AND gm.grace_until <= ?))`,
 		nowUnix, endUnix, nowUnix, endUnix)
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var mid, expAt, graceAt int64
-			var uname, gname string
-			if rows.Scan(&mid, &uname, &gname, &expAt, &graceAt) == nil {
-				if expAt >= nowUnix && expAt <= endUnix {
-					events = append(events, model.CalendarEvent{
-						Date:      time.Unix(expAt, 0).UTC().Format("2006-01-02"),
-						Timestamp: expAt,
-						Kind:      "member_expire",
-						Title:     fmt.Sprintf("%s (%s)", uname, gname),
-						EntityID:  mid,
-					})
-				}
-				if graceAt > expAt && graceAt >= nowUnix && graceAt <= endUnix {
-					events = append(events, model.CalendarEvent{
-						Date:      time.Unix(graceAt, 0).UTC().Format("2006-01-02"),
-						Timestamp: graceAt,
-						Kind:      "grace_end",
-						Title:     fmt.Sprintf("Grace end: %s (%s)", uname, gname),
-						EntityID:  mid,
-					})
-				}
-			}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var mid, expAt, graceAt int64
+		var uname, gname string
+		if err := rows.Scan(&mid, &uname, &gname, &expAt, &graceAt); err != nil {
+			return nil, err
 		}
+		if expAt >= nowUnix && expAt <= endUnix {
+			events = append(events, model.CalendarEvent{
+				Date:      time.Unix(expAt, 0).UTC().Format("2006-01-02"),
+				Timestamp: expAt,
+				Kind:      "member_expire",
+				Title:     fmt.Sprintf("%s (%s)", uname, gname),
+				EntityID:  mid,
+			})
+		}
+		if graceAt > expAt && graceAt >= nowUnix && graceAt <= endUnix {
+			events = append(events, model.CalendarEvent{
+				Date:      time.Unix(graceAt, 0).UTC().Format("2006-01-02"),
+				Timestamp: graceAt,
+				Kind:      "grace_end",
+				Title:     fmt.Sprintf("Grace end: %s (%s)", uname, gname),
+				EntityID:  mid,
+			})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	sort.Slice(events, func(i, j int) bool { return events[i].Timestamp < events[j].Timestamp })
 	if events == nil {
@@ -173,46 +178,38 @@ func (s *Store) ComputeTrafficForecast(scope string, entityID int64, now time.Ti
 		return fc, errors.New("scope must be node or user")
 	}
 
-	if resetDay <= 0 || resetDay > 31 {
-		resetDay = 1
+	var nextReset time.Time
+	if resetDay >= 1 && resetDay <= 31 {
+		nextReset = time.Date(utcNow.Year(), utcNow.Month(), min(resetDay, daysInMonth(utcNow.Year(), utcNow.Month())), 0, 0, 0, 0, time.UTC)
+		if !nextReset.After(utcNow) {
+			nextMonth := time.Date(utcNow.Year(), utcNow.Month()+1, 1, 0, 0, 0, 0, time.UTC)
+			nextReset = nextMonth.AddDate(0, 0, min(resetDay, daysInMonth(nextMonth.Year(), nextMonth.Month()))-1)
+		}
+		fc.ResetAt = nextReset.Unix()
+		fc.RemainingDays = nextReset.Sub(utcNow).Hours() / 24
 	}
-	// Compute next reset timestamp.
-	nextReset := time.Date(utcNow.Year(), utcNow.Month(), min(resetDay, daysInMonth(utcNow.Year(), utcNow.Month())), 0, 0, 0, 0, time.UTC)
-	if !nextReset.After(utcNow) {
-		nm := time.Date(utcNow.Year(), utcNow.Month(), 1, 0, 0, 0, 0, time.UTC).AddDate(0, 1, 0)
-		nextReset = time.Date(nm.Year(), nm.Month(), min(resetDay, daysInMonth(nm.Year(), nm.Month())), 0, 0, 0, 0, time.UTC)
-	}
-	fc.ResetAt = nextReset.Unix()
-	fc.RemainingDays = max(0.0, nextReset.Sub(utcNow).Hours()/24.0)
 	fc.RemainingBytes = max(int64(0), fc.CycleLimit-fc.CycleUsed)
 
 	// Look back up to 7 complete UTC days before today 00:00 UTC (bounded by entity creation).
 	todayStart := time.Date(utcNow.Year(), utcNow.Month(), utcNow.Day(), 0, 0, 0, 0, time.UTC)
 	windowStart := todayStart.AddDate(0, 0, -7)
 	createdDay := time.Date(createdAt.UTC().Year(), createdAt.UTC().Month(), createdAt.UTC().Day(), 0, 0, 0, 0, time.UTC)
+	if createdAt.After(createdDay) {
+		createdDay = createdDay.AddDate(0, 0, 1)
+	}
 	if createdDay.After(windowStart) {
 		windowStart = createdDay
 	}
-	completeDays := int(todayStart.Sub(windowStart).Hours() / 24)
-	if completeDays < 0 {
-		completeDays = 0
+	var windowBytes int64
+	var completeDays int
+	column := "node_id"
+	if scope == "user" {
+		column = "user_id"
 	}
-	if completeDays > 7 {
-		completeDays = 7
+	if err := s.Reader().QueryRow(`SELECT coalesce(sum(upload+download),0),count(DISTINCT bucket_hour/86400) FROM traffic_hourly WHERE `+column+`=? AND bucket_hour>=? AND bucket_hour<?`, entityID, windowStart.Unix(), todayStart.Unix()).Scan(&windowBytes, &completeDays); err != nil {
+		return fc, err
 	}
 	fc.CompleteDays = completeDays
-
-	// Sum traffic in [windowStart, todayStart) from traffic_hourly.
-	var windowBytes int64
-	switch scope {
-	case "node":
-		_ = s.Reader().QueryRow(`SELECT COALESCE(SUM(upload + download),0) FROM traffic_hourly WHERE node_id = ? AND bucket_hour >= ? AND bucket_hour < ?`,
-			entityID, windowStart.Unix(), todayStart.Unix()).Scan(&windowBytes)
-	case "user":
-		_ = s.Reader().QueryRow(`SELECT COALESCE(SUM(upload + download),0) FROM traffic_hourly WHERE user_id = ? AND bucket_hour >= ? AND bucket_hour < ?`,
-			entityID, windowStart.Unix(), todayStart.Unix()).Scan(&windowBytes)
-
-	}
 
 	if fc.CycleLimit > 0 && fc.CycleUsed >= fc.CycleLimit {
 		fc.DepletionRisk = "exhausted"
@@ -229,22 +226,22 @@ func (s *Store) ComputeTrafficForecast(scope string, entityID int64, now time.Ti
 	fc.ProjectedCycleEndBytes = fc.CycleUsed + int64(math.Round(fc.DailyAvgBytes*fc.RemainingDays))
 	if fc.CycleLimit == 0 {
 		fc.DepletionRisk = "sufficient"
-		fc.CrossesResetDay = true
+		fc.CrossesResetDay = !nextReset.IsZero()
 		return fc, nil
 	}
 	if fc.DailyAvgBytes > 0 {
 		daysUntilDeplete := float64(fc.RemainingBytes) / fc.DailyAvgBytes
 		depleteAt := utcNow.Add(time.Duration(daysUntilDeplete * float64(24*time.Hour)))
 		fc.EstimatedDepleteAt = depleteAt.Unix()
-		if depleteAt.After(nextReset) {
-			fc.CrossesResetDay = true
+		if !nextReset.IsZero() && !depleteAt.Before(nextReset) {
+			fc.CrossesResetDay = !nextReset.IsZero()
 			fc.DepletionRisk = "sufficient"
 		} else {
 			fc.CrossesResetDay = false
 			fc.DepletionRisk = "at_risk"
 		}
 	} else {
-		fc.CrossesResetDay = true
+		fc.CrossesResetDay = !nextReset.IsZero()
 		fc.DepletionRisk = "sufficient"
 	}
 	return fc, nil

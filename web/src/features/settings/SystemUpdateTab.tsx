@@ -17,7 +17,13 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
-import { type CachedAssetInfo, api, bytes, client } from "../../api";
+import {
+  type CachedAssetInfo,
+  type FleetOpResult,
+  api,
+  bytes,
+  client,
+} from "../../api";
 import { appPath } from "../../appPath";
 import { ConfirmDialog, CopyButton, ErrorState } from "../../components/common";
 import {
@@ -295,15 +301,28 @@ export function SystemUpdateTab() {
     setBatchTotal(upgradeableOutdated.length);
     try {
       const res = await api<{
-        results: { node_name: string; status: string; message?: string }[];
+        results: FleetOpResult[];
       }>("fleet/upgrade-agents", "POST", {
         node_ids: upgradeableOutdated.map((a) => a.id),
         version: data.release_tag || "latest",
       });
       const okCount = res.results.filter((r) => r.status === "ok").length;
       const failCount = res.results.filter((r) => r.status === "failed").length;
+      const skipped = res.results.filter(
+        (result) => result.status === "skipped",
+      );
       if (okCount > 0) {
         toast.success(t("systemUpdate.agentUpgrading"));
+      }
+      if (skipped.length) {
+        toast.warning(t("fleet.skipped", { count: skipped.length }), {
+          description: skipped
+            .map(
+              (result) =>
+                `${result.node_name}: ${result.message || t("fleet.status.skipped")}`,
+            )
+            .join("; "),
+        });
       }
       if (failCount > 0) {
         toast.error(

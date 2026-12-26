@@ -261,6 +261,23 @@ func (s *Store) UpsertRiderBinding(b model.RiderBinding) (model.RiderBinding, er
 	return s.GetRiderBinding(b.UserID, b.Channel)
 }
 
+func (s *Store) AlertRiderBindings(channel string) (map[int64]model.RiderBinding, error) {
+	rows, err := s.Reader().Query(`SELECT user_id,external_id,notify_expiry,notify_quota FROM rider_bindings WHERE channel=? AND (notify_expiry OR notify_quota)`, channel)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	bindings := make(map[int64]model.RiderBinding)
+	for rows.Next() {
+		var binding model.RiderBinding
+		if err := rows.Scan(&binding.UserID, &binding.ExternalID, &binding.NotifyExpiry, &binding.NotifyQuota); err != nil {
+			return nil, err
+		}
+		bindings[binding.UserID] = binding
+	}
+	return bindings, rows.Err()
+}
+
 func (s *Store) GetRiderBinding(userID int64, channel string) (model.RiderBinding, error) {
 	var b model.RiderBinding
 	var ne, nq, nm, nr int

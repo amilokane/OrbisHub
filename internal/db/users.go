@@ -87,16 +87,28 @@ func (s *Store) ResetAndUnsuspendUser(id int64, name string) error {
 	return affected(s.DB.Exec(`UPDATE users SET traffic_used=0,upload_used=0,download_used=0,suspended_until=0,last_reset_at=?,updated_at=? WHERE id=? AND username=?`, now, now, id, name))
 }
 
-func (s *Store) UserByToken(t string) (model.User, error) {
-	u, err := scanUser(s.Reader().QueryRow(`SELECT `+userCols+`,0,0,NULL FROM users WHERE sub_token=?`, t), false)
+func (s *Store) UserByToken(token string) (model.User, error) {
+	tx, err := s.Reader().BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return u, err
+		return model.User{}, err
 	}
-	list := []model.User{u}
-	if err := s.attachMemberships(list); err != nil {
-		return u, err
+	defer tx.Rollback()
+	user, err := scanUser(tx.QueryRow(`SELECT `+userCols+`,0,0,NULL FROM users WHERE sub_token=?`, token), false)
+	if err != nil {
+		return model.User{}, err
 	}
-	return list[0], nil
+	users := []model.User{user}
+	if err := s.attachMembershipsFrom(tx, users); err != nil {
+		return model.User{}, err
+	}
+	return users[0], tx.Commit()
+}
+
+func membershipGraceUntil(expiry int64, days int) int64 {
+	if expiry <= 0 || days <= 0 {
+		return 0
+	}
+	return expiry + int64(days)*86400
 }
 
 // IPGuardUsers fetches only the policy and current suspension for the touched accounts.
@@ -365,7 +377,7 @@ func (s *Store) WriteUserPatch(id int64, p UserPatch) error {
 				revision,left_at,created_at,updated_at
 			) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			id, g.ID, model.MembershipSourceLegacyCompat, model.MembershipStatusActive,
-			1, 1, 100, now, next.ExpireAt, int64(0),
+			1, 1, 100, now, next.ExpireAt, membershipGraceUntil(next.ExpireAt, g.GraceDays),
 			model.TrafficModeFixed, model.QuotaSourceLegacyUser, next.TrafficLimit == 0, next.TrafficLimit,
 			int64(0), int64(0), int64(0), next.ResetDay, next.LastResetAt,
 			string(nextPolicyRaw), policyCustomized, quotaCustomized, "{}", "",
@@ -421,7 +433,7 @@ func (s *Store) WriteUserPatch(id int64, p UserPatch) error {
 					revision,left_at,created_at,updated_at
 				) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 				id, g.ID, model.MembershipSourceLegacyCompat, model.MembershipStatusActive,
-				1, 1, 100, now, next.ExpireAt, int64(0),
+				1, 1, 100, now, next.ExpireAt, membershipGraceUntil(next.ExpireAt, g.GraceDays),
 				model.TrafficModeFixed, model.QuotaSourceLegacyUser, next.TrafficLimit == 0, next.TrafficLimit,
 				int64(0), int64(0), int64(0), next.ResetDay, next.LastResetAt,
 				string(nextPolicyRaw), policyCustomized, quotaCustomized, "{}", "",
@@ -436,10 +448,7 @@ func (s *Store) WriteUserPatch(id int64, p UserPatch) error {
 			adjusted := m
 			adjusted.ExpireAt = next.ExpireAt
 			if p.ExpireAt != nil {
-				adjusted.GraceUntil = 0
-				if next.ExpireAt > 0 && g.GraceDays > 0 {
-					adjusted.GraceUntil = next.ExpireAt + int64(g.GraceDays)*86400
-				}
+				adjusted.GraceUntil = membershipGraceUntil(next.ExpireAt, g.GraceDays)
 			}
 			if err := checkSeatTransition(tx, cur, m, &adjusted, g, now); err != nil {
 				return err
@@ -553,10 +562,7 @@ func (s *Store) CreateUser(u model.User) (model.User, error) {
 		gRaw, _ := json.Marshal(group.Policy)
 		policyCustomized := string(p) != string(gRaw)
 		quotaCustomized := u.TrafficLimit != group.TrafficLimit || u.ResetDay != group.ResetDay
-		graceUntil := int64(0)
-		if u.ExpireAt > 0 && group.GraceDays > 0 {
-			graceUntil = u.ExpireAt + int64(group.GraceDays)*86400
-		}
+		graceUntil := membershipGraceUntil(u.ExpireAt, group.GraceDays)
 		if _, err := tx.Exec(`
 			INSERT INTO group_memberships(
 				user_id,group_id,source,status,occupies_seat,hold_seat,priority,started_at,expire_at,grace_until,

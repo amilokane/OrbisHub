@@ -39,9 +39,15 @@ func copyBinary(w io.Writer, r io.Reader) error {
 }
 
 // Extract only the expected executable to a caller-owned file, never archive paths.
-func extractBinary(archive string, zipped bool, name string, w io.Writer) error {
+func extractBinary(ctx context.Context, archive string, zipped bool, name string, w io.Writer) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	found := false
 	take := func(entry string, regular bool, open func() (io.ReadCloser, error)) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if !safeEntry(entry) {
 			return errors.New("unsafe archive path")
 		}
@@ -65,6 +71,7 @@ func extractBinary(archive string, zipped bool, name string, w io.Writer) error 
 			return e
 		}
 		defer z.Close()
+		defer context.AfterFunc(ctx, func() { z.Close() })()
 		for _, f := range z.File {
 			if e = take(f.Name, f.Mode().IsRegular(), f.Open); e != nil {
 				return e
@@ -76,6 +83,7 @@ func extractBinary(archive string, zipped bool, name string, w io.Writer) error 
 			return e
 		}
 		defer f.Close()
+		defer context.AfterFunc(ctx, func() { f.Close() })()
 		gz, e := gzip.NewReader(f)
 		if e != nil {
 			return e
@@ -218,6 +226,8 @@ func (s *MultiKernelSupervisor) installKernel(parent context.Context, v p.Instal
 		}
 		if err := s.installFromHubCache(ctx, k, v, digest, hubClient); err == nil {
 			return nil
+		} else if ctx.Err() != nil {
+			return ctx.Err()
 		} else if v.DownloadStrategy == "hub" {
 			return fmt.Errorf("hub asset cache download failed: %w", err)
 		}
@@ -302,7 +312,7 @@ func (s *MultiKernelSupervisor) installKernel(parent context.Context, v p.Instal
 	if e != nil {
 		return e
 	}
-	e = extractBinary(archive, strings.HasSuffix(asset, ".zip"), k.driver.BinaryName(), f)
+	e = extractBinary(ctx, archive, strings.HasSuffix(asset, ".zip"), k.driver.BinaryName(), f)
 	e = errors.Join(e, f.Close())
 	if e != nil {
 		return e
@@ -351,7 +361,7 @@ func (s *MultiKernelSupervisor) installFromHubCache(ctx context.Context, k *mana
 		return err
 	}
 	zipped := v.KernelType == "xray" || strings.HasSuffix(strings.ToLower(v.HubAssetURL), ".zip")
-	err = extractBinary(archive, zipped, k.driver.BinaryName(), f)
+	err = extractBinary(ctx, archive, zipped, k.driver.BinaryName(), f)
 	err = errors.Join(err, f.Close())
 	if err != nil {
 		return err
@@ -360,10 +370,16 @@ func (s *MultiKernelSupervisor) installFromHubCache(ctx context.Context, k *mana
 }
 
 func (k *managed) installBinary(ctx context.Context, bin string, observe time.Duration) (err error) {
-	k.opMu.Lock()
-	defer k.opMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	ver, err := k.driver.Version(ctx, bin)
 	if err != nil {
+		return err
+	}
+	k.opMu.Lock()
+	defer k.opMu.Unlock()
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	_, err = os.Stat(k.config())
@@ -392,6 +408,9 @@ func (k *managed) installBinary(ctx context.Context, bin string, observe time.Du
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	backup := filepath.Join(stage, "old")
 	_, err = os.Stat(k.bin)
 	had := err == nil
@@ -425,6 +444,9 @@ func (k *managed) installBinary(ctx context.Context, bin string, observe time.Du
 		}
 		err = errors.Join(err, restoreErr)
 	}()
+	if err = ctx.Err(); err != nil {
+		return err
+	}
 	if err = os.Rename(bin, k.bin); err != nil {
 		return err
 	}
@@ -439,6 +461,9 @@ func (k *managed) installBinary(ctx context.Context, bin string, observe time.Du
 		if err = k.launch(ctx, observe); err != nil {
 			return err
 		}
+	}
+	if err = ctx.Err(); err != nil {
+		return err
 	}
 	if k.state.Version != ver {
 		k.state.ConfigHash = ""

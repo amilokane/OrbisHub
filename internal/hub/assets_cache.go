@@ -184,7 +184,7 @@ func (s *Server) readVerifiedCachedAsset(component, version, goos, goarch string
 	if err != nil {
 		return model.CachedAssetInfo{}, "", false, false
 	}
-	if err := json.Unmarshal(raw, &info); err != nil || !model.ValidSHA256(info.SHA256) {
+	if err := json.Unmarshal(raw, &info); err != nil || !model.ValidSHA256(info.SHA256) || info.Component != c || info.OS != o || info.Arch != a || info.Version != v {
 		_ = os.Remove(binPath)
 		_ = os.Remove(metaPath)
 		return model.CachedAssetInfo{}, "", false, true
@@ -259,8 +259,6 @@ func (s *Server) evictAssetCacheForSpace(needed int64) error {
 	sort.Slice(items, func(i, j int) bool {
 		return items[i].VerifiedAt < items[j].VerifiedAt
 	})
-	s.assetCache.mu.Lock()
-	defer s.assetCache.mu.Unlock()
 	for _, it := range items {
 		if total+needed <= maxBytes {
 			break
@@ -270,7 +268,9 @@ func (s *Server) evictAssetCacheForSpace(needed int64) error {
 			continue
 		}
 		binPath, metaPath := s.assetPaths(key)
-		_ = os.Remove(binPath)
+		if err := os.Remove(binPath); err != nil {
+			continue
+		}
 		_ = os.Remove(metaPath)
 		total -= it.Size
 	}
@@ -486,6 +486,8 @@ func (s *Server) prefetchAsset(ctx context.Context, component, version, goos, go
 		fl.err = errors.New("asset SHA-256 verification failed")
 		return model.CachedAssetInfo{}, fl.err
 	}
+	s.assetCache.mu.Lock()
+	defer s.assetCache.mu.Unlock()
 	if err := s.evictAssetCacheForSpace(size); err != nil {
 		fl.err = err
 		return model.CachedAssetInfo{}, err
@@ -790,10 +792,9 @@ func (s *Server) clearAssetCacheHandler(w http.ResponseWriter, r *http.Request) 
 	filterOS := strings.ToLower(strings.TrimSpace(q.Get("os")))
 	filterArch := strings.ToLower(strings.TrimSpace(q.Get("arch")))
 
-	items, _ := s.listCachedAssets()
-	removed := 0
-	skippedInUse := 0
 	s.assetCache.mu.Lock()
+	items, _ := s.listCachedAssets()
+	removed, skippedInUse := 0, 0
 	for _, it := range items {
 		if filterComp != "" && it.Component != filterComp {
 			continue
@@ -813,7 +814,9 @@ func (s *Server) clearAssetCacheHandler(w http.ResponseWriter, r *http.Request) 
 			continue
 		}
 		binPath, metaPath := s.assetPaths(key)
-		_ = os.Remove(binPath)
+		if err := os.Remove(binPath); err != nil {
+			continue
+		}
 		_ = os.Remove(metaPath)
 		removed++
 	}
@@ -824,7 +827,7 @@ func (s *Server) clearAssetCacheHandler(w http.ResponseWriter, r *http.Request) 
 // attachHubCachedKernelAsset populates HubAssetURL, AssetAuthToken, SHA256, and
 // DownloadStrategy="auto" on InstallKernelPayload when the Hub already holds a
 // verified cached archive matching the target node's OS/Arch.
-func (s *Server) attachHubCachedKernelAsset(node model.Node, settings model.SystemSettings, payload *p.InstallKernelPayload) {
+func (s *Server) attachHubCachedKernelAsset(ctx context.Context, node model.Node, settings model.SystemSettings, payload *p.InstallKernelPayload) {
 	hubURL := strings.TrimRight(strings.TrimSpace(settings.HubPublicURL), "/")
 	if hubURL == "" || payload == nil {
 		return
@@ -835,24 +838,18 @@ func (s *Server) attachHubCachedKernelAsset(node model.Node, settings model.Syst
 		return
 	}
 	targetVer := strings.TrimSpace(payload.Version)
-	var matched *model.CachedAssetInfo
-	if targetVer != "" && !strings.EqualFold(targetVer, "latest") {
-		if info, _, ok, _ := s.readVerifiedCachedAsset(payload.KernelType, targetVer, nodeOS, nodeArch); ok {
-			matched = &info
+	if targetVer == "" || strings.EqualFold(targetVer, "latest") {
+		lookup, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		release, err := s.resolveLatestComponentVersion(lookup, payload.KernelType, settings.GitHubProxy)
+		if err != nil {
+			return
 		}
-	} else {
-		items, _ := s.listCachedAssets()
-		for i := range items {
-			it := items[i]
-			if it.Component == payload.KernelType && it.OS == nodeOS && it.Arch == nodeArch {
-				if info, _, ok, _ := s.readVerifiedCachedAsset(it.Component, it.Version, it.OS, it.Arch); ok {
-					matched = &info
-					break
-				}
-			}
-		}
+		targetVer = release
+		payload.Version = release
 	}
-	if matched == nil {
+	matched, _, ok, _ := s.readVerifiedCachedAsset(payload.KernelType, targetVer, nodeOS, nodeArch)
+	if !ok || payload.SHA256 != "" && !strings.EqualFold(payload.SHA256, matched.SHA256) {
 		return
 	}
 	payload.Version = matched.Version

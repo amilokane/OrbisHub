@@ -630,6 +630,11 @@ export interface UserOnlineIPsResponse {
   online_ips: OnlineIPEntry[];
   window_seconds: number;
 }
+export type AlertMuteMode = "" | "noise" | "all";
+export interface NodeAlertMute {
+  mode: AlertMuteMode;
+  until?: number;
+}
 export interface Node {
   provider?: string;
   country?: string;
@@ -681,6 +686,7 @@ export interface Node {
   ddns?: NodeDDNSConfig | null;
   unlock_probe?: NodeUnlockProbe | null;
   maintenance?: MaintenanceWindow | null;
+  alert_mute?: NodeAlertMute | null;
   active_task?: NodeTaskSummary | null;
   lifecycle?: HostLifecycleSummary | null;
   deployment_summary?: NodeDeploymentSummary | null;
@@ -1464,6 +1470,23 @@ function backupHeaders(
     ),
   };
 }
+async function downloadResponse(res: Response, fallback: string) {
+  const disposition = res.headers.get("Content-Disposition") ?? "";
+  const filename = /filename\s*=\s*(?:"([^"]+)"|([^;\s]+))/i.exec(disposition);
+  const link = document.createElement("a");
+  link.download = filename?.[1] ?? filename?.[2] ?? fallback;
+  link.href = URL.createObjectURL(await res.blob());
+  try {
+    document.body.append(link);
+    link.click();
+  } finally {
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
+  const count = res.headers.get("X-Export-Count");
+  return count === null ? null : Number(count);
+}
+
 export async function downloadBackup(
   passphrase?: string,
   supportsBase64?: boolean,
@@ -1475,7 +1498,6 @@ export async function downloadBackup(
     { headers },
   );
   const disposition = res.headers.get("Content-Disposition") ?? "";
-  const filename = /filename\s*=\s*(?:"([^"]+)"|([^;\s]+))/i.exec(disposition);
   if (
     encrypted &&
     (supportsBase64
@@ -1483,13 +1505,7 @@ export async function downloadBackup(
       : !disposition.includes(".enc.json"))
   )
     throw new Error(i18n.t("backupSettings.encryptionFailed"));
-  const link = document.createElement("a");
-  link.download = filename?.[1] ?? filename?.[2] ?? "orbishub-backup.json";
-  link.href = URL.createObjectURL(await res.blob());
-  document.body.append(link);
-  link.click();
-  link.remove();
-  window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  await downloadResponse(res, "orbishub-backup.json");
   return {
     json_bytes: Number(res.headers.get("X-Backup-JSON-Bytes")),
     largest_table: res.headers.get("X-Backup-Largest-Table") ?? undefined,
@@ -1502,31 +1518,14 @@ export async function downloadBackupSnapshot(name: string) {
   const res = await authenticatedFetch(
     `backup/snapshots/${encodeURIComponent(name)}`,
   );
-  const link = document.createElement("a");
-  link.download = name;
-  link.href = URL.createObjectURL(await res.blob());
-  document.body.append(link);
-  link.click();
-  link.remove();
-  window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  await downloadResponse(res, name);
 }
 export async function downloadAuditLogs(params: URLSearchParams) {
   const format = params.get("format") === "json" ? "json" : "csv";
   const res = await authenticatedFetch(
     `audit-logs/export?${params.toString()}`,
   );
-  const disposition = res.headers.get("Content-Disposition") ?? "";
-  const filename = /filename\s*=\s*(?:"([^"]+)"|([^;\s]+))/i.exec(disposition);
-  const link = document.createElement("a");
-  link.download =
-    filename?.[1] ?? filename?.[2] ?? `orbishub-audit-logs.${format}`;
-  link.href = URL.createObjectURL(await res.blob());
-  document.body.append(link);
-  link.click();
-  link.remove();
-  window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-  const count = res.headers.get("X-Export-Count");
-  return count === null ? null : Number(count);
+  return downloadResponse(res, `orbishub-audit-logs.${format}`);
 }
 export async function downloadUserLogs(
   kind: "activity" | "access",
@@ -1536,18 +1535,7 @@ export async function downloadUserLogs(
   const res = await authenticatedFetch(
     `users/logs/${kind}/export?${params.toString()}`,
   );
-  const disposition = res.headers.get("Content-Disposition") ?? "";
-  const filename = /filename\s*=\s*(?:"([^"]+)"|([^;\s]+))/i.exec(disposition);
-  const link = document.createElement("a");
-  link.download =
-    filename?.[1] ?? filename?.[2] ?? `orbishub-user-${kind}.${format}`;
-  link.href = URL.createObjectURL(await res.blob());
-  document.body.append(link);
-  link.click();
-  link.remove();
-  window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-  const count = res.headers.get("X-Export-Count");
-  return count === null ? null : Number(count);
+  return downloadResponse(res, `orbishub-user-${kind}.${format}`);
 }
 export async function restoreBackup(
   file: File,
